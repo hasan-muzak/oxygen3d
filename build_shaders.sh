@@ -4,9 +4,19 @@ set -eu
 cd "$(dirname "$0")"
 mkdir -p build/shaders
 pids=""
-for name in terrain_gen terrain atmosphere_static atmosphere_view post; do
-	tools/slang/bin/slangc "shaders/$name.slang" -target metal -matrix-layout-column-major -O2 \
-		-o "build/shaders/$name.metal" &
+# compile <source> <output> [defines]
+compile() {
+	src=$1; out=$2; shift 2
+	tools/slang/bin/slangc "shaders/$src.slang" -target metal -matrix-layout-column-major -O2 "$@" \
+		-o "build/shaders/$out.metal" &
 	pids="$pids $!"
-done
+}
+compile terrain_gen terrain_gen
+compile atmosphere_static atmosphere_static
+compile atmosphere_view atmosphere_view
+# Features that can be off get their own variant, so they cost nothing when off.
+compile terrain terrain -DATMOSPHERE=1
+compile terrain terrain_plain -DATMOSPHERE=0
+compile post post -DATMOSPHERE=1
+compile post post_plain -DATMOSPHERE=0
 for p in $pids; do wait "$p"; done

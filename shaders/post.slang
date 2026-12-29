@@ -3,18 +3,21 @@
 
 ConstantBuffer<Frame> frame;
 Texture2D<float4>     scene;
+SamplerState          linear_clamp;
+#if ATMOSPHERE
 Texture2D<float>      depth;
 Texture2D<float4>     transmittance;
 Texture2D<float4>     multi;
 Texture2D<float4>     sky;
 Texture3D<float4>     froxels;
-SamplerState          linear_clamp;
+#endif
 
 [shader("vertex")]
 Screen vertex_main(uint id : SV_VertexID) {
     return screen_triangle(id);
 }
 
+#if ATMOSPHERE
 float3 sun_disk(float3 dir) {
     float c = dot(dir, frame.sun_dir.xyz);
     float edge = frame.sun_dir.w;
@@ -56,6 +59,8 @@ float3 apply_atmosphere(float3 color, float z, float2 uv, float2 pixel) {
     return color * s.transmittance + light * s.light;
 }
 
+#endif
+
 // AgX, after Troy Sobotka; polynomial fit by Benjamin Wrensch.
 float3 agx(float3 c) {
     c = float3(dot(c, float3(0.842479062253094, 0.0784335999999992, 0.0792237451477643)),
@@ -76,8 +81,10 @@ float3 agx(float3 c) {
 [shader("fragment")]
 float4 fragment_main(Screen i) : SV_Target {
     float3 color = scene.SampleLevel(linear_clamp, i.uv, 0).rgb;
+#if ATMOSPHERE
     int3 pixel = int3(int2(i.uv * float2(frame.size.xy)), 0);
-    if (frame.size.z != 0) color = apply_atmosphere(color, depth.Load(pixel), i.uv, i.position.xy);
+    color = apply_atmosphere(color, depth.Load(pixel), i.uv, i.position.xy);
+#endif
     color = agx(color * frame.sun_color.w);
     // Sub-LSB noise hides banding in smooth skies.
     float n = frac(52.9829189 * frac(dot(i.position.xy, float2(0.06711056, 0.00583715))));

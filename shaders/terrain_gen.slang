@@ -16,7 +16,7 @@ float2 vertex_height(Patch q, int2 v) {
 }
 
 [shader("compute")]
-[numthreads(33, 33, 1)]
+[numthreads(11, 11, 1)]
 void gen_height(uint3 id : SV_DispatchThreadID) {
     Patch q = patches[id.z];
     int2 v = int2(id.xy);

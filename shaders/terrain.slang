@@ -6,9 +6,11 @@ StructuredBuffer<Patch>   patches;
 Texture2DArray<float4>    heights;
 Texture2DArray<float4>    normals;
 Texture2DArray<float4>    albedos;
+SamplerState              linear_clamp;
+#if ATMOSPHERE
 Texture2D<float4>         transmittance;
 Texture2D<float4>         multi;
-SamplerState              linear_clamp;
+#endif
 
 struct Varyings {
     float4 position : SV_Position;
@@ -73,15 +75,16 @@ float4 fragment_main(Varyings i) : SV_Target {
     float3 sun = frame.sun_dir.xyz;
 
     float3 sun_light = frame.sun_color.rgb, sky_light = frame.sun_color.rgb * 0.05;
-    if (frame.size.z != 0) {
+#if ATMOSPHERE
+    {
         float bottom = frame.planet.x * 1e-3, top = bottom + frame.planet.y * 1e-3;
         float3 p = up * (bottom + 0.01 + max(0, length(i.world - frame.ground_center.xyz) * 1e-3 - bottom));
         sun_light *= sun_transmittance(transmittance, linear_clamp, p, sun, bottom, top);
         // Rough sky irradiance until real global illumination arrives.
         float3 ms = multi_scatter(multi, linear_clamp, p, sun, bottom, top);
-        sky_light *= 0;
         sky_light = frame.sun_color.rgb * ms * PI * float3(0.75, 1.0, 1.45) * 1.6;
     }
+#endif
 
     float nl = saturate(dot(n, sun));
     float ambient = 0.55 + 0.45 * dot(n, up);

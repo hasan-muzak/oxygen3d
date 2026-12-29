@@ -1,0 +1,234 @@
+// Planet-sized terrain: a cube projected onto a sphere, one quadtree per face.
+// Positions are 64-bit and planet-centred; the GPU only ever sees offsets from
+// the camera or from a patch centre.
+package planet
+
+import "core:math"
+import "core:math/linalg"
+import "core:slice"
+
+QUADS          :: 32
+MAX_LEVEL      :: 18   // patches about 38 m wide, 1.2 m between vertices
+TILE_COUNT     :: 1024
+TILES_PER_FRAME :: 16
+SPLIT          :: 2.5  // split when closer than this many patch widths
+MAX_HEIGHT     :: 9000.0
+
+// Must match Patch in shaders/planet.slang.
+Patch :: struct {
+	center: [4]f32,
+	dir:    [4]f32,
+	angles: [4]f32,
+	snap:   [4]f32,
+	origin: [4]i32,
+	info:   [4]i32,
+}
+
+Node :: struct {
+	face, level, x, y: i32,
+}
+
+@(private)
+Tile :: struct {
+	node:         Node,
+	used:         u64, // last frame it was needed; 0 is free
+	patch:        Patch,
+	dir:          [3]f64,
+	half_diag:    f64,
+	bound_height: f64, // height of the bounding sphere centre above sea level
+	bound_radius: f64,
+}
+
+@(private)
+Request :: struct {
+	node:     Node,
+	priority: f64,
+}
+
+Planet :: struct {
+	radius:   f64,
+	tiles:    []Tile,
+	lookup:   map[Node]int,
+	frame:    u64,
+	requests: [dynamic]Request,
+
+	// Results of update().
+	draws:    [dynamic]Patch, // patches to draw
+	new_tiles: [dynamic]Patch, // tiles the GPU must generate first
+	pending:  int,            // tiles still waiting after this frame
+}
+
+View :: struct {
+	position:      [3]f64, // planet-centred
+	ground_height: f64,    // under the camera, at least 0
+	planes:        [5][3]f64, // inward normals through the camera
+}
+
+init :: proc(p: ^Planet, radius: f64) {
+	p.radius = radius
+	p.tiles = make([]Tile, TILE_COUNT)
+	p.lookup = make(map[Node]int)
+}
+
+destroy :: proc(p: ^Planet) {
+	delete(p.tiles)
+	delete(p.lookup)
+	delete(p.requests)
+	delete(p.draws)
+	delete(p.new_tiles)
+	p^ = {}
+}
+
+face_axes :: proc "contextless" (face: i32) -> (n, u, v: [3]f64) {
+	switch face {
+	case 0: return { 1, 0, 0}, {0, 1, 0}, {0, 0, 1}
+	case 1: return {-1, 0, 0}, {0, 0, 1}, {0, 1, 0}
+	case 2: return {0,  1, 0}, {0, 0, 1}, {1, 0, 0}
+	case 3: return {0, -1, 0}, {1, 0, 0}, {0, 0, 1}
+	case 4: return {0, 0,  1}, {1, 0, 0}, {0, 1, 0}
+	}
+	return {0, 0, -1}, {0, 1, 0}, {1, 0, 0}
+}
+
+// Direction for face angles in [-pi/4, pi/4]; equal angles give even patches.
+face_direction :: proc "contextless" (face: i32, a, b: f64) -> [3]f64 {
+	n, u, v := face_axes(face)
+	return linalg.normalize(n + u * math.tan(a) + v * math.tan(b))
+}
+
+@(private)
+patch_width :: proc "contextless" (radius: f64, level: i32) -> f64 {
+	return radius * (math.PI / 2) / f64(i64(1) << uint(max(level, 0)))
+}
+
+// Everything about a node that does not depend on the camera.
+make_patch :: proc "contextless" (radius: f64, node: Node, slot: int) -> (patch: Patch, dir: [3]f64, half_diag: f64) {
+	half := (math.PI / 4) / f64(i64(1) << uint(node.level))
+	a := -math.PI / 4 + f64(2 * node.x + 1) * half
+	b := -math.PI / 4 + f64(2 * node.y + 1) * half
+	n, u, v := face_axes(node.face)
+	tu, tv := math.tan(a), math.tan(b)
+	q := n + u * tu + v * tv
+	length := linalg.length(q)
+	dir = q / length
+	for i in 0 ..< 4 {
+		sa: f64 = i & 1 == 0 ? -half : half
+		sb: f64 = i & 2 == 0 ? -half : half
+		half_diag = max(half_diag, linalg.length(face_direction(node.face, a + sa, b + sb) - dir) * radius)
+	}
+	origin, rest := split_position(dir * radius)
+	takeover := node.level == 0 ? 1e30 : SPLIT * patch_width(radius, node.level - 1)
+	patch = {
+		center = {0, 0, 0, f32(takeover)},
+		dir    = {f32(dir.x), f32(dir.y), f32(dir.z), f32(length)},
+		angles = {f32(tu), f32(tv), f32(half), f32(radius)},
+		snap   = {rest.x, rest.y, rest.z, 0},
+		origin = {origin.x, origin.y, origin.z, i32(min(int(node.level) + 3, MAX_OCTAVES))},
+		info   = {node.face, i32(slot), node.level, 0},
+	}
+	return
+}
+
+@(private)
+load_tile :: proc(p: ^Planet, node: Node) -> bool {
+	slot := -1
+	oldest := p.frame // never evict something used this frame
+	for t, i in p.tiles {
+		if t.used < oldest {
+			oldest = t.used
+			slot = i
+			if t.used == 0 do break
+		}
+	}
+	if slot < 0 do return false
+	t := &p.tiles[slot]
+	if t.used != 0 do delete_key(&p.lookup, t.node)
+
+	t.node = node
+	t.used = p.frame
+	t.patch, t.dir, t.half_diag = make_patch(p.radius, node, slot)
+
+	low, high := 0.0, MAX_HEIGHT
+	if t.half_diag < 20_000 {
+		h := ground_height(p.radius, t.dir)
+		low = max(0, h - t.half_diag * 1.2 - 100)
+		high = max(0, h + t.half_diag * 1.2 + 100)
+	}
+	t.bound_height = (low + high) / 2
+	t.bound_radius = t.half_diag + (high - low) / 2
+	p.lookup[node] = slot
+	append(&p.new_tiles, t.patch)
+	return true
+}
+
+@(private)
+visible :: proc(p: ^Planet, view: ^View, t: ^Tile) -> bool {
+	c := t.dir * (p.radius + t.bound_height) - view.position
+	for plane in view.planes {
+		if linalg.dot(plane, c) < -t.bound_radius do return false
+	}
+	// Behind the horizon: neither the camera nor the patch top can see over the sphere.
+	r := linalg.length(view.position)
+	angle := math.acos(clamp(linalg.dot(view.position / r, t.dir), -1, 1))
+	reach := math.acos(clamp(p.radius / r, 0, 1)) +
+	         math.acos(p.radius / (p.radius + t.bound_height + t.bound_radius))
+	return angle - 2 * math.asin(clamp(t.half_diag / (2 * p.radius), 0, 1)) < reach
+}
+
+@(private)
+visit :: proc(p: ^Planet, view: ^View, slot: int) {
+	t := &p.tiles[slot]
+	t.used = p.frame
+	if !visible(p, view, t) do return
+
+	level := t.node.level
+	distance := linalg.length(t.dir * (p.radius + view.ground_height) - view.position) - t.half_diag
+	width := patch_width(p.radius, level)
+	if level < MAX_LEVEL && distance < SPLIT * width {
+		slots: [4]int
+		ready := true
+		for i in 0 ..< i32(4) {
+			child := Node{t.node.face, level + 1, t.node.x * 2 + (i & 1), t.node.y * 2 + (i >> 1)}
+			s, found := p.lookup[child]
+			if found {
+				slots[i] = s
+				p.tiles[s].used = p.frame
+			} else {
+				ready = false
+				append(&p.requests, Request{child, distance / width + f64(level) * 0.01})
+			}
+		}
+		if ready {
+			for s in slots do visit(p, view, s)
+			return
+		}
+	}
+
+	patch := t.patch
+	c := t.dir * p.radius - view.position
+	patch.center.xyz = {f32(c.x), f32(c.y), f32(c.z)}
+	append(&p.draws, patch)
+}
+
+// Chooses what to draw and which tiles to generate. New tiles are generated on
+// the GPU before drawing, but only used from the next update on.
+update :: proc(p: ^Planet, view: ^View) {
+	p.frame += 1
+	clear(&p.draws)
+	clear(&p.new_tiles)
+	clear(&p.requests)
+
+	for face in i32(0) ..< 6 {
+		root := Node{face = face}
+		if root not_in p.lookup do load_tile(p, root)
+		visit(p, view, p.lookup[root])
+	}
+
+	slice.sort_by(p.requests[:], proc(a, b: Request) -> bool { return a.priority < b.priority })
+	count := 0
+	for r in p.requests {
+		if len(p.new_tiles) >= TILES_PER_FRAME || !load_tile(p, r.node) do break
+		count += 1
+	}
+	p.pending = len(p.requests) - count
+}

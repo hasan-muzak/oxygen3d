@@ -14,7 +14,7 @@ struct Frame {
     float4   sun_color;     // rgb: irradiance outside the atmosphere, w: exposure
     float4   planet;        // x: radius (m), y: atmosphere top height (m), z: froxel far (m), w: near plane (m)
     float4   ground_center; // xyz: planet center relative to the camera (m), w: LOD reference radius (m)
-    uint4    size;          // xy: render size, z: atmosphere on, w: frame number
+    uint4    size;          // xy: render size, w: frame number
 };
 
 float3 view_ray(Frame f, float2 uv) {
