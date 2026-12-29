@@ -11,6 +11,11 @@ import "core:os"
 @(private)
 UPLOAD_SIZE :: 16 * mem.Megabyte
 
+// Timestamps per pass: vertex start and end, then fragment start and end.
+// The GPU overlaps passes, so the stages are timed apart and then added.
+@(private)
+SAMPLES :: 4
+
 @(private)
 Frame :: struct {
 	cmd:        ^MTL.CommandBuffer,
@@ -18,6 +23,7 @@ Frame :: struct {
 	used:       int,
 	counters:   ^MTL.CounterSampleBuffer,
 	pass_names: [MAX_PASSES]string,
+	pass_render: [MAX_PASSES]bool,
 	pass_count: int,
 }
 
@@ -85,7 +91,7 @@ make_counters :: proc() -> ^MTL.CounterSampleBuffer {
 		defer desc->release()
 		desc->setCounterSet(set)
 		desc->setStorageMode(.Shared)
-		desc->setSampleCount(MAX_PASSES * 2)
+		desc->setSampleCount(MAX_PASSES * SAMPLES)
 		buffer, err := ctx.device->newCounterSampleBufferWithDescriptor(desc)
 		if err != nil do return nil
 		return buffer
@@ -318,12 +324,15 @@ collect_stats :: proc(f: ^Frame) {
 	s.gpu_ms = (f64(f.cmd->GPUEndTime()) - f64(f.cmd->GPUStartTime())) * 1000
 	s.count = 0
 	if f.counters == nil || f.pass_count == 0 do return
-	data := f.counters->resolveCounterRange({location = 0, length = NS.UInteger(f.pass_count * 2)})
+	data := f.counters->resolveCounterRange({location = 0, length = NS.UInteger(f.pass_count * SAMPLES)})
 	if data == nil do return
 	ticks := ([^]u64)(data->bytes())
 	for i in 0 ..< f.pass_count {
-		a, b := ticks[i * 2], ticks[i * 2 + 1]
-		ms := b > a && b != max(u64) ? f64(b - a) / 1e6 : 0
+		ms: f64
+		for stage in 0 ..< (f.pass_render[i] ? 2 : 1) {
+			a, b := ticks[i * SAMPLES + stage * 2], ticks[i * SAMPLES + stage * 2 + 1]
+			if b > a && b != max(u64) do ms += f64(b - a) / 1e6
+		}
 		s.passes[i] = {name = f.pass_names[i], ms = ms}
 	}
 	s.count = f.pass_count
@@ -350,11 +359,12 @@ upload_slice :: proc(values: []$T) -> Buffer_Slice {
 // ---------------------------------------------------------------- passes
 
 @(private)
-register_pass :: proc(name: string) -> (index: int, timed: bool) {
+register_pass :: proc(name: string, render: bool) -> (index: int, timed: bool) {
 	f := frame()
 	if f.counters == nil || f.pass_count >= MAX_PASSES do return 0, false
 	index = f.pass_count
 	f.pass_names[index] = name
+	f.pass_render[index] = render
 	f.pass_count += 1
 	return index, true
 }
@@ -362,11 +372,11 @@ register_pass :: proc(name: string) -> (index: int, timed: bool) {
 // Dispatches inside one compute pass run in order and see each other's writes.
 begin_compute :: proc(name: string) {
 	d := MTL.ComputePassDescriptor.computePassDescriptor()
-	if i, timed := register_pass(name); timed {
+	if i, timed := register_pass(name, false); timed {
 		a := d->sampleBufferAttachments()->object(0)
 		a->setSampleBuffer(frame().counters)
-		a->setStartOfEncoderSampleIndex(NS.UInteger(i * 2))
-		a->setEndOfEncoderSampleIndex(NS.UInteger(i * 2 + 1))
+		a->setStartOfEncoderSampleIndex(NS.UInteger(i * SAMPLES))
+		a->setEndOfEncoderSampleIndex(NS.UInteger(i * SAMPLES + 1))
 	}
 	ctx.compute = frame().cmd->computeCommandEncoderWithDescriptor(d)
 }
@@ -402,14 +412,13 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, clear: b
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
 	}
-	if i, timed := register_pass(name); timed {
-		// Counted from the start of vertex work to the end of fragment work.
+	if i, timed := register_pass(name, true); timed {
 		a := d->sampleBufferAttachments()->object(0)
 		a->setSampleBuffer(frame().counters)
-		a->setStartOfVertexSampleIndex(NS.UInteger(i * 2))
-		a->setEndOfVertexSampleIndex(~NS.UInteger(0))
-		a->setStartOfFragmentSampleIndex(~NS.UInteger(0))
-		a->setEndOfFragmentSampleIndex(NS.UInteger(i * 2 + 1))
+		a->setStartOfVertexSampleIndex(NS.UInteger(i * SAMPLES))
+		a->setEndOfVertexSampleIndex(NS.UInteger(i * SAMPLES + 1))
+		a->setStartOfFragmentSampleIndex(NS.UInteger(i * SAMPLES + 2))
+		a->setEndOfFragmentSampleIndex(NS.UInteger(i * SAMPLES + 3))
 	}
 	ctx.render = frame().cmd->renderCommandEncoderWithDescriptor(d)
 	ctx.render->setFrontFacingWinding(.CounterClockwise)
