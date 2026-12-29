@@ -1,0 +1,100 @@
+package render
+
+import "../gpu"
+import "../planet"
+
+TEXELS :: 129 // surface texels along a tile edge; matches shaders/planet.slang
+BORDER :: TEXELS + 2
+// Tiles generated per frame, plus the six cube faces on the first frame.
+MAX_BATCH :: planet.TILES_PER_FRAME + 6
+
+@(private)
+Terrain :: struct {
+	planet:             planet.Planet,
+	heights:            gpu.Texture,
+	normals:            gpu.Texture,
+	albedos:            gpu.Texture,
+	scratch:            gpu.Buffer,
+	indices:            gpu.Buffer,
+	index_count:        int,
+	gen_height:         gpu.Compute_Pipeline,
+	gen_surface_height: gpu.Compute_Pipeline,
+	gen_surface:        gpu.Compute_Pipeline,
+	pipeline:           gpu.Render_Pipeline,
+	atmosphere:         bool,
+}
+
+@(private)
+terrain_init :: proc(t: ^Terrain, radius: f64, atmosphere: bool) -> bool {
+	planet.init(&t.planet, radius)
+	t.atmosphere = atmosphere
+
+	tiles :: proc(label: string, size: int, format: gpu.Format) -> gpu.Texture {
+		return gpu.create_texture({
+			label = label, width = size, height = size, layers = planet.TILE_COUNT,
+			format = format, usage = {.Sampled, .Storage},
+		})
+	}
+	t.heights = tiles("terrain heights", planet.QUADS + 1, .RG32F)
+	t.normals = tiles("terrain normals", TEXELS, .RGB10A2)
+	t.albedos = tiles("terrain albedo", TEXELS, .RGBA8)
+	t.scratch = gpu.create_buffer("terrain scratch", BORDER * BORDER * size_of(f32) * MAX_BATCH, false)
+
+	Q :: planet.QUADS
+	t.index_count = Q * Q * 6
+	t.indices = gpu.create_buffer("terrain indices", t.index_count * size_of(u16), true)
+	out := ([^]u16)(t.indices.mapped)
+	n := 0
+	for y in 0 ..< Q {
+		for x in 0 ..< Q {
+			a := u16(y * (Q + 1) + x)
+			b, c, d := a + 1, a + Q + 1, a + Q + 2
+			// The b-c diagonal must match the parent edges in terrain_gen.slang.
+			for i in ([6]u16{a, b, c, b, d, c}) {
+				out[n] = i
+				n += 1
+			}
+		}
+	}
+
+	t.gen_height = gpu.create_compute_pipeline("terrain_gen", "gen_height", {11, 11, 1}) or_return
+	t.gen_surface_height = gpu.create_compute_pipeline("terrain_gen", "gen_surface_height", {8, 8, 1}) or_return
+	t.gen_surface = gpu.create_compute_pipeline("terrain_gen", "gen_surface", {8, 8, 1}) or_return
+	t.pipeline = gpu.create_render_pipeline({
+		shader      = atmosphere ? "terrain" : "terrain_plain",
+		vertex      = "vertex_main",
+		fragment    = "fragment_main",
+		color       = .RGBA16F,
+		depth       = .D32F,
+		depth_write = true,
+		cull        = .Back,
+	}) or_return
+	return true
+}
+
+@(private)
+terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
+	planet.update(&t.planet, view)
+	count := len(t.planet.new_tiles)
+	if count == 0 do return
+	b := gpu.Bindings {
+		buffers  = {gpu.upload_slice(t.planet.new_tiles[:]), {buffer = t.scratch}},
+		textures = {t.heights, t.normals, t.albedos},
+	}
+	gpu.begin_compute("terrain tiles")
+	gpu.dispatch(t.gen_height, b, {3, 3, count})
+	gpu.dispatch(t.gen_surface_height, b, {(BORDER + 7) / 8, (BORDER + 7) / 8, count})
+	gpu.dispatch(t.gen_surface, b, {(TEXELS + 7) / 8, (TEXELS + 7) / 8, count})
+	gpu.end_compute()
+}
+
+@(private)
+terrain_draw :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, sampler: gpu.Sampler, a: ^Atmosphere) {
+	if len(t.planet.draws) == 0 do return
+	textures := [5]gpu.Texture{t.heights, t.normals, t.albedos, a.transmittance, a.multi}
+	gpu.draw_indexed_u16(t.pipeline, {
+		buffers  = {frame, gpu.upload_slice(t.planet.draws[:])},
+		textures = textures[:t.atmosphere ? 5 : 3],
+		samplers = {sampler},
+	}, t.indices, t.index_count, len(t.planet.draws))
+}

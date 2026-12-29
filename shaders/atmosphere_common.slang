@@ -75,9 +75,10 @@ struct Scatter {
     float3 transmittance;
 };
 
-// Single scattering plus the multiple scattering table, from t0 to t1 along the ray.
+// Single scattering plus the multiple scattering table, from t0 to t1 along the
+// ray. Steps are even, or shorter near the start for rays that begin in the air.
 Scatter march(Texture2D<float4> trans, Texture2D<float4> multi, SamplerState s,
-              float3 origin, float3 dir, float3 sun, float t0, float t1, int steps, float jitter,
+              float3 origin, float3 dir, float3 sun, float t0, float t1, int steps, bool even,
               float bottom, float top) {
     Scatter o;
     o.light = 0;
@@ -87,9 +88,9 @@ Scatter march(Texture2D<float4> trans, Texture2D<float4> multi, SamplerState s,
     float previous = t0;
     for (int i = 0; i < steps; i++) {
         float a = float(i + 1) / steps;
-        float next = t0 + (t1 - t0) * a * a;
+        float next = t0 + (t1 - t0) * (even ? a : a * a);
         float dt = next - previous;
-        float3 p = origin + dir * (previous + dt * jitter);
+        float3 p = origin + dir * (previous + dt * 0.5);
         previous = next;
         Medium m = medium_at(max(0, length(p) - bottom));
         float3 step_t = exp(-m.extinction * dt);

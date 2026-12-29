@@ -18,7 +18,7 @@ void build_sky(uint3 id : SV_DispatchThreadID) {
     float2 ground = hit_sphere(origin, dir, bottom);
     float t = hit_sphere(origin, dir, top).y;
     if (ground.x <= ground.y && ground.x > 0) t = ground.x;
-    Scatter s = march(transmittance, multi, linear_clamp, origin, dir, frame.sun_dir.xyz, 0, t, 32, 0.5, bottom, top);
+    Scatter s = march(transmittance, multi, linear_clamp, origin, dir, frame.sun_dir.xyz, 0, t, 32, false, bottom, top);
     sky[id.xy] = float4(s.light, 1);
 }
 
@@ -38,7 +38,7 @@ void build_froxels(uint3 id : SV_DispatchThreadID) {
     for (uint z = 0; z < d; z++) {
         float a = float(z + 1) / d;
         float next = far * a * a;
-        Scatter s = march(transmittance, multi, linear_clamp, origin, dir, frame.sun_dir.xyz, previous, next, 2, 0.5, bottom, top);
+        Scatter s = march(transmittance, multi, linear_clamp, origin, dir, frame.sun_dir.xyz, previous, next, 2, true, bottom, top);
         light += trans * s.light;
         trans *= s.transmittance;
         previous = next;

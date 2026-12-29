@@ -67,12 +67,12 @@ height_at :: proc "contextless" (origin: [3]i32, local: [3]f32, octaves: int) ->
 			mask += mask_amp * octave(origin, local, i, 23)
 			mask_amp *= 0.5
 		}
-		if i >= 6 {
+		if i >= 8 {
 			r := 1 - abs(octave(origin, local, i, 37))
 			r *= r
 			mountain += ridge_amp * r * weight
 			weight = clamp(r * weight * 1.6, 0, 1)
-			ridge_amp *= 0.47
+			ridge_amp *= 0.5
 		}
 		if i >= 9 {
 			hill += hill_amp * octave(origin, local, i, 53)

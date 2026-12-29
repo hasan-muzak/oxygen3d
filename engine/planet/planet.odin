@@ -9,9 +9,9 @@ import "core:slice"
 
 QUADS          :: 32
 MAX_LEVEL      :: 18   // patches about 38 m wide, 1.2 m between vertices
-TILE_COUNT     :: 1024
+TILE_COUNT     :: 1536 // about 220 MB on the GPU
 TILES_PER_FRAME :: 16
-SPLIT          :: 2.5  // split when closer than this many patch widths
+SPLIT          :: 2.2  // split when closer than this many patch widths; below 2.02 neighbours crack
 MAX_HEIGHT     :: 9000.0
 
 // Must match Patch in shaders/planet.slang.
@@ -56,6 +56,7 @@ Planet :: struct {
 	draws:    [dynamic]Patch, // patches to draw
 	new_tiles: [dynamic]Patch, // tiles the GPU must generate first
 	pending:  int,            // tiles still waiting after this frame
+	in_use:   int,            // tiles needed by this view
 }
 
 View :: struct {
@@ -162,30 +163,30 @@ load_tile :: proc(p: ^Planet, node: Node) -> bool {
 }
 
 @(private)
-visible :: proc(p: ^Planet, view: ^View, t: ^Tile) -> bool {
-	c := t.dir * (p.radius + t.bound_height) - view.position
+visible :: proc(p: ^Planet, view: ^View, dir: [3]f64, half_diag, bound_height, bound_radius: f64) -> bool {
+	c := dir * (p.radius + bound_height) - view.position
 	for plane in view.planes {
-		if linalg.dot(plane, c) < -t.bound_radius do return false
+		if linalg.dot(plane, c) < -bound_radius do return false
 	}
 	// Behind the horizon: neither the camera nor the patch top can see over the sphere.
 	r := linalg.length(view.position)
-	angle := math.acos(clamp(linalg.dot(view.position / r, t.dir), -1, 1))
+	angle := math.acos(clamp(linalg.dot(view.position / r, dir), -1, 1))
 	reach := math.acos(clamp(p.radius / r, 0, 1)) +
-	         math.acos(p.radius / (p.radius + t.bound_height + t.bound_radius))
-	return angle - 2 * math.asin(clamp(t.half_diag / (2 * p.radius), 0, 1)) < reach
+	         math.acos(p.radius / (p.radius + bound_height + bound_radius))
+	return angle - 2 * math.asin(clamp(half_diag / (2 * p.radius), 0, 1)) < reach
 }
 
 @(private)
 visit :: proc(p: ^Planet, view: ^View, slot: int) {
 	t := &p.tiles[slot]
+	if !visible(p, view, t.dir, t.half_diag, t.bound_height, t.bound_radius) do return
 	t.used = p.frame
-	if !visible(p, view, t) do return
 
 	level := t.node.level
 	distance := linalg.length(t.dir * (p.radius + view.ground_height) - view.position) - t.half_diag
 	width := patch_width(p.radius, level)
 	if level < MAX_LEVEL && distance < SPLIT * width {
-		slots: [4]int
+		slots := [4]int{-1, -1, -1, -1}
 		ready := true
 		for i in 0 ..< i32(4) {
 			child := Node{t.node.face, level + 1, t.node.x * 2 + (i & 1), t.node.y * 2 + (i >> 1)}
@@ -194,12 +195,16 @@ visit :: proc(p: ^Planet, view: ^View, slot: int) {
 				slots[i] = s
 				p.tiles[s].used = p.frame
 			} else {
+				// Children out of view are neither loaded nor waited for.
+				_, dir, half_diag := make_patch(p.radius, child, 0)
+				radius := t.bound_radius - t.half_diag + half_diag
+				if !visible(p, view, dir, half_diag, t.bound_height, radius) do continue
 				ready = false
 				append(&p.requests, Request{child, distance / width + f64(level) * 0.01})
 			}
 		}
 		if ready {
-			for s in slots do visit(p, view, s)
+			for s in slots do if s >= 0 do visit(p, view, s)
 			return
 		}
 	}
@@ -231,4 +236,6 @@ update :: proc(p: ^Planet, view: ^View) {
 		count += 1
 	}
 	p.pending = len(p.requests) - count
+	p.in_use = 0
+	for t in p.tiles do p.in_use += int(t.used == p.frame)
 }

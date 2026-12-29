@@ -27,7 +27,7 @@ float3 sun_disk(float3 dir) {
     return min(limb / (2 * PI * (1 - edge)), 6000.0) * smoothstep(1, 0.9, r);
 }
 
-float3 apply_atmosphere(float3 color, float z, float2 uv, float2 pixel) {
+float3 apply_atmosphere(float3 color, float z, float2 uv) {
     float bottom = frame.planet.x * 1e-3, top = bottom + frame.planet.y * 1e-3;
     float3 ray = view_ray(frame, uv);
     float3 dir = normalize(ray);
@@ -54,8 +54,7 @@ float3 apply_atmosphere(float3 color, float z, float2 uv, float2 pixel) {
     if (is_sky) color = light * sun_disk(dir);
     float2 shell = hit_sphere(origin, dir, top);
     if (shell.x > shell.y || shell.y < 0) return color;
-    float noise = frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
-    Scatter s = march(transmittance, multi, linear_clamp, origin, dir, sun, max(0, shell.x), min(shell.y, distance), 24, noise, bottom, top);
+    Scatter s = march(transmittance, multi, linear_clamp, origin, dir, sun, max(0, shell.x), min(shell.y, distance), 32, true, bottom, top);
     return color * s.transmittance + light * s.light;
 }
 
@@ -83,7 +82,7 @@ float4 fragment_main(Screen i) : SV_Target {
     float3 color = scene.SampleLevel(linear_clamp, i.uv, 0).rgb;
 #if ATMOSPHERE
     int3 pixel = int3(int2(i.uv * float2(frame.size.xy)), 0);
-    color = apply_atmosphere(color, depth.Load(pixel), i.uv, i.position.xy);
+    color = apply_atmosphere(color, depth.Load(pixel), i.uv);
 #endif
     color = agx(color * frame.sun_color.w);
     // Sub-LSB noise hides banding in smooth skies.

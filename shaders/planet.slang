@@ -29,13 +29,21 @@ void face_axes(int face, out float3 n, out float3 u, out float3 v) {
     }
 }
 
+// The GPU's own tan() has a fixed absolute error, which is larger than a whole
+// patch once the angles get tiny.
+float2 exact_tan(float2 x) {
+    float2 x2 = x * x;
+    float2 series = x * (1 + x2 * (1.0 / 3.0 + x2 * (2.0 / 15.0)));
+    return select(abs(x) < 0.05, series, tan(x));
+}
+
 // Offset on the unit sphere from the patch centre, for p in [-1, 1].
 // Written so no two nearly equal numbers are subtracted: 32-bit floats stay
 // exact to a tiny fraction of the patch, whatever its size.
 float3 patch_offset(Patch q, float2 p) {
     float3 n, u, v;
     face_axes(q.info.x, n, u, v);
-    float2 td = tan(p * q.angles.z);
+    float2 td = exact_tan(p * q.angles.z);
     float2 t0 = q.angles.xy;
     float2 dt = td * (1 + t0 * t0) / (1 - t0 * td);
     float3 dq = dt.x * u + dt.y * v;
@@ -115,12 +123,12 @@ float2 height_at(int3 origin, float3 local, int octaves) {
             s.mask += mask_amp * octave(origin, local, i, 23u);
             mask_amp *= 0.5;
         }
-        if (i >= 6) {
+        if (i >= 8) {
             float r = 1 - abs(octave(origin, local, i, 37u));
             r *= r;
             s.mountain += ridge_amp * r * weight;
             weight = saturate(r * weight * 1.6);
-            ridge_amp *= 0.47;
+            ridge_amp *= 0.5;
         }
         if (i >= 9) {
             s.hill += hill_amp * octave(origin, local, i, 53u);

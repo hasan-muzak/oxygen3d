@@ -1,0 +1,295 @@
+// Oxygen3D viewer: fly from the ground to orbit.
+package main
+
+import "../engine/gpu"
+import "../engine/planet"
+import "../engine/render"
+import "core:c"
+import "core:flags"
+import "core:fmt"
+import "core:math"
+import "core:math/linalg"
+import "core:os"
+import "core:slice"
+import "core:strings"
+import "core:time"
+import "vendor:sdl3"
+
+Options :: struct {
+	shot:          string `usage:"Render without a window and save a PNG here."`,
+	bench:         int    `usage:"Render this many frames without a window and print GPU times."`,
+	view:          string `usage:"Start view: ground, high or orbit."`,
+	altitude:      f64    `usage:"Height above the ground in metres; overrides the view."`,
+	yaw:           f64    `usage:"Heading in degrees."`,
+	pitch:         f64    `usage:"Pitch in degrees; overrides the view."`,
+	sun:           f64    `usage:"Sun height above the horizon in degrees (default 28)."`,
+	width:         int    `usage:"Output width in pixels without a window (default 2560)."`,
+	height:        int    `usage:"Output height in pixels without a window (default 1440)."`,
+	scale:         f64    `usage:"Internal resolution scale (default 1)."`,
+	no_terrain:    bool   `usage:"Turn the planet surface off."`,
+	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
+}
+
+// A camera that walks around a sphere: heading stays tangent to the ground.
+Fly_Camera :: struct {
+	position: [3]f64,
+	heading:  [3]f64,
+	pitch:    f64,
+	speed:    f64, // multiplier set with the scroll wheel
+}
+
+camera_basis :: proc(c: ^Fly_Camera) -> render.Camera {
+	up := linalg.normalize(c.position)
+	c.heading = linalg.normalize(c.heading - up * linalg.dot(c.heading, up))
+	right := linalg.cross(c.heading, up)
+	s, co := math.sincos(c.pitch)
+	forward := c.heading * co + up * s
+	return {
+		position = c.position,
+		forward  = forward,
+		right    = right,
+		up       = linalg.cross(right, forward),
+		fov_y    = math.to_radians(f64(60)),
+	}
+}
+
+turn :: proc(c: ^Fly_Camera, angle: f64) {
+	up := linalg.normalize(c.position)
+	s, co := math.sincos(angle)
+	c.heading = c.heading * co + linalg.cross(up, c.heading) * s
+}
+
+ground_radius :: proc(direction: [3]f64, terrain: bool) -> f64 {
+	if !terrain do return render.EARTH_RADIUS
+	return render.EARTH_RADIUS + max(0, planet.ground_height(render.EARTH_RADIUS, direction))
+}
+
+// Looks for a low spot with high mountains a few kilometres ahead.
+find_start :: proc() -> (direction, heading: [3]f64) {
+	best := -1.0
+	for i in 0 ..< 3000 {
+		z := 0.75 - 1.5 * (f64(i) + 0.5) / 3000
+		a := f64(i) * 2.399963229728653
+		s := math.sqrt(1 - z * z)
+		d := [3]f64{s * math.cos(a), s * math.sin(a), z}
+		here := planet.ground_height(render.EARTH_RADIUS, d, 16)
+		if here < 20 || here > 1200 do continue
+		east := linalg.normalize(linalg.cross([3]f64{0, 0, 1}, d))
+		north := linalg.cross(d, east)
+		for k in 0 ..< 8 {
+			t := f64(k) * math.PI / 4
+			h := east * math.cos(t) + north * math.sin(t)
+			peak := 0.0
+			for step in 1 ..= 5 {
+				peak = max(peak, planet.ground_height(render.EARTH_RADIUS, d + h * (f64(step) * 3500 / render.EARTH_RADIUS), 16))
+			}
+			if peak - here > best {
+				best = peak - here
+				direction, heading = d, h
+			}
+		}
+	}
+	return
+}
+
+make_camera :: proc(o: Options) -> (camera: Fly_Camera, sun: [3]f64) {
+	direction, heading := find_start()
+	altitude, pitch: f64
+	switch o.view {
+	case "high":  altitude, pitch = 12_000, -12
+	case "orbit": altitude, pitch = 9_000_000, -65
+	case:         altitude, pitch = 60, 3
+	}
+	if o.altitude > 0 do altitude = o.altitude
+	if o.pitch != 0 do pitch = o.pitch
+	camera = {
+		position = direction * (ground_radius(direction, !o.no_terrain) + altitude),
+		heading  = heading,
+		pitch    = math.to_radians(pitch),
+		speed    = 1,
+	}
+	// Sun to the side of the first view, so relief shows.
+	e := math.to_radians(o.sun)
+	side := linalg.cross(heading, direction)
+	sun = direction * math.sin(e) + linalg.normalize(side + heading * 0.5) * math.cos(e)
+	turn(&camera, math.to_radians(o.yaw))
+	return
+}
+
+print_stats :: proc(totals: map[string]f64, gpu_ms: []f64, frames: int) {
+	sorted := slice.clone(gpu_ms, context.temp_allocator)
+	slice.sort(sorted)
+	median := sorted[len(sorted) / 2]
+	fmt.printfln("GPU frame: median %.2f ms (%.0f FPS), 95th percentile %.2f ms", median, 1000 / median, sorted[len(sorted) * 95 / 100])
+	for name, ms in totals do fmt.printfln("  %-20s %.2f ms", name, ms / f64(frames))
+}
+
+run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
+	camera, sun := make_camera(o)
+	target := gpu.create_texture({
+		label = "output", width = o.width, height = o.height,
+		format = .BGRA8, usage = {.Target}, cpu_read = true,
+	})
+	view := camera_basis(&camera)
+
+	// Let streaming settle first.
+	settled := 0
+	for ; settled < 600; settled += 1 {
+		gpu.autorelease_scope()
+		gpu.begin_frame()
+		render.render(r, view, sun, target)
+		gpu.end_frame()
+		if settled > 4 && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0)) do break
+	}
+	if !o.no_terrain {
+		fmt.printfln("streaming: %d frames, %d tiles in use, %d waiting, %d patches, %d triangles", settled,
+			r.terrain.planet.in_use, r.terrain.planet.pending,
+			len(r.terrain.planet.draws), len(r.terrain.planet.draws) * planet.QUADS * planet.QUADS * 2)
+	}
+
+	if o.bench > 0 {
+		totals := make(map[string]f64, context.temp_allocator)
+		times := make([dynamic]f64, context.temp_allocator)
+		cpu: time.Duration
+		for i in 0 ..< o.bench + gpu.FRAMES_IN_FLIGHT {
+			gpu.autorelease_scope()
+			gpu.begin_frame()
+			if i >= gpu.FRAMES_IN_FLIGHT {
+				s := gpu.stats()
+				append(&times, s.gpu_ms)
+				for pass in s.passes[:s.count] do totals[pass.name] += pass.ms
+			}
+			start := time.tick_now()
+			render.render(r, view, sun, target)
+			cpu += time.tick_since(start)
+			gpu.end_frame()
+		}
+		print_stats(totals, times[:], o.bench)
+		fmt.printfln("CPU per frame: %.2f ms", time.duration_milliseconds(cpu) / f64(o.bench + gpu.FRAMES_IN_FLIGHT))
+	}
+
+	gpu.wait_idle()
+	if o.shot != "" {
+		pixels := make([]byte, o.width * o.height * 4)
+		defer delete(pixels)
+		gpu.read_texture(target, pixels, 4)
+		path := strings.clone_to_cstring(o.shot, context.temp_allocator)
+		surface := sdl3.CreateSurfaceFrom(c.int(o.width), c.int(o.height), .BGRX32, raw_data(pixels), c.int(o.width * 4))
+		defer sdl3.DestroySurface(surface)
+		if !sdl3.SavePNG(surface, path) {
+			fmt.eprintln("could not write", o.shot)
+			return false
+		}
+	}
+	return true
+}
+
+run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
+	camera, sun := make_camera(o)
+	captured, running := false, true
+	previous := time.tick_now()
+	title_time: f64
+	title_frames: int
+
+	for running {
+		gpu.autorelease_scope()
+		free_all(context.temp_allocator)
+		event: sdl3.Event
+		for sdl3.PollEvent(&event) {
+			#partial switch event.type {
+			case .QUIT:
+				running = false
+			case .MOUSE_BUTTON_DOWN:
+				captured = true
+				_ = sdl3.SetWindowRelativeMouseMode(window, true)
+			case .MOUSE_MOTION:
+				if captured {
+					turn(&camera, -f64(event.motion.xrel) * 0.002)
+					camera.pitch = clamp(camera.pitch - f64(event.motion.yrel) * 0.002, -1.55, 1.55)
+				}
+			case .MOUSE_WHEEL:
+				camera.speed = clamp(camera.speed * math.pow(1.15, f64(event.wheel.y)), 0.01, 50)
+			case .KEY_DOWN:
+				if event.key.scancode == .ESCAPE {
+					if !captured do running = false
+					captured = false
+					_ = sdl3.SetWindowRelativeMouseMode(window, false)
+				}
+			}
+		}
+
+		dt := min(time.duration_seconds(time.tick_lap_time(&previous)), 0.1)
+		view := camera_basis(&camera)
+		keys := sdl3.GetKeyboardState(nil)
+		axis :: proc(keys: [^]bool, plus, minus: sdl3.Scancode) -> f64 {
+			return f64(int(keys[plus])) - f64(int(keys[minus]))
+		}
+		up := linalg.normalize(camera.position)
+		// Speed follows height, so one control works from walking pace to orbit.
+		ground := ground_radius(up, !o.no_terrain)
+		speed := max(5, (linalg.length(camera.position) - ground) * 0.8) * camera.speed
+		if keys[sdl3.Scancode.LSHIFT] do speed *= 5
+		move := view.forward * axis(keys, .W, .S) + view.right * axis(keys, .D, .A) + up * axis(keys, .SPACE, .LCTRL)
+		camera.position += move * speed * dt
+		up = linalg.normalize(camera.position)
+		camera.position = up * max(linalg.length(camera.position), ground_radius(up, !o.no_terrain) + 1.8)
+		if spin := axis(keys, .E, .Q) * dt * 0.25; spin != 0 {
+			s, co := math.sincos(spin)
+			sun = {sun.x * co - sun.y * s, sun.x * s + sun.y * co, sun.z}
+		}
+
+		w, h: c.int
+		_ = sdl3.GetWindowSizeInPixels(window, &w, &h)
+		gpu.resize_surface(int(w), int(h))
+		gpu.begin_frame()
+		if output, ok := gpu.acquire_surface(); ok {
+			render.render(r, camera_basis(&camera), sun, output)
+		}
+		gpu.end_frame()
+
+		title_time += dt
+		title_frames += 1
+		if title_time >= 0.5 {
+			title := fmt.ctprintf("Oxygen3D | %.0f FPS | GPU %.2f ms | %.0f m above ground", f64(title_frames) / title_time,
+				gpu.stats().gpu_ms, linalg.length(camera.position) - ground)
+			_ = sdl3.SetWindowTitle(window, title)
+			title_time, title_frames = 0, 0
+		}
+	}
+	gpu.wait_idle()
+}
+
+main :: proc() {
+	o := Options{sun = 28, width = 2560, height = 1440, scale = 1, view = "ground"}
+	flags.parse_or_exit(&o, os.args, .Unix)
+
+	settings := render.DEFAULT_SETTINGS
+	settings.terrain = !o.no_terrain
+	settings.atmosphere = !o.no_atmosphere
+	settings.render_scale = f32(o.scale)
+
+	headless := o.shot != "" || o.bench > 0
+	window: ^sdl3.Window
+	layer: rawptr
+	if !headless {
+		if !sdl3.Init({.VIDEO}) {
+			fmt.eprintln("SDL:", sdl3.GetError())
+			os.exit(1)
+		}
+		window = sdl3.CreateWindow("Oxygen3D", 1280, 720, {.METAL, .RESIZABLE, .HIGH_PIXEL_DENSITY})
+		if window == nil {
+			fmt.eprintln("SDL:", sdl3.GetError())
+			os.exit(1)
+		}
+		layer = sdl3.Metal_GetLayer(sdl3.Metal_CreateView(window))
+	}
+
+	r := new(render.Renderer)
+	if !gpu.init(layer, "build/shaders") || !render.init(r, settings) do os.exit(1)
+	if headless {
+		if !run_headless(r, o) do os.exit(1)
+	} else {
+		run_window(r, o, window)
+		sdl3.Quit()
+	}
+}
