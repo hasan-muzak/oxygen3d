@@ -1,0 +1,234 @@
+package render
+
+import "../gpu"
+import "core:encoding/json"
+import "core:fmt"
+import "core:image"
+import "core:image/jpeg"
+import "core:image/png"
+import "core:math"
+import "core:math/linalg"
+import "core:os"
+import "core:path/filepath"
+
+// Landscape auto material: layers of ground such as grass, rock and snow, and
+// rules that say where each one lies, from the slope, the height and the masks
+// of the world. A JSON file next to the textures holds both.
+
+// Imported for the file types they add to core:image.
+_ :: jpeg
+_ :: png
+
+// These match shaders/material.slang.
+MAX_LAYERS :: 8
+MAX_RULES  :: 16
+@(private)
+LAYER_TEXTURE :: 1024
+
+// What a rule can look at.
+@(private)
+Input :: enum {
+	Slope,    // degrees
+	Height,   // metres above the sea
+	Shore,    // metres above the nearest water
+	Forest,   // the rest are masks from 0 to 1
+	Moisture,
+	Cold,
+	Sand,
+}
+
+@(private)
+Layer_Info :: struct {
+	average: [4]f32, // rgb: mean colour, w: 1 / size (1/m)
+	offset:  [4]f32, // xyz: the camera's place in the texture, w: strength of the normals
+}
+
+// Must match Rule in shaders/material.slang.
+@(private)
+Rule :: struct {
+	info:  [4]f32,      // x: layer, y: how much the edge breaks up
+	ramps: [8][2]f32,   // the weight is (value - x) * y, one pair per input
+}
+
+// Outlives the renderer, like the maps.
+Material :: struct {
+	colors:  gpu.Texture, // rgb: square root of the colour, a: height
+	details: gpu.Texture, // xy: normal, z: roughness, w: occlusion
+	rules:   gpu.Buffer,
+	layers:  [MAX_LAYERS]Layer_Info,
+	sizes:   [MAX_LAYERS]f64,
+	fresh:   bool, // smaller copies of the textures are still missing
+}
+
+// `problem` is empty on success and lives in the temporary allocator.
+load_material :: proc(path: string) -> (m: Material, problem: string) {
+	File :: struct {
+		layers: []struct {
+			name:   string,
+			folder: string,
+			size:   f64,
+			tint:   Maybe([3]f32),
+			bump:   Maybe(f32),
+		},
+		rules: []struct {
+			layer:   string,
+			breakup: f32,
+			slope, height, shore, forest, moisture, cold, sand: Maybe([2]f32),
+		},
+	}
+	context.allocator = context.temp_allocator
+	text, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return {}, fmt.tprintf("cannot read %s (%v)", path, err)
+	file: File
+	if wrong := json.unmarshal(text, &file); wrong != nil do return {}, fmt.tprintf("%s: %v", path, wrong)
+	if len(file.layers) == 0 || len(file.layers) > MAX_LAYERS do return {}, fmt.tprintf("%s must have 1 to %d layers", path, MAX_LAYERS)
+	if len(file.rules) == 0 || len(file.rules) > MAX_RULES do return {}, fmt.tprintf("%s must have 1 to %d rules", path, MAX_RULES)
+
+	rules: [MAX_RULES]Rule
+	for rule, i in file.rules {
+		at := -1
+		for layer, k in file.layers do if layer.name == rule.layer do at = k
+		if at < 0 do return {}, fmt.tprintf("%s: a rule names the unknown layer \"%s\"", path, rule.layer)
+		rules[i].info = {f32(at), rule.breakup, 0, 0}
+		inputs := [Input]Maybe([2]f32) {
+			.Slope = rule.slope, .Height = rule.height, .Shore = rule.shore,
+			.Forest = rule.forest, .Moisture = rule.moisture, .Cold = rule.cold, .Sand = rule.sand,
+		}
+		for input, k in inputs {
+			// Without a ramp the weight is 1 whatever the value.
+			rules[i].ramps[k] = {-1e9, 1}
+			if r, set := input.?; set {
+				if r[0] == r[1] do return {}, fmt.tprintf("%s: the two ends of %v for \"%s\" are the same", path, k, rule.layer)
+				rules[i].ramps[k] = {r[0], 1 / (r[1] - r[0])}
+			}
+		}
+		rules[i].ramps[7] = {f32(len(file.rules)), 0}
+	}
+
+	N :: LAYER_TEXTURE
+	colors, details: [MAX_LAYERS][]byte
+	for layer, i in file.layers {
+		if layer.size <= 0 do return {}, fmt.tprintf("%s: \"%s\" needs a size in metres", path, layer.name)
+		folder, _ := filepath.join({filepath.dir(path), layer.folder != "" ? layer.folder : layer.name})
+		color, normal, arm, height: []byte
+		if color, problem = load_picture(folder, "color"); problem != "" do return {}, problem
+		if normal, problem = load_picture(folder, "normal"); problem != "" do return {}, problem
+		if arm, problem = load_picture(folder, "arm"); problem != "" do return {}, problem
+		if height, problem = load_picture(folder, "height"); problem != "" do return {}, problem
+
+		tint := layer.tint.? or_else {1, 1, 1}
+		// Colour files are sRGB; the shaders work with the square root of light.
+		table: [3][256]u8
+		linear: [3][256]f32
+		for k in 0 ..< 3 do for v in 0 ..< 256 {
+			s := f32(v) / 255
+			linear[k][v] = clamp((s <= 0.04045 ? s / 12.92 : math.pow((s + 0.055) / 1.055, 2.4)) * tint[k], 0, 1)
+			table[k][v] = u8(math.sqrt(linear[k][v]) * 255 + 0.5)
+		}
+		colors[i], details[i] = make([]byte, N * N * 4), make([]byte, N * N * 4)
+		sum: [3]f64
+		for p in 0 ..< N * N {
+			from := p * 3
+			for k in 0 ..< 3 {
+				colors[i][p * 4 + k] = table[k][color[from + k]]
+				sum[k] += f64(linear[k][color[from + k]])
+			}
+			colors[i][p * 4 + 3] = height[from]
+			details[i][p * 4 + 0] = normal[from]
+			details[i][p * 4 + 1] = normal[from + 1]
+			details[i][p * 4 + 2] = arm[from + 1]
+			details[i][p * 4 + 3] = arm[from]
+		}
+		mean := sum / (N * N)
+		m.layers[i] = {{f32(mean.x), f32(mean.y), f32(mean.z), f32(1 / layer.size)}, {0, 0, 0, layer.bump.? or_else 1}}
+		m.sizes[i] = layer.size
+	}
+
+	pictures :: proc(label: string, layers: int) -> gpu.Texture {
+		return gpu.create_texture({
+			label = label, width = LAYER_TEXTURE, height = LAYER_TEXTURE, layers = layers,
+			format = .RGBA8, usage = {.Sampled}, cpu_read = true, mips = true,
+		})
+	}
+	m.colors = pictures("ground colors", len(file.layers))
+	m.details = pictures("ground details", len(file.layers))
+	for i in 0 ..< len(file.layers) {
+		gpu.write_texture(m.colors, colors[i], 4, i)
+		gpu.write_texture(m.details, details[i], 4, i)
+	}
+	m.rules = gpu.create_buffer("ground rules", size_of(Material_Rules), true)
+	(^Material_Rules)(m.rules.mapped)^ = {rules = rules, layers = m.layers}
+	m.fresh = true
+	return
+}
+
+// Must match Ground_Rules in shaders/material.slang.
+@(private)
+Material_Rules :: struct {
+	rules:  [MAX_RULES]Rule,
+	layers: [MAX_LAYERS]Layer_Info,
+}
+
+destroy_material :: proc(m: ^Material) {
+	gpu.wait_idle()
+	gpu.destroy_texture(&m.colors)
+	gpu.destroy_texture(&m.details)
+	gpu.destroy_buffer(&m.rules)
+	m^ = {}
+}
+
+// Three channels at the size of the layer textures, in the temporary allocator.
+@(private)
+load_picture :: proc(folder, name: string) -> (pixels: []byte, problem: string) {
+	path: string
+	for ending in ([?]string{"png", "jpg", "jpeg"}) {
+		joined, _ := filepath.join({folder, fmt.tprintf("%s.%s", name, ending)}, context.temp_allocator)
+		if os.exists(joined) do path = joined
+	}
+	if path == "" do return nil, fmt.tprintf("no %s.jpg or .png in %s", name, folder)
+	picture, err := image.load_from_file(path, {}, context.temp_allocator)
+	if err != nil do return nil, fmt.tprintf("cannot read %s (%v)", path, err)
+	w, h, channels := picture.width, picture.height, picture.channels
+	if picture.depth != 8 || w < 1 || h < 1 do return nil, fmt.tprintf("%s needs 8 bits per channel", path)
+	raw := picture.pixels[:]
+	N :: LAYER_TEXTURE
+	pixels = make([]byte, N * N * 3, context.temp_allocator)
+	for y in 0 ..< N do for x in 0 ..< N {
+		// Every pixel of a larger picture counts; a smaller one is repeated.
+		x0, y0 := x * w / N, y * h / N
+		x1, y1 := max(x0 + 1, (x + 1) * w / N), max(y0 + 1, (y + 1) * h / N)
+		for k in 0 ..< 3 {
+			from := channels < 3 ? 0 : k
+			sum := 0
+			for v in y0 ..< y1 do for u in x0 ..< x1 do sum += int(raw[(v * w + u) * channels + from])
+			pixels[(y * N + x) * 3 + k] = u8(sum / ((x1 - x0) * (y1 - y0)))
+		}
+	}
+	return
+}
+
+// Must match Ground_Layers in shaders/material.slang.
+@(private)
+Material_Frame :: struct {
+	east, north, up: [4]f32,
+	layers:          [MAX_LAYERS]Layer_Info,
+}
+
+// Where the camera is in the textures. They lie on a plane that touches the
+// planet near it, like the waves.
+@(private)
+material_frame :: proc(m: ^Material, plane: ^[3][3]f64, camera: [3]f64) -> gpu.Buffer_Slice {
+	up := linalg.normalize(camera)
+	if plane[2] == {} || linalg.dot(plane[2], up) < math.cos(200_000 / EARTH_RADIUS) {
+		plane[0] = linalg.normalize(linalg.cross(abs(up.z) < 0.99 ? [3]f64{0, 0, 1} : [3]f64{0, 1, 0}, up))
+		plane[1] = linalg.cross(up, plane[0])
+		plane[2] = up
+	}
+	f := Material_Frame{east = vec4(plane[0], 0), north = vec4(plane[1], 0), up = vec4(plane[2], 0), layers = m.layers}
+	for &layer, i in f.layers {
+		if m.sizes[i] <= 0 do continue
+		// Repeats after 256 sizes, so that every larger copy of the texture does too.
+		for k in 0 ..< 3 do layer.offset[k] = f32(wrap(linalg.dot(camera, plane[k]) / m.sizes[i], 256))
+	}
+	return gpu.upload(&f)
+}

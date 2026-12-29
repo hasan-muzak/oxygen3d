@@ -1,0 +1,25 @@
+{
+	"layers": [
+		{"name": "meadow",    "size": 2.5, "tint": [0.50, 0.72, 0.36]},
+		{"name": "dry_grass", "size": 7.0, "tint": [0.90, 0.88, 0.66]},
+		{"name": "forest",    "size": 3.0, "tint": [0.55, 0.75, 0.42]},
+		{"name": "scree",     "size": 4.0, "tint": [0.66, 0.62, 0.54]},
+		{"name": "rock",      "size": 5.0, "tint": [0.74, 0.80, 0.84]},
+		{"name": "sand",      "size": 9.0, "tint": [1.55, 1.30, 0.95]},
+		{"name": "pebbles",   "size": 2.2},
+		{"name": "snow",      "size": 3.0}
+	],
+	"rules": [
+		{"layer": "meadow"},
+		{"layer": "dry_grass", "moisture": [0.50, 0.20], "breakup": 0.5},
+		{"layer": "dry_grass", "cold": [0.58, 0.72], "breakup": 0.4},
+		{"layer": "forest",    "forest": [0.25, 0.60], "breakup": 0.3},
+		{"layer": "scree",     "cold": [0.70, 0.82], "breakup": 0.5},
+		{"layer": "scree",     "slope": [27, 35], "breakup": 0.5},
+		{"layer": "rock",      "slope": [34, 43], "breakup": 0.4},
+		{"layer": "sand",      "sand": [0.25, 0.60], "slope": [38, 30], "breakup": 0.2},
+		{"layer": "pebbles",   "shore": [1.6, 0.4], "sand": [0.5, 0.2], "slope": [40, 32], "breakup": 0.2},
+		{"layer": "sand",      "shore": [-2.5, -5.0], "breakup": 0.3},
+		{"layer": "snow",      "cold": [0.79, 0.87], "slope": [50, 40], "breakup": 0.4}
+	]
+}

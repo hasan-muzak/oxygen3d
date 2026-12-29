@@ -229,11 +229,12 @@ destroy_sampler :: proc(s: ^Sampler) {
 	s^ = {}
 }
 
-// Replaces the whole content of a texture created with cpu_read.
-write_texture :: proc(t: Texture, data: []byte, bytes_per_pixel: int) {
+// Replaces the whole content of a texture created with cpu_read, or of one layer.
+write_texture :: proc(t: Texture, data: []byte, bytes_per_pixel: int, layer := 0) {
 	assert(t.desc.cpu_read && len(data) >= t.desc.width * t.desc.height * bytes_per_pixel)
 	region := MTL.Region{size = {NS.UInteger(t.desc.width), NS.UInteger(t.desc.height), 1}}
-	(^MTL.Texture)(t.native)->replaceRegion(region, 0, raw_data(data), NS.UInteger(t.desc.width * bytes_per_pixel))
+	row := NS.UInteger(t.desc.width * bytes_per_pixel)
+	(^MTL.Texture)(t.native)->replaceRegion(region, 0, NS.UInteger(layer), raw_data(data), row, 0)
 }
 
 create_linear_sampler :: proc() -> Sampler {

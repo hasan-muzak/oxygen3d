@@ -18,6 +18,7 @@ Settings :: struct {
 	terrain:      bool,
 	procedural:   bool,  // off leaves the height maps alone in an endless sea
 	maps:         ^Maps, // height maps on the terrain; may be nil
+	material:     ^Material, // textures of the ground; nil for plain colours
 	atmosphere:   bool,
 	shadows:      bool,
 	water:        bool,  // needs the terrain; without it the sea is flat and rivers are dry
@@ -243,6 +244,11 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		if r.settings.shadows {
 			shadows_update(&r.shadows, camera.position, sun, max(0, altitude - ground))
 			if r.shadows.on do view.volumes = r.shadows.volumes[:]
+		}
+		if m := r.settings.material; m != nil {
+			if m.fresh do gpu.generate_mips(m.colors, m.details)
+			m.fresh = false
+			r.terrain.layers = material_frame(m, &r.terrain.plane, camera.position)
 		}
 		terrain_update(&r.terrain, &r.water, &view)
 		if r.settings.shadows do shadows_draw(r, frame, camera.position)

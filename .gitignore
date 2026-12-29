@@ -5,3 +5,4 @@ tools/dl/
 *.dSYM/
 captures/
 worlds/*/data/
+assets/ground/*/

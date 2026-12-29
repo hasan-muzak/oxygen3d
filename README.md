@@ -44,6 +44,35 @@ the planet; later ones lie on top.
 
 EXR can be left out of a build with `-define:EXR=false`.
 
+## Worlds
+
+A world is a height map with masks beside it. The demo world is 32 x 32 km, made
+with [Astra Terrain](https://github.com/astra-3d/astra-terrain):
+
+    python3 assets/ground/fetch.py               # once: ground textures, 18 MB, CC0
+    build/oxygen --world=worlds/kita/data
+    build/oxygen --world=worlds/kita/data --place=0.6,0.66 --altitude=60
+
+`--place` is how far east and south to start, from 0 to 1. The data is not in the
+repository. To make it again, build Astra Terrain with `worlds/astra-run.patch`,
+which lets it run without a window, then:
+
+    python3 worlds/kita/build.py ASTRA/src/editor/library.txt OUT
+    astra-terrain --run OUT/kita.astra --resolution 4096 > OUT/log.txt
+    python3 worlds/convert.py OUT 32 worlds/kita/data
+
+## Landscape auto material
+
+`assets/ground/material.json` lists layers of ground and rules that place them.
+Rules are painted over each other from first to last. Each can look at `slope`
+(degrees), `height` (m), `shore` (m above the nearest water) and the masks
+`forest`, `moisture`, `cold` and `sand` (0 to 1). `"slope": [34, 43]` starts at
+34 degrees and is full at 43; turn the numbers around for the opposite.
+
+A layer is a folder with `color`, `normal` (OpenGL), `arm` (occlusion, roughness,
+metal) and `height` as JPG or PNG. `size` is its width in metres, `tint`
+multiplies the colour. Up to 8 layers and 16 rules.
+
 ## Profiling
 
 F1 shows the profiler, F2 freezes it, F3 saves a trace to `captures/` for

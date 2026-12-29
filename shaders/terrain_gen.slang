@@ -26,6 +26,23 @@ float2 vertex_level(Patch q, int2 v) {
 }
 #endif
 
+#ifdef LAYERS
+#include "material.slang"
+StructuredBuffer<Ground_Rules> ground_rules;
+RWTexture2DArray<float4>   weights_low;  // shares of layers 0 to 3
+RWTexture2DArray<float4>   weights_high; // and 4 to 7
+
+// Masks where no world says anything.
+float4 natural_cover(Patch q, float3 local, float h) {
+    float3 up = normalize(q.dir.xyz);
+    float a = octave(q.origin.xyz, local, min(q.origin.w, 11), 81u) + 0.5 * octave(q.origin.xyz, local, min(q.origin.w, 14), 83u);
+    float cold = 0.25 + 0.60 * smoothstep(0.1, 0.95, abs(up.z)) + h / 6000;
+    float arid = smoothstep(0.35, 0.1, abs(abs(up.z) - 0.38) * 2 + a * 0.35);
+    float forest = smoothstep(-0.05, 0.25, a) * smoothstep(6, 25, h) * smoothstep(0.80, 0.70, cold) * (1 - arid);
+    return float4(forest, 1 - arid, saturate(cold), smoothstep(12, 4, h));
+}
+#endif
+
 float2 vertex_height(Patch q, int2 v) {
     float2 p = float2(v) / float(QUADS) * 2 - 1;
     float3 local = patch_offset(q, p) * q.angles.w + q.snap.xyz;
@@ -171,16 +188,38 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
         float variation = octave(q.origin.xyz, local, min(q.origin.w, 12), 71u)
                         + 0.5 * octave(q.origin.xyz, local, min(q.origin.w + 1, 17), 73u);
         float slope = 1 - dot(n, up) * dot(n, up);
+#ifdef WATER
+        float over = h - water_at(q.origin.xyz, local, q.origin.w + 2).x;
+#else
+        float over = h;
+#endif
+#ifdef LAYERS
+        float4 cover = natural_cover(q, local, h);
+#ifdef MAPS
+        float weight;
+        float4 known = cover_at(q.origin.xyz, local, q.origin.w + 2, weight);
+        if (weight > 0) cover = lerp(cover, known, weight);
+#endif
+        float degrees = acos(saturate(dot(n, up))) * (180 / 3.14159265);
+        Weights w = ground_weights(ground_rules[0], float3(degrees, h, over), cover, variation);
+        if (all((id.xy & 1) == 0)) {
+            weights_low[uint3(id.xy / 2, texel.z)] = w.low;
+            weights_high[uint3(id.xy / 2, texel.z)] = w.high;
+        }
+        color = average_color(ground_rules[0].layers, w) * (1 + 0.2 * variation);
+#else
         color = land_color(h, slope, up.z, variation);
 #ifdef MAPS
         float weight;
         float4 cover = cover_at(q.origin.xyz, local, q.origin.w + 2, weight);
         if (weight > 0) color = lerp(color, cover_color(h, slope, cover, variation), weight);
 #endif
+#endif
 #ifdef WATER
-        float over = h - water_at(q.origin.xyz, local, q.origin.w + 2).x;
+#ifndef LAYERS
         float3 bed = lerp(float3(0.20, 0.165, 0.11), float3(0.085, 0.080, 0.065), smoothstep(-3, -25, over)) * (1 + 0.3 * variation);
         color = lerp(color, bed, smoothstep(0.3, -0.6, over));
+#endif
         color *= lerp(0.45, 1, smoothstep(0.0, 0.9, over + variation * 0.2)); // wet
         // Seen from so far that the surface of a river has no triangle of its own.
         water = smoothstep(16, 40, 2 * q.angles.z * q.angles.w / float(QUADS)) * smoothstep(0, -1, over);

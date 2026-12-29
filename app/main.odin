@@ -46,6 +46,8 @@ Options :: struct {
 	only_map:      bool   `usage:"Sea around the height map instead of procedural ground."`,
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
+	material:      string `usage:"Auto material of the ground (default assets/ground/material.json)."`,
+	no_material:   bool   `usage:"Plain colours instead of ground textures."`,
 	no_water:      bool   `usage:"Turn water off: a flat sea and dry rivers."`,
 	wind:          f64    `usage:"Wind over the sea in m/s (default 9)."`,
 	time:          f64    `usage:"Seconds the water has moved for pictures and measurements."`,
@@ -494,6 +496,17 @@ main :: proc() {
 			os.exit(1)
 		}
 		settings.maps = &maps
+	}
+	material: render.Material
+	if settings.terrain && !o.no_material {
+		path := o.material != "" ? o.material : "assets/ground/material.json"
+		problem: string
+		material, problem = render.load_material(path)
+		if problem == "" do settings.material = &material
+		else if o.material != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		} else do fmt.eprintfln("%s; run assets/ground/fetch.py for ground textures", problem)
 	}
 	if !render.init(r, settings) do os.exit(1)
 	if headless {
