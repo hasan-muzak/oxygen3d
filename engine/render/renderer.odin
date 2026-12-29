@@ -16,6 +16,7 @@ NEAR           :: 0.1
 Settings :: struct {
 	terrain:      bool,
 	atmosphere:   bool,
+	shadows:      bool,
 	render_scale: f32, // internal resolution relative to the output
 	exposure:     f32,
 }
@@ -23,6 +24,7 @@ Settings :: struct {
 DEFAULT_SETTINGS :: Settings {
 	terrain      = true,
 	atmosphere   = true,
+	shadows      = true,
 	render_scale = 1,
 	exposure     = 9,
 }
@@ -55,6 +57,7 @@ Renderer :: struct {
 	depth:      gpu.Texture,
 	atmosphere: Atmosphere, // empty when off
 	terrain:    Terrain,    // empty when off
+	shadows:    Shadows,    // empty when off
 	frame:      u32,
 }
 
@@ -62,7 +65,8 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	r.settings = settings
 	r.sampler = gpu.create_linear_sampler()
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
-	if settings.terrain do terrain_init(&r.terrain, EARTH_RADIUS, settings.atmosphere) or_return
+	if settings.terrain do terrain_init(&r.terrain, EARTH_RADIUS, settings) or_return
+	if settings.shadows do shadows_init(&r.shadows) or_return
 	r.post = gpu.create_render_pipeline({
 		shader   = settings.atmosphere ? "post" : "post_plain",
 		vertex   = "vertex_main",
@@ -144,11 +148,16 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		for &plane in view.planes {
 			if linalg.dot(plane, f) < 0 do plane = -plane
 		}
+		if r.settings.shadows {
+			shadows_update(&r.shadows, camera.position, sun, max(0, altitude - ground))
+			if r.shadows.on do view.volumes = r.shadows.volumes[:]
+		}
 		terrain_update(&r.terrain, &view)
+		if r.settings.shadows do shadows_draw(r, frame, camera.position)
 	}
 
 	gpu.begin_render("scene", r.scene, r.depth)
-	if r.settings.terrain do terrain_draw(&r.terrain, frame, r.sampler, &r.atmosphere)
+	if r.settings.terrain do terrain_draw(r, frame)
 	gpu.end_render()
 
 	gpu.begin_render("post", output, clear = false)

@@ -1,11 +1,21 @@
 #include "atmosphere_common.slang"
-#include "planet.slang"
+#include "terrain_vertex.slang"
+#if SHADOWS
+#include "shadow_common.slang"
+#endif
 
 ConstantBuffer<Frame>     frame;
 StructuredBuffer<Patch>   patches;
+#if SHADOWS
+ConstantBuffer<Shadows>   shadows;
+#endif
 Texture2DArray<float4>    heights;
 Texture2DArray<float4>    normals;
 Texture2DArray<float4>    albedos;
+#if SHADOWS
+Texture2DArray<float>     shadow_map;
+Texture2DArray<float2>    shadow_range;
+#endif
 SamplerState              linear_clamp;
 #if ATMOSPHERE
 Texture2D<float4>         transmittance;
@@ -23,43 +33,12 @@ struct Varyings {
 [shader("vertex")]
 Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Patch q = patches[instance];
-    int2 v;
-    float skirt = 0;
-    const uint GRID = (QUADS + 1) * (QUADS + 1);
-    if (vertex < GRID) {
-        v = int2(vertex % (QUADS + 1), vertex / (QUADS + 1));
-    } else {
-        // Skirts hang below the patch edge, counter-clockwise from the corner,
-        // and cover hairline gaps between neighbouring patches.
-        int side = int(vertex - GRID) / int(QUADS), along = int(vertex - GRID) % int(QUADS), q = int(QUADS);
-        v = side == 0 ? int2(along, 0) : side == 1 ? int2(q, along) : side == 2 ? int2(q - along, q) : int2(0, q - along);
-        skirt = 0.01;
-    }
-    float2 h = heights.Load(int4(v, q.info.y, 0)).xy;
-
-    // LOD distance is measured to the bare sphere raised to the ground under the
-    // camera. It does not depend on the patch, so neighbours always agree.
-    float2 p = float2(v) / float(QUADS) * 2 - 1;
-    float3 offset = patch_offset(q, p);
-    float3 on_sphere = q.center.xyz + offset * q.angles.w;
-    float3 up = normalize(q.dir.xyz + offset);
-    float distance = length(on_sphere + up * (frame.ground_center.w - q.angles.w));
-    float morph = saturate((distance / q.center.w - 0.85) / 0.15);
-
-    // Slide odd vertices onto the parent's edges while the height blends.
-    int2 odd = v & 1;
-    int2 step = odd.x == 1 && odd.y == 1 ? int2(1, -1) : odd;
-    float3 a = patch_offset(q, float2(v - step) / float(QUADS) * 2 - 1);
-    float3 b = patch_offset(q, float2(v + step) / float(QUADS) * 2 - 1);
-    float3 parent_offset = 0.5 * (a + b);
-    float height = max(0, lerp(h.x, h.y, morph)) - skirt * q.angles.z * q.angles.w;
-    float3 world = q.center.xyz + lerp(offset, parent_offset, morph) * q.angles.w + up * height;
-
+    Ground g = ground_vertex(frame, q, heights, vertex);
     Varyings o;
-    o.position = mul(frame.view_proj, float4(world, 1));
-    o.world = world;
-    o.up = up;
-    o.uv = (float2(v) * float(TEXELS - 1) / float(QUADS) + 0.5) / float(TEXELS);
+    o.position = mul(frame.view_proj, float4(g.world, 1));
+    o.world = g.world;
+    o.up = g.up;
+    o.uv = (float2(g.grid) * float(TEXELS - 1) / float(QUADS) + 0.5) / float(TEXELS);
     o.slot = uint(q.info.y);
     return o;
 }
@@ -98,6 +77,15 @@ float4 fragment_main(Varyings i) : SV_Target {
 #endif
 
     float nl = saturate(dot(n, sun));
+#if SHADOWS
+    if (nl > 0 && any(sun_light > 0)) {
+        // Offsets follow the real triangles, not the finer normal map.
+        float3 flat = normalize(cross(ddx(i.world), ddy(i.world)));
+        if (dot(flat, up) < 0) flat = -flat;
+        float noise = pixel_noise(i.position.xy, frame.size.z);
+        sun_light *= sun_shadow(shadow_map, shadow_range, shadows, i.world, flat, sun, noise);
+    }
+#endif
     float ambient = 0.55 + 0.45 * dot(n, up);
     float3 color = albedo / PI * (sun_light * nl + sky_light * ambient);
 

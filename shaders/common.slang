@@ -14,12 +14,18 @@ struct Frame {
     float4   sun_color;     // rgb: irradiance outside the atmosphere, w: exposure
     float4   planet;        // x: radius (m), y: atmosphere top height (m), z: froxel far (m), w: near plane (m)
     float4   ground_center; // xyz: planet center relative to the camera (m), w: LOD reference radius (m)
-    uint4    size;          // xy: render size, w: frame number
+    uint4    size;          // xy: render size, z: noise step, w: frame number
 };
 
 float3 view_ray(Frame f, float2 uv) {
     float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
     return f.ray_z.xyz + ndc.x * f.ray_x.xyz + ndc.y * f.ray_y.xyz;
+}
+
+// Interleaved gradient noise in [0, 1), shifted every step for temporal filtering.
+float pixel_noise(float2 pixel, uint step) {
+    pixel += 5.588238 * float(step % 64);
+    return frac(52.9829189 * frac(dot(pixel, float2(0.06711056, 0.00583715))));
 }
 
 // Vertex shader output for a triangle that covers the screen.

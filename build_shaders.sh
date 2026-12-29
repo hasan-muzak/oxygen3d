@@ -15,8 +15,11 @@ compile terrain_gen terrain_gen
 compile atmosphere_static atmosphere_static
 compile atmosphere_view atmosphere_view
 # Features that can be off get their own variant, so they cost nothing when off.
-compile terrain terrain -DATMOSPHERE=1
-compile terrain terrain_plain -DATMOSPHERE=0
+compile terrain_shadow terrain_shadow
+compile shadow_range shadow_range
+for a in 0 1; do for s in 0 1; do
+	compile terrain "terrain_a${a}_s$s" -DATMOSPHERE=$a -DSHADOWS=$s
+done; done
 compile post post -DATMOSPHERE=1
 compile post post_plain -DATMOSPHERE=0
 for p in $pids; do wait "$p"; done

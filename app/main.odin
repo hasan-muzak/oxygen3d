@@ -18,6 +18,7 @@ import "vendor:sdl3"
 Options :: struct {
 	shot:          string `usage:"Render without a window and save a PNG here."`,
 	bench:         int    `usage:"Render this many frames without a window and print GPU times."`,
+	fly:           f64    `usage:"Move forward at this speed (m/s, at 60 FPS steps) during --bench."`,
 	view:          string `usage:"Start view: ground, high or orbit."`,
 	altitude:      f64    `usage:"Height above the ground in metres; overrides the view."`,
 	yaw:           f64    `usage:"Heading in degrees."`,
@@ -28,6 +29,7 @@ Options :: struct {
 	scale:         f64    `usage:"Internal resolution scale (default 1)."`,
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
+	no_shadows:    bool   `usage:"Turn sun shadows off."`,
 }
 
 // A camera that walks around a sphere: heading stays tangent to the ground.
@@ -159,6 +161,12 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 				append(&times, s.gpu_ms)
 				for pass in s.passes[:s.count] do totals[pass.name] += pass.ms
 			}
+			if o.fly != 0 {
+				flat := camera.heading * (o.fly / 60)
+				radius := linalg.length(camera.position)
+				camera.position = linalg.normalize(camera.position + flat) * radius
+				view = camera_basis(&camera)
+			}
 			start := time.tick_now()
 			render.render(r, view, sun, target)
 			cpu += time.tick_since(start)
@@ -266,6 +274,7 @@ main :: proc() {
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
 	settings.atmosphere = !o.no_atmosphere
+	settings.shadows = !o.no_shadows
 	settings.render_scale = f32(o.scale)
 
 	headless := o.shot != "" || o.bench > 0

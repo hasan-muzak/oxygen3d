@@ -2,6 +2,7 @@ package render
 
 import "../gpu"
 import "../planet"
+import "core:fmt"
 
 TEXELS :: 129 // surface texels along a tile edge; matches shaders/planet.slang
 BORDER :: TEXELS + 2
@@ -17,17 +18,17 @@ Terrain :: struct {
 	scratch:            gpu.Buffer,
 	indices:            gpu.Buffer,
 	index_count:        int,
+	surface_count:      int, // indices without the skirts
 	gen_height:         gpu.Compute_Pipeline,
 	gen_surface_height: gpu.Compute_Pipeline,
 	gen_surface:        gpu.Compute_Pipeline,
 	pipeline:           gpu.Render_Pipeline,
-	atmosphere:         bool,
+	shadow_pipeline:    gpu.Render_Pipeline, // only with shadows on
 }
 
 @(private)
-terrain_init :: proc(t: ^Terrain, radius: f64, atmosphere: bool) -> bool {
+terrain_init :: proc(t: ^Terrain, radius: f64, settings: Settings) -> bool {
 	planet.init(&t.planet, radius)
-	t.atmosphere = atmosphere
 
 	tiles :: proc(label: string, size: int, format: gpu.Format) -> gpu.Texture {
 		return gpu.create_texture({
@@ -41,7 +42,8 @@ terrain_init :: proc(t: ^Terrain, radius: f64, atmosphere: bool) -> bool {
 	t.scratch = gpu.create_buffer("terrain scratch", BORDER * BORDER * size_of(f32) * MAX_BATCH, false)
 
 	Q :: planet.QUADS
-	t.index_count = Q * Q * 6 + 4 * Q * 6
+	t.surface_count = Q * Q * 6
+	t.index_count = t.surface_count + 4 * Q * 6
 	t.indices = gpu.create_buffer("terrain indices", t.index_count * size_of(u16), true)
 	out := ([^]u16)(t.indices.mapped)
 	n := 0
@@ -81,7 +83,7 @@ terrain_init :: proc(t: ^Terrain, radius: f64, atmosphere: bool) -> bool {
 	t.gen_surface_height = gpu.create_compute_pipeline("terrain_gen", "gen_surface_height", {8, 8, 1}) or_return
 	t.gen_surface = gpu.create_compute_pipeline("terrain_gen", "gen_surface", {8, 8, 1}) or_return
 	t.pipeline = gpu.create_render_pipeline({
-		shader      = atmosphere ? "terrain" : "terrain_plain",
+		shader      = fmt.tprintf("terrain_a%d_s%d", int(settings.atmosphere), int(settings.shadows)),
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = .RGBA16F,
@@ -89,6 +91,14 @@ terrain_init :: proc(t: ^Terrain, radius: f64, atmosphere: bool) -> bool {
 		depth_write = true,
 		cull        = .Back,
 	}) or_return
+	if settings.shadows {
+		t.shadow_pipeline = gpu.create_render_pipeline({
+			shader      = "terrain_shadow",
+			vertex      = "vertex_main",
+			depth       = .D32F,
+			depth_write = true,
+		}) or_return
+	}
 	return true
 }
 
@@ -108,13 +118,34 @@ terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
 	gpu.end_compute()
 }
 
+// Draws the terrain that can shadow cascade `i` into the open shadow pass.
 @(private)
-terrain_draw :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, sampler: gpu.Sampler, a: ^Atmosphere) {
+terrain_draw_cascade :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, s: ^Shadows, i: int) {
+	casters := t.planet.casters[i][:]
+	if len(casters) == 0 do return
+	gpu.draw_indexed_u16(t.shadow_pipeline, {
+		buffers  = {frame, gpu.upload_slice(casters), gpu.upload(&s.cascades[i])},
+		textures = {t.heights},
+	}, t.indices, t.surface_count, len(casters))
+}
+
+@(private)
+terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
+	t := &r.terrain
 	if len(t.planet.draws) == 0 do return
-	textures := [5]gpu.Texture{t.heights, t.normals, t.albedos, a.transmittance, a.multi}
+	// Same order as the declarations in shaders/terrain.slang.
+	buffers: [dynamic; 3]gpu.Buffer_Slice
+	textures: [dynamic; 7]gpu.Texture
+	append(&buffers, frame, gpu.upload_slice(t.planet.draws[:]))
+	append(&textures, t.heights, t.normals, t.albedos)
+	if r.settings.shadows {
+		append(&buffers, gpu.upload(&r.shadows.cascades))
+		append(&textures, r.shadows.map_, r.shadows.range)
+	}
+	if r.settings.atmosphere do append(&textures, r.atmosphere.transmittance, r.atmosphere.multi)
 	gpu.draw_indexed_u16(t.pipeline, {
-		buffers  = {frame, gpu.upload_slice(t.planet.draws[:])},
-		textures = textures[:t.atmosphere ? 5 : 3],
-		samplers = {sampler},
+		buffers  = buffers[:],
+		textures = textures[:],
+		samplers = {r.sampler},
 	}, t.indices, t.index_count, len(t.planet.draws))
 }
