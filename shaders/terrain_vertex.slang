@@ -39,7 +39,7 @@ Spot patch_vertex(Frame frame, Patch q, uint vertex) {
     float3 offset = patch_offset(q, p);
     float3 on_sphere = q.center.xyz + offset * q.angles.w;
     float3 up = normalize(q.dir.xyz + offset);
-    float distance = length(on_sphere + up * (frame.ground_center.w - q.angles.w));
+    float distance = length(on_sphere + up * (frame.view.z - q.angles.w));
     float morph = saturate((distance / q.center.w - 0.85) / 0.15);
 
     // Slide odd vertices onto the parent's edges while the height blends.

@@ -10,9 +10,8 @@ import "../profile"
 import "core:math"
 import "core:math/linalg"
 
-EARTH_RADIUS   :: 6_371_000.0
-ATMOSPHERE_TOP :: 100_000.0
-NEAR           :: 0.1
+EARTH_RADIUS :: 6_371_000.0
+NEAR         :: 0.1
 
 Settings :: struct {
 	terrain:      bool,
@@ -21,7 +20,6 @@ Settings :: struct {
 	material:     ^Material, // textures of the ground; nil for plain colours
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
-	atmosphere:   bool,
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
 	exposure:     f32,
@@ -30,7 +28,6 @@ Settings :: struct {
 DEFAULT_SETTINGS :: Settings {
 	terrain      = true,
 	procedural   = true,
-	atmosphere   = true,
 	scatter      = true,
 	anti_aliasing = .Temporal,
 	render_scale = 0.67,
@@ -49,11 +46,7 @@ Frame_Constants :: struct {
 	ray_x:         [4]f32,
 	ray_y:         [4]f32,
 	ray_z:         [4]f32,
-	up:            [4]f32,
-	sun_dir:       [4]f32,
-	sun_color:     [4]f32,
-	planet:        [4]f32,
-	ground_center: [4]f32,
+	view:          [4]f32,
 	size:          [4]u32,
 	previous:      matrix[4, 4]f32,
 	camera_step:   [4]f32,
@@ -66,7 +59,6 @@ Renderer :: struct {
 	post:       gpu.Render_Pipeline,
 	scene:      gpu.Texture,
 	depth:      gpu.Texture,
-	atmosphere: Atmosphere, // empty when off
 	terrain:    Terrain,    // empty when off
 	scatter:    Scatter,    // empty when off
 	temporal:   Temporal,   // empty when off
@@ -83,17 +75,15 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	profile.set_budget("composite", 1.5)
 	profile.set_budget("upscale", 3.5)
 	profile.set_budget("resolve", 2)
-	profile.set_budget("atmosphere view", 0.5)
 	profile.set_budget("terrain tiles", 1)
 
 	r.sampler = gpu.create_linear_sampler()
-	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
-	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.atmosphere) or_return
+	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing) or_return
 	shader: string
 	switch settings.anti_aliasing {
-	case .Off:      shader = settings.atmosphere ? "post" : "post_plain"
+	case .Off:      shader = "post"
 	case .Temporal: shader = "tonemap_compressed"
 	case .Vendor:   shader = "tonemap"
 	}
@@ -108,7 +98,6 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 
 destroy :: proc(r: ^Renderer) {
 	gpu.wait_idle()
-	atmosphere_destroy(&r.atmosphere)
 	terrain_destroy(&r.terrain)
 	scatter_destroy(&r.scatter)
 	temporal_destroy(&r.temporal)
@@ -147,15 +136,13 @@ surface_height :: proc(g: ^planet.Ground, position: [3]f64) -> f64 {
 	return max(0, planet.ground_height(g, position))
 }
 
-// Records a whole frame into `output`. `sun` points towards the sun.
-render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
+// Records a whole frame into `output`. Where nothing is drawn it stays black.
+render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture) {
 	profile.zone("render")
 	resize_targets(r, output)
 	r.frame += 1
 
-	distance := linalg.length(camera.position)
-	altitude := distance - EARTH_RADIUS
-	up := camera.position / distance
+	altitude := linalg.length(camera.position) - EARTH_RADIUS
 	ground := 0.0
 	if r.settings.terrain do ground = surface_height(&r.terrain.planet.ground, camera.position)
 
@@ -174,7 +161,6 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	moved := camera.position - t.previous_eye
 	if linalg.length(moved) > max(100, (altitude - ground) * 0.5) do t.restart = true
 
-	horizon := math.sqrt(max(0, altitude * (2 * EARTH_RADIUS + altitude)))
 	still := matrix[4, 4]f32{
 		f32(x.x), f32(x.y), f32(x.z), 0,
 		f32(y.x), f32(y.y), f32(y.z), 0,
@@ -187,11 +173,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		ray_x         = vec4(camera.right * tx, 0),
 		ray_y         = vec4(camera.up * ty, 0),
 		ray_z         = vec4(camera.forward, 0),
-		up            = vec4(up, altitude),
-		sun_dir       = vec4(linalg.normalize(sun), math.cos(0.004675)),
-		sun_color     = {1, 0.98, 0.95, r.settings.exposure},
-		planet        = {EARTH_RADIUS, ATMOSPHERE_TOP, f32(max(60_000, horizon * 1.4)), NEAR},
-		ground_center = vec4(-camera.position, EARTH_RADIUS + ground),
+		view          = {r.settings.exposure, NEAR, f32(EARTH_RADIUS + ground), 0},
 		size          = {u32(r.scene.desc.width), u32(r.scene.desc.height), r.settings.anti_aliasing != .Off ? r.frame : 0, r.frame},
 		previous      = t.previous,
 		camera_step   = vec4(moved, 0),
@@ -210,8 +192,6 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		t.previous, t.previous_eye = still, camera.position
 	}
 	frame := gpu.upload(&constants)
-
-	if r.settings.atmosphere do atmosphere_update(&r.atmosphere, frame, r.sampler, altitude < ATMOSPHERE_TOP)
 
 	if r.settings.terrain {
 		rx, ry := camera.right * tx, camera.up * ty
@@ -249,15 +229,14 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	if r.settings.scatter do scatter_draw(r, frame, holes = false)
 	gpu.end_render()
 
-	// Scene, then everything the atmosphere needs; see shaders/post.slang.
-	textures := [6]gpu.Texture{r.scene, r.depth, r.atmosphere.transmittance, r.atmosphere.multi, r.atmosphere.sky, r.atmosphere.froxels}
+	textures := [1]gpu.Texture{r.scene}
 	compose := gpu.Bindings {
 		buffers  = {frame},
-		textures = textures[:r.settings.atmosphere ? 6 : 1],
+		textures = textures[:],
 		samplers = {r.sampler},
 	}
 	if r.settings.anti_aliasing != .Off {
-		gpu.begin_render("composite", t.lit, load = .Discard)
+		gpu.begin_render("composite", t.exposed, load = .Discard)
 		gpu.draw(t.composite, compose, 3)
 		gpu.end_render()
 
@@ -267,7 +246,6 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		gpu.end_compute()
 
 		textures[0] = temporal_resolve(t, r.depth, r.sampler, shift)
-		compose.textures = textures[:1]
 	}
 	gpu.begin_render("post", output, load = .Discard)
 	gpu.draw(r.post, compose, 3)

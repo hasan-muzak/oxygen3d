@@ -12,7 +12,7 @@ Anti_Aliasing :: enum {
 @(private)
 Temporal :: struct {
 	upscaler:       gpu.Upscaler,
-	lit:            gpu.Texture, // scene with atmosphere and exposure, render size
+	exposed:        gpu.Texture, // scene with exposure, render size
 	motion:         gpu.Texture,
 	resolved:       [2]gpu.Texture, // output size; the second is only used by our filter
 	current:        int,         // which one the last frame went to
@@ -26,12 +26,12 @@ Temporal :: struct {
 }
 
 @(private)
-temporal_init :: proc(t: ^Temporal, mode: Anti_Aliasing, atmosphere: bool) -> bool {
+temporal_init :: proc(t: ^Temporal, mode: Anti_Aliasing) -> bool {
 	t.mode = mode
 	if mode == .Temporal do t.resolve = gpu.create_compute_pipeline("temporal", "resolve", {8, 8, 1}) or_return
 	t.build_motion = gpu.create_compute_pipeline("motion", "build_motion", {8, 8, 1}) or_return
 	t.composite = gpu.create_render_pipeline({
-		shader   = atmosphere ? "composite" : "composite_plain",
+		shader   = "composite",
 		vertex   = "vertex_main",
 		fragment = "fragment_main",
 		color    = .RGBA16F,
@@ -42,14 +42,14 @@ temporal_init :: proc(t: ^Temporal, mode: Anti_Aliasing, atmosphere: bool) -> bo
 @(private)
 temporal_resize :: proc(t: ^Temporal, width, height, out_width, out_height: int) -> bool {
 	temporal_free_targets(t)
-	t.lit = gpu.create_texture({label = "lit", width = width, height = height, format = .RGBA16F, usage = {.Sampled, .Target}})
+	t.exposed = gpu.create_texture({label = "exposed", width = width, height = height, format = .RGBA16F, usage = {.Sampled, .Target}})
 	t.motion = gpu.create_texture({label = "motion", width = width, height = height, format = .RG16F, usage = {.Sampled, .Storage}})
 	for i in 0 ..< (t.mode == .Temporal ? 2 : 1) {
 		t.resolved[i] = gpu.create_texture({
 			label = "resolved", width = out_width, height = out_height, format = .RGBA16F, usage = {.Sampled, .Storage, .Target},
 		})
 	}
-	if t.mode == .Vendor do t.upscaler = gpu.create_upscaler(t.lit, .D32F, t.motion, t.resolved[0]) or_return
+	if t.mode == .Vendor do t.upscaler = gpu.create_upscaler(t.exposed, .D32F, t.motion, t.resolved[0]) or_return
 	t.restart = true
 	return true
 }
@@ -57,7 +57,7 @@ temporal_resize :: proc(t: ^Temporal, width, height, out_width, out_height: int)
 @(private)
 temporal_free_targets :: proc(t: ^Temporal) {
 	gpu.destroy_upscaler(&t.upscaler)
-	gpu.destroy_texture(&t.lit)
+	gpu.destroy_texture(&t.exposed)
 	gpu.destroy_texture(&t.motion)
 	for &texture in t.resolved do gpu.destroy_texture(&texture)
 }
@@ -76,18 +76,18 @@ temporal_destroy :: proc(t: ^Temporal) {
 temporal_resolve :: proc(t: ^Temporal, depth: gpu.Texture, sampler: gpu.Sampler, shift: [2]f32) -> gpu.Texture {
 	defer t.restart = false
 	if t.mode == .Vendor {
-		gpu.upscale(t.upscaler, t.lit, depth, t.motion, t.resolved[0], shift, t.restart)
+		gpu.upscale(t.upscaler, t.exposed, depth, t.motion, t.resolved[0], shift, t.restart)
 		return t.resolved[0]
 	}
 	history := t.resolved[t.current]
 	t.current = 1 - t.current
 	out := t.resolved[t.current]
 	constants := [2][4]f32 {
-		{f32(t.lit.desc.width), f32(t.lit.desc.height), f32(out.desc.width), f32(out.desc.height)},
+		{f32(t.exposed.desc.width), f32(t.exposed.desc.height), f32(out.desc.width), f32(out.desc.height)},
 		{shift.x, shift.y, t.restart ? 1 : 0, 0},
 	}
 	gpu.begin_compute("resolve")
-	gpu.dispatch(t.resolve, {{gpu.upload(&constants)}, {t.lit, depth, t.motion, history, out}, {sampler}},
+	gpu.dispatch(t.resolve, {{gpu.upload(&constants)}, {t.exposed, depth, t.motion, history, out}, {sampler}},
 		{(out.desc.width + 7) / 8, (out.desc.height + 7) / 8, 1})
 	gpu.end_compute()
 	return out

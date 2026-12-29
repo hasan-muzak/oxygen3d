@@ -4,7 +4,6 @@ import "../engine/gpu"
 import "../engine/profile"
 import "../engine/render"
 import "base:runtime"
-import "core:math/linalg"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -87,10 +86,9 @@ switched_off_features_free_their_memory :: proc(t: ^testing.T) {
 		forward  = forward, right = {0, 0, -1}, up = {1, 0, 0}, fov_y = 1,
 	}
 	bare: int
-	for features in 0 ..< 4 {
+	for features in 0 ..< 6 {
 		settings := render.DEFAULT_SETTINGS
 		settings.terrain = features & 1 != 0
-		settings.atmosphere = features & 2 != 0
 		settings.anti_aliasing = render.Anti_Aliasing(features % len(render.Anti_Aliasing))
 		r := new(render.Renderer)
 		defer free(r)
@@ -98,7 +96,7 @@ switched_off_features_free_their_memory :: proc(t: ^testing.T) {
 		for _ in 0 ..< 3 {
 			gpu.autorelease_scope()
 			gpu.begin_frame()
-			render.render(r, camera, linalg.normalize([3]f64{1, 1, 0.3}), target)
+			render.render(r, camera, target)
 			gpu.end_frame()
 		}
 		if features == 0 do bare = used() - before

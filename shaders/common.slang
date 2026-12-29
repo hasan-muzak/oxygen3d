@@ -4,7 +4,7 @@
 
 static const float PI = 3.14159265358979;
 
-// Nothing is lit: every surface shows its own colour, this bright beside the sky.
+// Nothing is lit: every surface shows its own colour, this bright before exposure.
 static const float SURFACE_BRIGHTNESS = 1 / PI;
 
 struct Frame {
@@ -12,11 +12,7 @@ struct Frame {
     float4   ray_x;         // world ray = ray_z + ndc.x * ray_x + ndc.y * ray_y
     float4   ray_y;
     float4   ray_z;
-    float4   up;            // xyz: planet up at the camera, w: camera height above zero (m)
-    float4   sun_dir;       // xyz: towards the sun, w: cos of the angular radius
-    float4   sun_color;     // rgb: irradiance outside the atmosphere, w: exposure
-    float4   planet;        // x: radius (m), y: atmosphere top height (m), z: froxel far (m), w: near plane (m)
-    float4   ground_center; // xyz: planet center relative to the camera (m), w: LOD reference radius (m)
+    float4   view;          // x: exposure, y: near plane (m), z: LOD reference radius (m)
     uint4    size;          // xy: render size, z: noise step, w: frame number
     float4x4 previous_view_proj; // last frame's view_proj without jitter
     float4   camera_step;   // xyz: camera movement since the last frame (m)

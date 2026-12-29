@@ -28,10 +28,9 @@ Options :: struct {
 	fly:           f64    `usage:"Move forward at this speed (m/s, at 60 FPS steps) during --bench."`,
 	view:          string `usage:"Start view: ground, high or orbit."`,
 	altitude:      f64    `usage:"Height above the ground in metres; overrides the view."`,
-	at:            string `usage:"Exact camera and sun, as copied by F4; overrides the view."`,
+	at:            string `usage:"Exact camera, as copied by F4; overrides the view."`,
 	yaw:           f64    `usage:"Heading in degrees."`,
 	pitch:         f64    `usage:"Pitch in degrees; overrides the view."`,
-	sun:           f64    `usage:"Sun height above the horizon in degrees (default 28)."`,
 	width:         int    `usage:"Output width in pixels without a window (default 2560)."`,
 	height:        int    `usage:"Output height in pixels without a window (default 1440)."`,
 	scale:         f64    `usage:"Internal resolution scale (default 0.67, or 1 without temporal filtering)."`,
@@ -45,7 +44,6 @@ Options :: struct {
 	place:         string `usage:"Where to start in the world: how far east and south, from 0 to 1, such as 0.4,0.6."`,
 	only_map:      bool   `usage:"A plain around the height map instead of procedural ground."`,
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
-	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
 	material:      string `usage:"Auto material of the ground (default assets/ground/material.json)."`,
 	no_material:   bool   `usage:"Plain colours instead of ground textures."`,
 	models:        string `usage:"What stands on the ground (default assets/models/forest.json)."`,
@@ -149,7 +147,7 @@ find_plain :: proc(size: f64) -> (direction: [3]f64, height: f64) {
 	return
 }
 
-make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera, sun: [3]f64) {
+make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera) {
 	direction, heading := find_start()
 	altitude, pitch: f64
 	if o.map_file != "" {
@@ -191,35 +189,30 @@ make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera, sun: 
 		pitch    = math.to_radians(pitch),
 		speed    = 1,
 	}
-	// Sun to the side of the first view, so relief shows.
-	e := math.to_radians(o.sun)
-	side := linalg.cross(heading, direction)
-	sun = direction * math.sin(e) + linalg.normalize(side + heading * 0.5) * math.cos(e)
 	turn(&camera, math.to_radians(o.yaw))
 	if o.at != "" {
-		v: [10]f64
+		v: [7]f64 // older copies have the sun after these
 		rest := o.at
 		for &x in v {
 			part, _ := strings.split_iterator(&rest, ",")
 			ok: bool
 			if x, ok = strconv.parse_f64(part); !ok {
-				fmt.eprintln("--at needs ten numbers, as copied by F4")
+				fmt.eprintln("--at needs seven numbers, as copied by F4")
 				os.exit(1)
 			}
 		}
 		camera.position = {v[0], v[1], v[2]}
 		camera.heading = {v[3], v[4], v[5]}
 		camera.pitch = v[6]
-		sun = {v[7], v[8], v[9]}
 		turn(&camera, math.to_radians(o.yaw))
 	}
 	return
 }
 
 // Copies the options that show exactly this view again.
-copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera, sun: [3]f64) {
-	text := fmt.ctprintf("--at=%.3f,%.3f,%.3f,%.6f,%.6f,%.6f,%.5f,%.6f,%.6f,%.6f", c.position.x, c.position.y, c.position.z,
-		c.heading.x, c.heading.y, c.heading.z, c.pitch, sun.x, sun.y, sun.z)
+copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera) {
+	text := fmt.ctprintf("--at=%.3f,%.3f,%.3f,%.6f,%.6f,%.6f,%.5f", c.position.x, c.position.y, c.position.z,
+		c.heading.x, c.heading.y, c.heading.z, c.pitch)
 	fmt.println(text)
 	_ = os.make_directory("captures")
 	saved := os.write_entire_file("captures/view.txt", transmute([]byte)string(text)) == nil
@@ -236,7 +229,7 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera, 
 
 run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 	ground := render.make_ground(r.settings)
-	camera, sun := make_camera(o, &ground)
+	camera := make_camera(o, &ground)
 	target := gpu.create_texture({
 		label = "output", width = o.width, height = o.height,
 		format = .BGRA8, usage = {.Target}, cpu_read = true,
@@ -248,7 +241,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 	for ; settled < 600; settled += 1 {
 		gpu.autorelease_scope()
 		gpu.begin_frame()
-		render.render(r, view, sun, target)
+		render.render(r, view, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
 		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0)) do break
@@ -272,7 +265,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 			camera.position = linalg.normalize(camera.position + camera.heading * (o.fly / 60)) * radius
 			view = camera_basis(&camera)
 		}
-		render.render(r, view, sun, target)
+		render.render(r, view, target)
 		overlay.draw(panel, target, {})
 		gpu.end_frame()
 	}
@@ -318,7 +311,7 @@ save_trace :: proc(panel: ^overlay.Overlay) {
 run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	settings := r.settings
 	surface := render.make_ground(settings)
-	camera, sun := make_camera(o, &surface)
+	camera := make_camera(o, &surface)
 	panel := new(overlay.Overlay)
 	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
 	panel.visible = o.profiler
@@ -369,7 +362,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				case .F2: profile.toggle_pause()
 				case .F3: save_trace(panel)
 				case .F4:
-					copy_view(window, panel, camera, sun)
+					copy_view(window, panel, camera)
 					title_time, title_frames = -3, 0 // leave the message up for a while
 				}
 			}
@@ -392,21 +385,15 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		camera.position += move * speed * dt
 		up = linalg.normalize(camera.position)
 		camera.position = up * max(linalg.length(camera.position), ground_radius(&surface, up, terrain) + 1.8)
-		if spin := axis(keys, .E, .Q) * dt * 0.25; spin != 0 {
-			s, co := math.sincos(spin)
-			sun = {sun.x * co - sun.y * s, sun.x * s + sun.y * co, sun.z}
-		}
-
 		w, h: c.int
 		_ = sdl3.GetWindowSizeInPixels(window, &w, &h)
 		gpu.resize_surface(int(w), int(h))
 		gpu.begin_frame()
 		action: overlay.Action
 		if output, ok := gpu.acquire_surface(); ok {
-			render.render(r, camera_basis(&camera), sun, output)
+			render.render(r, camera_basis(&camera), output)
 			action = overlay.draw(panel, output, {
 				{"terrain", &settings.terrain},
-				{"atmosphere", &settings.atmosphere},
 				{"models", &settings.scatter},
 				{"temporal AA", &temporal},
 			})
@@ -435,13 +422,12 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 }
 
 main :: proc() {
-	o := Options{aa = .Temporal, sun = 28, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1}
+	o := Options{aa = .Temporal, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1}
 	flags.parse_or_exit(&o, os.args, .Unix)
 
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
 	settings.procedural = !o.only_map && o.world == ""
-	settings.atmosphere = !o.no_atmosphere
 	settings.anti_aliasing = o.aa
 	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
 
