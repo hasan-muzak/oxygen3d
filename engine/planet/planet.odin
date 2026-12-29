@@ -55,7 +55,7 @@ Planet :: struct {
 	frame:    u64,
 	requests: [dynamic]Request,
 
-	// Results of update().
+	// Results of `select` and `load`.
 	draws:    [dynamic]Patch, // patches to draw
 	new_tiles: [dynamic]Patch, // tiles the GPU must generate first
 	pending:  int,            // tiles still waiting after this frame
@@ -66,6 +66,27 @@ View :: struct {
 	position:      [3]f64, // planet-centred
 	ground_height: f64,    // under the camera, at least 0
 	planes:        [5][3]f64, // inward normals through the camera
+}
+
+// A box of light: everything that can cast a shadow into a square that faces the sun.
+Caster_View :: struct {
+	center:              [3]f64, // planet-centred
+	right, up, sun:      [3]f64, // orthonormal; `sun` points towards it
+	radius:              f64,    // half the width of the square
+	towards_sun, behind: f64,    // how far the box reaches along `sun`
+}
+
+// Patches to draw into a shadow map.
+Casters :: struct {
+	whole:     [dynamic]Patch,
+	quarters:  [4][dynamic]Patch, // only one quarter, because the others are drawn finer
+	signature: u64, // the same as long as the same patches are chosen
+}
+
+destroy_casters :: proc(c: ^Casters) {
+	delete(c.whole)
+	for q in c.quarters do delete(q)
+	c^ = {}
 }
 
 init :: proc(p: ^Planet, ground: Ground) {
@@ -250,9 +271,73 @@ visit :: proc(p: ^Planet, view: ^View, slot: int, parent: i32) {
 	append(&p.draws, patch)
 }
 
-// Chooses what to draw and which tiles to generate. New tiles are generated on
-// the GPU before drawing, but only used from the next update on.
-update :: proc(p: ^Planet, view: ^View) {
+@(private)
+in_light :: proc "contextless" (c: ^Caster_View, radius: f64, dir: [3]f64, bound_height, bound_radius: f64) -> bool {
+	d := dir * (radius + bound_height) - c.center
+	along := linalg.dot(d, c.sun)
+	return abs(linalg.dot(d, c.right)) < c.radius + bound_radius && abs(linalg.dot(d, c.up)) < c.radius + bound_radius &&
+	       along < c.towards_sun + bound_radius && along > -c.behind - bound_radius
+}
+
+// Finds the patches that can cast shadows into a box of light, at the level of detail the camera
+// would see them in. Call between `select` and `load`: ground outside the view is not
+// there yet and is asked for, half as fine as if it were in view.
+collect_casters :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters) {
+	clear(&out.whole)
+	for &q in out.quarters do clear(&q)
+	out.signature = 14695981039346656037
+
+	add :: proc(p: ^Planet, view: ^View, out: ^Casters, t: ^Tile, quarter: int) {
+		patch := t.patch
+		d := t.dir * p.radius - view.position
+		patch.center.xyz = {f32(d.x), f32(d.y), f32(d.z)}
+		append(quarter < 0 ? &out.whole : &out.quarters[quarter], patch)
+		n := t.node
+		for v in ([5]i32{n.face, n.level, n.x, n.y, i32(quarter)}) do out.signature = (out.signature ~ u64(u32(v))) * 1099511628211
+	}
+	walk :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters, slot: int) {
+		t := &p.tiles[slot]
+		if !in_light(c, p.radius, t.dir, t.bound_height, t.bound_radius) do return
+		t.used = p.frame
+		level := t.node.level
+		width := patch_width(p.radius, level)
+		distance := linalg.length(t.dir * (p.radius + view.ground_height) - view.position) - t.half_diag
+		if distance >= SPLIT * width || level >= MAX_LEVEL {
+			add(p, view, out, t, -1)
+			return
+		}
+		missing: [4]bool
+		slots: [4]int
+		count := 0
+		for i in 0 ..< i32(4) {
+			child := Node{t.node.face, level + 1, t.node.x * 2 + (i & 1), t.node.y * 2 + (i >> 1)}
+			if s, found := p.lookup[child]; found {
+				slots[i] = s
+				continue
+			}
+			missing[i] = true
+			count += 1
+			if distance > SPLIT * 0.5 * width do continue
+			_, dir, half_diag := make_patch(p.radius, child, 0)
+			if !in_light(c, p.radius, dir, t.bound_height, t.bound_radius - t.half_diag + half_diag) do continue
+			append(&p.requests, Request{child, 8 + distance / width + f64(level) * 0.01})
+		}
+		if count == 4 {
+			add(p, view, out, t, -1)
+			return
+		}
+		for i in 0 ..< 4 {
+			if missing[i] do add(p, view, out, t, i)
+			else do walk(p, view, c, out, slots[i])
+		}
+	}
+	for face in i32(0) ..< 6 {
+		if root, found := p.lookup[Node{face = face}]; found do walk(p, view, c, out, root)
+	}
+}
+
+// Chooses what to draw. Follow with `load`, after any calls of `collect_casters`.
+select :: proc(p: ^Planet, view: ^View) {
 	profile.zone("terrain selection")
 	p.frame += 1
 	clear(&p.draws)
@@ -264,11 +349,18 @@ update :: proc(p: ^Planet, view: ^View) {
 		if root not_in p.lookup do load_tile(p, root)
 		visit(p, view, p.lookup[root], -1)
 	}
+}
 
+// Chooses which tiles to generate. They are generated on the GPU before drawing, but
+// only used from the next `select` on.
+load :: proc(p: ^Planet) {
+	profile.zone("terrain loading")
 	slice.sort_by(p.requests[:], proc(a, b: Request) -> bool { return a.priority < b.priority })
 	count := 0
 	for r in p.requests {
-		if len(p.new_tiles) >= TILES_PER_FRAME || !load_tile(p, r.node) do break
+		if len(p.new_tiles) >= TILES_PER_FRAME do break
+		// The view and several shadow maps may have asked for the same tile.
+		if r.node not_in p.lookup && !load_tile(p, r.node) do break
 		count += 1
 	}
 	p.pending = len(p.requests) - count

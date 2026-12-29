@@ -1,6 +1,7 @@
 // Oxygen3D viewer: fly from the ground to orbit.
 package main
 
+import "../engine/environment"
 import "../engine/gpu"
 import "../engine/overlay"
 import "../engine/planet"
@@ -48,6 +49,20 @@ Options :: struct {
 	no_material:   bool   `usage:"Plain colours instead of ground textures."`,
 	models:        string `usage:"What stands on the ground (default assets/models/forest.json)."`,
 	no_models:     bool   `usage:"Nothing on the ground: no trees, no stones."`,
+	environment:   string `usage:"File with date, place, sun, air, exposure and shadows, as saved in the F5 panel."`,
+	date:          string `usage:"Date as year-month-day, such as 2026-06-21."`,
+	time:          string `usage:"Local time, such as 18:45."`,
+	time_speed:    f64    `usage:"Seconds of the world per real second (default 1)."`,
+	latitude:      f64    `usage:"Degrees north; the default is where the camera starts on the planet."`,
+	longitude:     f64    `usage:"Degrees east."`,
+	utc:           f64    `usage:"Hours the local time is ahead of UTC (default from the longitude)."`,
+	haze:          f64    `usage:"Metres one can see through the mist near the ground; 0 for none."`,
+	ev:            f64    `usage:"Fixed exposure value at ISO 100 instead of the automatic one."`,
+	quality:       render.Quality `usage:"Low, Medium, High (default), Ultra or Cinematic."`,
+	show:          render.Debug_View `usage:"Show a part of the light instead of the picture, such as Cascades or Tables."`,
+	show_layer:    int    `usage:"Shadow map for --show=Shadow_Map."`,
+	no_outdoors:   bool   `usage:"Plain colours before black: no sun, sky, air or light."`,
+	no_shadows:    bool   `usage:"Turn the sun's shadows off."`,
 	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
 }
 
@@ -191,7 +206,7 @@ make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera) {
 	}
 	turn(&camera, math.to_radians(o.yaw))
 	if o.at != "" {
-		v: [7]f64 // older copies have the sun after these
+		v: [7]f64
 		rest := o.at
 		for &x in v {
 			part, _ := strings.split_iterator(&rest, ",")
@@ -206,6 +221,51 @@ make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera) {
 		camera.pitch = v[6]
 		turn(&camera, math.to_radians(o.yaw))
 	}
+	return
+}
+
+// Marks options that were not given.
+UNSET :: -1e9
+
+// Date, place, sun and air from the options. `anchor` is the spot of the planet that
+// lies at the latitude and longitude; without those, the place is where the camera starts.
+make_environment :: proc(o: Options, start: [3]f64) -> (e: environment.Environment, anchor: [3]f64) {
+	fail :: proc(message: string) {
+		fmt.eprintln(message)
+		os.exit(1)
+	}
+	e = environment.DEFAULT
+	anchor = linalg.normalize(o.world != "" ? WORLD_CENTER : start)
+	e.latitude, e.longitude = environment.direction_place(anchor)
+	e.clock.utc_offset = UNSET
+	if o.environment != "" && os.exists(o.environment) {
+		if problem := environment.load(o.environment, &e); problem != "" do fail(problem)
+	}
+	if o.latitude != UNSET do e.latitude = o.latitude
+	if o.longitude != UNSET do e.longitude = o.longitude
+	if o.utc != UNSET do e.clock.utc_offset = o.utc
+	if e.clock.utc_offset == UNSET do e.clock.utc_offset = math.round(e.longitude / 15)
+	if o.time_speed != UNSET do e.clock.speed = o.time_speed
+	if o.date != "" {
+		rest := o.date
+		numbers: [3]int
+		for &n in numbers {
+			part, _ := strings.split_iterator(&rest, "-")
+			ok: bool
+			if n, ok = strconv.parse_int(part, 10); !ok do fail("--date needs a year, a month and a day, such as 2026-06-21")
+		}
+		e.clock.year, e.clock.month, e.clock.day = numbers.x, numbers.y, numbers.z
+	}
+	if o.time != "" {
+		hours, _, minutes := strings.partition(o.time, ":")
+		h, h_ok := strconv.parse_f64(hours)
+		m, m_ok := strconv.parse_f64(minutes != "" ? minutes : "0")
+		if !h_ok || !m_ok do fail("--time needs hours and minutes, such as 18:45")
+		e.clock.hours = h + m / 60
+	}
+	if o.haze > 0 do e.atmosphere.haze = 3.912 / o.haze // Koschmieder: contrast falls to 2 percent
+	if o.ev != UNSET do e.exposure.metering, e.exposure.ev = .Manual, o.ev
+	if changed := environment.validate(&e); len(changed) > 0 do fail(changed[0])
 	return
 }
 
@@ -236,7 +296,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 	})
 	view := camera_basis(&camera)
 
-	// Let streaming settle first.
+	// Let streaming settle first. Debug views come after that, because they keep the exposure as it was.
+	show := r.debug
+	r.debug = .None
 	settled := 0
 	for ; settled < 600; settled += 1 {
 		gpu.autorelease_scope()
@@ -244,7 +306,14 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		render.render(r, view, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
-		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0)) do break
+		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) do break
+	}
+	r.debug = show
+	if show != .None do for _ in 0 ..< 40 {
+		gpu.autorelease_scope()
+		gpu.begin_frame()
+		render.render(r, view, target)
+		gpu.end_frame()
 	}
 	if !o.no_terrain {
 		fmt.printfln("streaming: %d frames, %d tiles in use, %d waiting, %d patches, %d triangles", settled,
@@ -265,8 +334,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 			camera.position = linalg.normalize(camera.position + camera.heading * (o.fly / 60)) * radius
 			view = camera_basis(&camera)
 		}
+		environment.advance(&r.env.clock, 1.0 / 60)
 		render.render(r, view, target)
-		overlay.draw(panel, target, {})
+		overlay.draw(panel, r, target, {})
 		gpu.end_frame()
 	}
 	gpu.wait_idle()
@@ -315,6 +385,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	panel := new(overlay.Overlay)
 	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
 	panel.visible = o.profiler
+	panel.outdoors.path = o.environment != "" ? o.environment : "captures/environment.json"
 	terrain := settings.terrain
 	temporal := settings.anti_aliasing != .Off
 	captured, running := false, true
@@ -361,6 +432,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				case .F1: panel.visible = !panel.visible
 				case .F2: profile.toggle_pause()
 				case .F3: save_trace(panel)
+				case .F5: panel.outdoors.visible = !panel.outdoors.visible
 				case .F4:
 					copy_view(window, panel, camera)
 					title_time, title_frames = -3, 0 // leave the message up for a while
@@ -391,10 +463,14 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		gpu.begin_frame()
 		action: overlay.Action
 		if output, ok := gpu.acquire_surface(); ok {
-			render.render(r, camera_basis(&camera), output)
-			action = overlay.draw(panel, output, {
+			environment.advance(&r.env.clock, dt)
+			render.render(r, camera_basis(&camera), output, dt)
+			action = overlay.draw(panel, r, output, {
 				{"terrain", &settings.terrain},
 				{"models", &settings.scatter},
+				{"outdoors", &settings.outdoors},
+				{"shadows", &settings.shadows},
+				{"glare", &settings.glare},
 				{"temporal AA", &temporal},
 			})
 		}
@@ -404,8 +480,14 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		case .Switches_Changed:
 			terrain = settings.terrain
 			settings.anti_aliasing = temporal ? (o.aa == .Off ? .Temporal : o.aa) : .Off
+			env, anchor := r.env, r.anchor
 			render.destroy(r)
-			if !render.init(r, settings) do return
+			if !render.init(r, settings, env, anchor) do return
+			profile.reset(60)
+		}
+		if panel.outdoors.visible && panel.outdoors.quality != settings.quality {
+			settings.quality = panel.outdoors.quality
+			if !render.set_quality(r, settings.quality) do return
 			profile.reset(60)
 		}
 
@@ -422,13 +504,16 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 }
 
 main :: proc() {
-	o := Options{aa = .Temporal, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1}
+	o := Options{aa = .Temporal, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1, quality = .High, latitude = UNSET, longitude = UNSET, utc = UNSET, time_speed = UNSET, ev = UNSET}
 	flags.parse_or_exit(&o, os.args, .Unix)
 
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
 	settings.procedural = !o.only_map && o.world == ""
 	settings.anti_aliasing = o.aa
+	settings.outdoors = !o.no_outdoors
+	settings.shadows = !o.no_shadows
+	settings.quality = o.quality
 	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
 
 	headless := o.shot != "" || o.bench > 0
@@ -495,7 +580,10 @@ main :: proc() {
 			os.exit(1)
 		} else do fmt.eprintfln("%s; run tools/models.py for trees and stones", problem)
 	}
-	if !render.init(r, settings) do os.exit(1)
+	start := render.make_ground(settings)
+	env, anchor := make_environment(o, make_camera(o, &start).position)
+	if !render.init(r, settings, env, anchor) do os.exit(1)
+	r.debug, r.debug_layer = o.show, o.show_layer
 	if headless {
 		if !run_headless(r, o) do os.exit(1)
 	} else {

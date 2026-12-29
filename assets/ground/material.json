@@ -1,13 +1,13 @@
 {
 	"layers": [
-		{"name": "meadow",    "size": 2.5, "tint": [0.50, 0.72, 0.36]},
-		{"name": "dry_grass", "size": 7.0, "tint": [0.90, 0.88, 0.66]},
-		{"name": "forest",    "size": 3.0, "tint": [0.55, 0.75, 0.42]},
+		{"name": "meadow",    "size": 2.5, "tint": [0.22, 0.38, 0.24]},
+		{"name": "dry_grass", "size": 7.0, "tint": [0.75, 0.78, 0.90]},
+		{"name": "forest",    "size": 3.0, "tint": [0.26, 0.38, 0.36]},
 		{"name": "scree",     "size": 4.0, "tint": [0.66, 0.62, 0.54]},
 		{"name": "rock",      "size": 5.0, "tint": [0.74, 0.80, 0.84]},
-		{"name": "sand",      "size": 9.0, "tint": [1.55, 1.30, 0.95]},
+		{"name": "sand",      "size": 9.0, "tint": [1.10, 1.05, 0.95]},
 		{"name": "pebbles",   "size": 2.2},
-		{"name": "snow",      "size": 3.0}
+		{"name": "snow",      "size": 3.0, "tint": [2.20, 2.24, 2.24]}
 	],
 	"rules": [
 		{"layer": "meadow"},

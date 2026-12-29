@@ -1,0 +1,244 @@
+// Lights every pixel once: sun, sky, and the air in front. Where nothing stands, the sky, the sun's
+// disc, or the bare planet. Writes luminance times the exposure.
+#include "aerial.slang"
+#include "lighting_common.slang"
+#if DEBUG
+#include "shadow_common.slang"
+#endif
+
+ConstantBuffer<Frame>      frame;
+#if !UNLIT
+ConstantBuffer<Atmosphere> air;
+StructuredBuffer<Exposure> exposure;
+StructuredBuffer<float4>   harmonics;
+#if DEBUG
+ConstantBuffer<Shadows>    shadows;
+StructuredBuffer<uint>     histogram;
+#endif
+#endif
+Texture2D<float>        depth;
+Texture2D<float4>       colors;
+Texture2D<float4>       normals;
+RWTexture2D<float4>     output;
+#if !UNLIT
+Texture2D<float>        sun_visible;
+Texture2D<float4>       transmittance;
+Texture2D<float4>       multiple;
+Texture2D<float4>       irradiance;
+Texture2D<float4>       sky_view;
+Texture2DArray<float4>  mirror;
+Texture3D<float4>       air_light;
+Texture3D<float4>       air_through;
+#if DEBUG
+Texture2DArray<float>   shadow_maps;
+#endif
+#endif
+SamplerState            linear_clamp;
+
+#if !UNLIT
+static const float BRIGHTEST = 2000;  // times the exposure; more would drown the temporal filter
+
+// Luminance of the sun's disc. It is darker at the rim, where one looks into higher
+// and cooler gas; the numbers are for the wavelengths of red, green and blue.
+float3 sun_disc(float3 d) {
+    float away = length(d - frame.sun.xyz) / frame.sun.w;
+    float soft = frame.view.w / frame.sun.w;
+    float shown = saturate((1 - away) / max(soft, 1e-4) + 0.5);
+    if (shown <= 0) return 0;
+    const float3 RIM = float3(0.40, 0.50, 0.65);
+    float c = sqrt(saturate(1 - away * away));
+    return frame.sun_color.rgb * frame.sun_color.w * shown * (1 - RIM * (1 - c)) / (1 - RIM / 3);
+}
+
+float azimuth_cosine(float3 d, float mu, float mu_s) {
+    float nu = dot(d, frame.sun.xyz);
+    return clamp((nu - mu * mu_s) / max(sqrt((1 - mu * mu) * (1 - mu_s * mu_s)), 1e-6), -1, 1);
+}
+
+// Everything behind the last solid thing. Stars, a moon and clouds belong here.
+float3 sky_radiance(float3 d) {
+    float mu = dot(d, frame.up.xyz), mu_s = dot(frame.sun.xyz, frame.up.xyz), h = max(frame.view.x, 0);
+    Air_Ray ray = {h, mu, mu_s, dot(d, frame.sun.xyz)};
+    if (frame.air.y > 0) {
+        Air a = whole_ray(air, transmittance, multiple, irradiance, linear_clamp, ray, 1e12, int(frame.air.z), 0.5, true);
+        return a.light * frame.sun_color.rgb + a.through * sun_disc(d);
+    }
+    float3 light = squared(sky_view.SampleLevel(linear_clamp, sky_uv(air, h, mu, azimuth_cosine(d, mu, mu_s), table_size(sky_view)), 0).rgb) * sky_shape(air, ray.nu);
+    if (mu < horizon_mu(air, h)) {
+        // The planet without terrain. What the air lets through follows from the way back up.
+        float t = distance_to_ground(air, h, mu), up = clamp(-((air.shape.x + h) * mu + t) / air.shape.x, 0, 1);
+        float3 through = saturate(transmittance_to_top(air, transmittance, linear_clamp, 0, up)
+                                / max(transmittance_to_top(air, transmittance, linear_clamp, h, -mu), 1e-9));
+        float ms = clamp(((air.shape.x + h) * mu_s + t * ray.nu) / air.shape.x, -1, 1);
+        return (light + through * ground_light(air, transmittance, irradiance, linear_clamp, ms)) * frame.sun_color.rgb;
+    }
+    return light * frame.sun_color.rgb + transmittance_to_top(air, transmittance, linear_clamp, h, mu) * sun_disc(d);
+}
+
+struct Lit {
+    float3 sun;    // illuminance on a plane that faces it, after shadows (lux)
+    float3 sky;    // on the surface (lux)
+    float3 color;  // luminance that leaves the surface
+    float  height;
+};
+
+Lit light_surface(Surface s, float3 world, float distance, float visible) {
+    float3 d = world / distance, l = frame.sun.xyz;
+    float mu = dot(d, frame.up.xyz), mu_s = dot(l, frame.up.xyz), h = frame.view.x;
+    float R = air.shape.x, at = max(height_at(air, h, mu, distance), 0);
+    // The sun stands lower or higher over the horizon of far-away places.
+    float there = clamp(((R + h) * mu_s + distance * dot(d, l)) / (R + at), -1, 1);
+    Lit o;
+    o.height = at;
+    o.sun = frame.sun_color.rgb * transmittance_to_sun(air, transmittance, linear_clamp, at, there) * visible;
+
+    float3 up = normalize(frame.up.xyz * (R + h) + world);
+    float3 plane, back, seen;
+    float3 r = reflect(d, s.normal);
+    if (frame.air.y > 0) {
+        // From space every place has its own sky; only its strength is known.
+        float3 e = read_sun_table(air, irradiance, linear_clamp, at, there);
+        plane = e * (0.5 + 0.5 * dot(s.normal, up)); back = e * (0.5 - 0.5 * dot(s.normal, up)); seen = e / PI;
+    } else {
+        // The harmonics are those at the camera; places higher up or nearer to the night differ in strength.
+        float3 here = read_sun_table(air, irradiance, linear_clamp, h, mu_s), away = read_sun_table(air, irradiance, linear_clamp, at, there);
+        float3 scale = clamp(away / max(here, 1e-12), 0.25, 4);
+        plane = sky_on_plane(harmonics, s.normal) * scale;
+        back = sky_on_plane(harmonics, -s.normal) * scale;
+        seen = sky_in_mirror(mirror, linear_clamp, r, s.roughness) * scale;
+    }
+    o.sky = plane * frame.sun_color.rgb * s.occlusion;
+    o.color = reflect_light(s, -d, l, frame.sun.w) * o.sun
+            + reflect_sky(s, -d, plane, back, seen) * frame.sun_color.rgb;
+    return o;
+}
+#endif
+
+#if DEBUG
+// Must match Debug_View in engine/render/lighting.odin.
+static const uint SHOW_SUN = 1, SHOW_SKY = 2, SHOW_TRANSMITTANCE = 3, SHOW_AIR = 7, SHOW_CASCADES = 8, SHOW_MAP = 9,
+                  SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16;
+
+// Black, blue, green, yellow, red, white.
+float3 heat(float x) {
+    x = saturate(x) * 5;
+    return saturate(float3(x - 2, x < 4 ? min(x - 1, 4 - x) : x - 4, x < 2 ? x : x < 4 ? 3 - x : x - 4));
+}
+
+// Shows a display colour in spite of exposure and tone mapping that follow; `post` leaves it alone.
+float3 picture(float3 c) { return c; }
+
+bool inside(float2 p, float2 at, float2 size, out float2 uv) {
+    uv = (p - at) / size;
+    return all(uv >= 0) && all(uv < 1);
+}
+
+float3 debug_color(uint2 id, float3 usual, Surface s, Lit lit, float3 world, float distance, bool solid) {
+    uint show = frame.debug.x;
+    float e = exposure[0].now;
+    float2 p = float2(id), size = float2(frame.size.xy), uv = (p + 0.5) / size, q;
+    switch (show) {
+    case SHOW_SUN:   return solid ? lit.sun / PI * saturate(dot(s.normal, frame.sun.xyz)) * e : float3(0);
+    case SHOW_SKY:   return solid ? lit.sky / PI * e : float3(0);
+    case SHOW_AIR: {
+        if (!solid) return usual;
+        Air a = air_until(frame, air_light, air_through, linear_clamp, uv, distance);
+        return uv.x < 0.5 ? a.light * frame.sun_color.rgb * e : a.through;
+    }
+    case SHOW_TRANSMITTANCE:
+        if (solid) return air_until(frame, air_light, air_through, linear_clamp, uv, distance).through;
+        return transmittance_to_top(air, transmittance, linear_clamp, max(frame.view.x, 0), dot(normalize(view_ray(frame, uv)), frame.up.xyz));
+    case SHOW_CASCADES: {
+        if (!solid) return usual;
+        const float3 TINTS[8] = {float3(1, .25, .2), float3(1, .7, .2), float3(.6, 1, .2), float3(.2, 1, .6), float3(.2, .7, 1), float3(.35, .3, 1), float3(.9, .3, 1), float3(1, 1, 1)};
+        int c = choose_cascade(shadows, world, 0.5);
+        if (c < 0) return usual;
+        // A grid of 64 texels shows how sharp the map is there.
+        float3 at = cascade_place(shadows.cascades[c], world);
+        float2 grid = frac(at.xy * float(shadows.count.z) / 64);
+        return usual * TINTS[c] * (any(grid < 0.03) ? 0.6 : 1);
+    }
+    case SHOW_MAP: {
+        float side = size.y;
+        if (!inside(p, float2((size.x - side) * 0.5, 0), float2(side), q)) return usual * 0.2;
+        int c = min(int(frame.debug.y), shadows.count.x - 1);
+        float z = shadow_maps.SampleLevel(linear_clamp, float3(q, c), 0);
+        return z == 0 ? float3(0.1, 0, 0.1) : float3(frac(z * shadows.cascades[c].info.y / (40 * shadows.cascades[c].info.x * 16)));
+    }
+    case SHOW_EXPOSURE: {
+        // Luminance in stops; below, how the picture is spread over them.
+        float3 l = usual / e;
+        float stops = log2(max(dot(l, float3(0.2126, 0.7152, 0.0722)), 1e-9));
+        if (inside(p, size * float2(0.05, 0.75), size * float2(0.9, 0.2), q)) {
+            uint most = 1;
+            for (uint i = 0; i < 128; i++) most = max(most, histogram[i]);
+            float bar = float(histogram[uint(q.x * 128)]) / float(most);
+            float middle = (log2(max(exposure[0].metered, 1e-9)) + 14) / 32;
+            if (abs(q.x - middle) < 0.002) return float3(1, 0.2, 0.2);
+            return 1 - q.y < bar ? float3(0.9) : float3(0.05);
+        }
+        return heat((stops + 14) / 32);
+    }
+    case SHOW_TABLES: {
+        float w = size.x;
+        if (inside(p, size * float2(0.03, 0.04), w * float2(0.44, 0.11), q)) return transmittance.SampleLevel(linear_clamp, q, 0).rgb;
+        if (inside(p, size * float2(0.53, 0.04), w * float2(0.11, 0.11), q)) return squared(multiple.SampleLevel(linear_clamp, q, 0).rgb) * 20;
+        if (inside(p, size * float2(0.67, 0.04), w * float2(0.11, 0.11), q)) return squared(irradiance.SampleLevel(linear_clamp, q, 0).rgb) * 4;
+        if (inside(p, size * float2(0.03, 0.27), w * float2(0.44, 0.25), q)) return squared(sky_view.SampleLevel(linear_clamp, q, 0).rgb) * frame.sun_color.rgb * e;
+        if (inside(p, size * float2(0.53, 0.27), w * float2(0.44, 0.25), q)) {
+            uint a, b, n;
+            air_light.GetDimensions(a, b, n);
+            float2 t = q * float2(8, 4); // slices side by side
+            float slice = floor(t.y) * 8 + floor(t.x);
+            return squared(air_light.SampleLevel(linear_clamp, float3(frac(t), (slice / 32 * float(n) + 0.5) / float(n)), 0).rgb) * frame.sun_color.rgb * e;
+        }
+        for (int i = 0; i < MIRROR_LAYERS; i++) {
+            if (inside(p, size * float2(0.03 + 0.155 * i, 0.75), size.y * float2(0.22), q))
+                return squared(mirror.SampleLevel(linear_clamp, float3(q, i), 0).rgb) * frame.sun_color.rgb * e;
+        }
+        return usual * 0.1;
+    }
+    case SHOW_ALBEDO:    return solid ? s.albedo : float3(0);
+    case SHOW_NORMAL:    return solid ? s.normal * 0.5 + 0.5 : float3(0);
+    case SHOW_ROUGHNESS: return solid ? float3(s.roughness) : float3(0);
+    case SHOW_OCCLUSION: return solid ? float3(s.occlusion) : float3(0);
+    case SHOW_VISIBLE:   return solid ? float3(sun_visible.Load(int3(int2(id), 0))) : float3(0);
+    }
+    return usual;
+}
+#endif
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void light(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= frame.size.xy)) return;
+    int3 p = int3(int2(id.xy), 0);
+    float2 uv = (float2(id.xy) + 0.5) / float2(frame.size.xy);
+    float z = depth.Load(p);
+#if UNLIT
+    output[id.xy] = float4(z > 0 ? unpack_surface(colors.Load(p), normals.Load(p)).albedo : float3(0), 1);
+#else
+    float3 ray = view_ray(frame, uv), color;
+    Surface s = unpack_surface(colors.Load(p), normals.Load(p));
+    Lit lit = {float3(0), float3(0), float3(0), 0};
+    float3 world = ray * (frame.view.y / max(z, 1e-12));
+    float distance = length(world);
+    if (z > 0) {
+        lit = light_surface(s, world, distance, sun_visible.Load(p));
+        color = lit.color;
+        if (frame.air.y > 0) {
+            float3 d = world / distance;
+            Air_Ray r = {max(frame.view.x, 0), dot(d, frame.up.xyz), dot(frame.sun.xyz, frame.up.xyz), dot(d, frame.sun.xyz)};
+            Air a = whole_ray(air, transmittance, multiple, irradiance, linear_clamp, r, distance, int(frame.air.z), 0.5, false);
+            color = color * a.through + a.light * frame.sun_color.rgb;
+        } else color = apply_air(frame, air_light, air_through, linear_clamp, uv, distance, color);
+    } else {
+        color = sky_radiance(normalize(ray));
+    }
+    color = min(color * exposure[0].now, BRIGHTEST);
+#if DEBUG
+    color = debug_color(id.xy, color, s, lit, world, distance, z > 0);
+#endif
+    output[id.xy] = float4(color, 1);
+#endif
+}

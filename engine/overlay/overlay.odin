@@ -1,8 +1,10 @@
-// The profiler on screen: frame graph, timeline, tables and feature switches.
+// Tools on screen: the profiler with its frame graph, timeline, tables and feature
+// switches, and the settings of the outdoors.
 package overlay
 
 import "../gpu"
 import "../profile"
+import "../render"
 import "core:fmt"
 import "core:mem"
 import "core:strings"
@@ -31,6 +33,7 @@ Overlay :: struct {
 	selected: u64, // frame shown in the timeline; 0 follows the newest
 	hitch:    int, // hitch shown instead, plus one; 0 is none
 	message:  string,
+	outdoors: Outdoors_Panel,
 
 	// Tables are refreshed a few times per second so they can be read.
 	rows:     []profile.Row,
@@ -71,7 +74,7 @@ init :: proc(o: ^Overlay, scale: f32) -> bool {
 
 // True when the mouse belongs to the overlay and not to the game.
 wants_mouse :: proc(o: ^Overlay) -> bool {
-	return o.visible && (o.ui.hover_root != nil || o.ui.focus_id != 0)
+	return (o.visible || o.outdoors.visible) && (o.ui.hover_root != nil || o.ui.focus_id != 0)
 }
 
 @(private)
@@ -309,11 +312,15 @@ panel :: proc(o: ^Overlay, switches: []Switch) -> (action: Action) {
 }
 
 // Draws over `target`. Mouse and keys go to `o.ui` through microui's input calls.
-draw :: proc(o: ^Overlay, target: gpu.Texture, switches: []Switch) -> (action: Action) {
-	if !o.visible || !profile.ENABLED do return
+// The outdoors panel changes the renderer directly, except for the quality.
+draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []Switch) -> (action: Action) {
+	profiler := o.visible && profile.ENABLED
+	settings := o.outdoors.visible && r.settings.outdoors
+	if !profiler && !settings do return
 	profile.zone("overlay")
 	mu.begin(&o.ui)
-	action = panel(o, switches)
+	if profiler do action = panel(o, switches)
+	if settings do outdoors_panel(o, &o.outdoors, r)
 	mu.end(&o.ui)
 
 	clear(&o.rects)

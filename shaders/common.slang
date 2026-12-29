@@ -1,22 +1,32 @@
-// Shared by every shader. Frame must match Frame_Constants in engine/render/frame.odin.
+// Shared by every shader. Frame must match Frame_Constants in engine/render/renderer.odin.
 #ifndef OXYGEN_COMMON
 #define OXYGEN_COMMON
 
 static const float PI = 3.14159265358979;
-
-// Nothing is lit: every surface shows its own colour, this bright before exposure.
-static const float SURFACE_BRIGHTNESS = 1 / PI;
 
 struct Frame {
     float4x4 view_proj;     // camera-relative world to clip, reversed infinite Z
     float4   ray_x;         // world ray = ray_z + ndc.x * ray_x + ndc.y * ray_y
     float4   ray_y;
     float4   ray_z;
-    float4   view;          // x: exposure, y: near plane (m), z: LOD reference radius (m)
+    float4   view;          // x: camera height above the bare sphere (m), y: near plane (m), z: LOD reference radius (m), w: metres across a pixel at 1 m
     uint4    size;          // xy: render size, z: noise step, w: frame number
     float4x4 previous_view_proj; // last frame's view_proj without jitter
     float4   camera_step;   // xyz: camera movement since the last frame (m)
     float4   jitter;        // xy: shift of this frame in clip space
+    float4   up;            // xyz: away from the planet's centre at the camera
+    float4   sun;           // xyz: towards the sun, w: its angular radius
+    float4   sun_color;     // rgb: illuminance above the air (lux), w: 1 / its solid angle
+    float4   air;           // x: reach of the air volume (m), y: 1 to march every pixel, z: steps of that
+    uint4    debug;         // x: Debug_View, y: layer or cascade to show
+};
+
+// What the exposure pass leaves behind. Colours in the scene are luminance times `now`.
+struct Exposure {
+    float now;      // 1 / (cd/m2)
+    float before;   // the one of the last frame
+    float ev;       // at ISO 100
+    float metered;  // luminance it saw (cd/m2)
 };
 
 float3 view_ray(Frame f, float2 uv) {

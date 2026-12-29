@@ -7,7 +7,7 @@ StructuredBuffer<Patch>    patches;
 RWStructuredBuffer<float>  scratch;  // BORDER * BORDER heights per tile in the batch
 RWTexture2DArray<float2>   heights;  // x: this level, y: what the parent level shows
 RWTexture2DArray<float4>   normals;
-RWTexture2DArray<float4>   albedos;  // rgb: sqrt of the albedo, a: unused
+RWTexture2DArray<float4>   albedos;  // rgb: sqrt of the albedo, a: how much forest stands there
 #ifdef LAYERS
 #include "material.slang"
 StructuredBuffer<Ground_Rules> ground_rules;
@@ -123,7 +123,7 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
     float3 local = (here - up * h) + q.snap.xyz;
     float variation = octave(q.origin.xyz, local, min(q.origin.w, 12), 71u)
                     + 0.5 * octave(q.origin.xyz, local, min(q.origin.w + 1, 17), 73u);
-    float slope = 1 - dot(n, up) * dot(n, up);
+    float slope = 1 - dot(n, up) * dot(n, up), forest = 0;
 #ifdef LAYERS
     float4 cover = natural_cover(q, local, h);
 #ifdef MAPS
@@ -138,6 +138,7 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
         weights_high[uint3(id.xy / 2, texel.z)] = w.high;
     }
     color = average_color(ground_rules[0].layers, w) * (1 + 0.2 * variation);
+    forest = cover.x * smoothstep(40, 30, degrees) * smoothstep(0.68, 0.62, cover.z);
 #else
     color = land_color(h, slope, up.z, variation);
 #ifdef MAPS
@@ -147,5 +148,5 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
 #endif
 #endif
     normals[texel] = float4(n * 0.5 + 0.5, 0);
-    albedos[texel] = float4(sqrt(color), 1);
+    albedos[texel] = float4(sqrt(color), saturate(forest));
 }

@@ -2,8 +2,8 @@
 #include "scatter_common.slang"
 
 struct Look {
-    float4 planes[5]; // through the camera, inside where dot(xyz, camera-relative position) > 0
-    float4 info;      // x: height on the screen of 1 m at 1 m, y: number of cells
+    float4 planes[5]; // inside where dot(xyz, camera-relative position) + w > 0
+    float4 info;      // x: height on the screen of 1 m at 1 m, y: number of cells, z: finest level to use, w: lowest thing worth drawing (m)
 };
 
 ConstantBuffer<Look>           look;
@@ -43,9 +43,10 @@ void select_visible(uint3 id : SV_DispatchThreadID) {
     Spread s = spreads[o.info & 255u];
 
     float  tall = s.size.x * o.place.w;
+    if (max(tall, s.size.y * o.place.w * 2) < look.info.w) return;
     float3 middle = centers[slot].xyz + o.place.xyz + rotate(unpack_turn(o.turn), float3(0, tall * 0.5, 0));
     float  radius = length(float2(tall * 0.5, s.size.y * o.place.w));
-    for (int i = 0; i < 5; i++) if (dot(look.planes[i].xyz, middle) < -radius) return;
+    for (int i = 0; i < 5; i++) if (dot(look.planes[i].xyz, middle) + look.planes[i].w < -radius) return;
 
     // Fewer with distance, until none are left where the grid ends.
     float d = max(length(middle) - radius * 0.5, 0.1);
@@ -55,9 +56,13 @@ void select_visible(uint3 id : SV_DispatchThreadID) {
     if (shown <= 0) return;
 
     float screen = tall / d * look.info.x;
-    int   level = 0;
+    int   level = 0, finest = min(int(look.info.z), s.levels.y - 1);
     while (level < s.levels.y - 1 && screen < s.steps[level]) level++;
-    if (level > 0 && screen < s.steps[level - 1] && screen > s.steps[level - 1] * 0.88) {
+    if (level <= finest) {
+        emit(at, s.levels.x + finest, pack_fade(shown, false));
+        return;
+    }
+    if (screen < s.steps[level - 1] && screen > s.steps[level - 1] * 0.88) {
         float finer = (screen / s.steps[level - 1] - 0.88) / 0.12;
         emit(at, s.levels.x + level - 1, pack_fade(finer * shown, false));
         emit(at, s.levels.x + level, pack_fade((1 - finer) * shown, true));

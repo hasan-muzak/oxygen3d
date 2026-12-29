@@ -7,6 +7,7 @@ struct Resolve {
 };
 
 ConstantBuffer<Resolve> r;
+StructuredBuffer<Exposure> exposure;
 Texture2D<float4>       color;
 Texture2D<float>        depth;
 Texture2D<float2>       motion;
@@ -77,6 +78,9 @@ void resolve(uint3 id : SV_DispatchThreadID) {
     float2 before = uv + step;
     float4 old = sample_history(before);
     float gathered = old.a * 32;
+    // The history was exposed like the last frame.
+    old.rgb /= max(1 - max(old.r, max(old.g, old.b)), 1.0 / 4000);
+    old.rgb = compress(old.rgb * (exposure[0].now / max(exposure[0].before, 1e-20)));
     bool lost = r.jitter.z > 0 || any(before < 0) || any(before > 1);
 
     // Pull the history towards what this frame shows nearby. A still picture may

@@ -61,8 +61,12 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	t.indices = gpu.create_buffer("terrain indices", t.index_count * size_of(u16), true)
 	out := ([^]u16)(t.indices.mapped)
 	n := 0
-	for y in 0 ..< Q {
-		for x in 0 ..< Q {
+	// One quarter after the other, so that shadow maps can draw them apart. The
+	// order is that of the children in the quadtree.
+	for quarter in 0 ..< 4 {
+		H :: Q / 2
+		x0, y0 := (quarter & 1) * H, (quarter >> 1) * H
+		for y in y0 ..< y0 + H do for x in x0 ..< x0 + H {
 			a := u16(y * (Q + 1) + x)
 			b, c, d := a + 1, a + Q + 1, a + Q + 2
 			// The b-c diagonal must match the parent edges in terrain_gen.slang.
@@ -71,25 +75,28 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 				n += 1
 			}
 		}
-	}
-
-	// Skirts: walk the edge counter-clockwise, facing outwards.
-	for k in 0 ..< 4 * Q {
-		edge :: proc(k: int) -> u16 {
-			along := k % Q
-			switch (k / Q) % 4 {
-			case 0: return u16(along)
-			case 1: return u16(along * (Q + 1) + Q)
-			case 2: return u16(Q * (Q + 1) + Q - along)
+		// Skirts: walk the edge counter-clockwise, facing outwards.
+		for k in 0 ..< 4 * Q {
+			edge :: proc(k: int) -> u16 {
+				along := k % Q
+				switch (k / Q) % 4 {
+				case 0: return u16(along)
+				case 1: return u16(along * (Q + 1) + Q)
+				case 2: return u16(Q * (Q + 1) + Q - along)
+				}
+				return u16((Q - along) * (Q + 1))
 			}
-			return u16((Q - along) * (Q + 1))
+			a, b := edge(k), edge(k + 1)
+			// The quad beside the edge says which quarter it belongs to.
+			x, y := min(int(a) % (Q + 1), int(b) % (Q + 1)), min(int(a) / (Q + 1), int(b) / (Q + 1))
+			if (x >= H ? 1 : 0) | (y >= H ? 2 : 0) != quarter do continue
+			sa, sb := u16((Q + 1) * (Q + 1) + k), u16((Q + 1) * (Q + 1) + (k + 1) % (4 * Q))
+			for i in ([6]u16{b, a, sa, b, sa, sb}) {
+				out[n] = i
+				n += 1
+			}
 		}
-		a, b := edge(k), edge(k + 1)
-		sa, sb := u16((Q + 1) * (Q + 1) + k), u16((Q + 1) * (Q + 1) + (k + 1) % (4 * Q))
-		for i in ([6]u16{b, a, sa, b, sa, sb}) {
-			out[n] = i
-			n += 1
-		}
+		assert(n == t.index_count / 4 * (quarter + 1))
 	}
 	assert(n == t.index_count)
 
@@ -100,7 +107,8 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 		shader      = settings.material != nil ? "terrain_layers" : "terrain",
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
-		color       = .RGBA16F,
+		color       = GBUFFER_COLORS,
+		more_colors = {GBUFFER_NORMALS},
 		depth       = .D32F,
 		depth_write = true,
 		cull        = .Back,
@@ -125,9 +133,9 @@ terrain_destroy :: proc(t: ^Terrain) {
 	t^ = {}
 }
 
+// Generates the tiles that planet.load chose.
 @(private)
-terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
-	planet.update(&t.planet, view)
+terrain_update :: proc(t: ^Terrain) {
 	count := len(t.planet.new_tiles)
 	if count == 0 do return
 	// Same order as the declarations in shaders/terrain_gen.slang.
@@ -158,12 +166,12 @@ terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	if len(t.planet.draws) == 0 do return
 	// Same order as the declarations in shaders/terrain.slang.
 	buffers: [dynamic; 3]gpu.Buffer_Slice
-	textures: [dynamic; 6]gpu.Texture
+	textures: [dynamic; 7]gpu.Texture
 	append(&buffers, frame, gpu.upload_slice(t.planet.draws[:]))
-	append(&textures, t.heights, t.albedos)
+	append(&textures, t.heights, t.albedos, t.normals)
 	if t.material != nil {
 		append(&buffers, t.layers)
-		append(&textures, t.normals, t.weights[0], t.weights[1], t.material.colors)
+		append(&textures, t.weights[0], t.weights[1], t.material.colors, t.material.details)
 	}
 	samplers := [2]gpu.Sampler{r.sampler, t.sampler}
 	gpu.draw_indexed_u16(t.pipeline, {

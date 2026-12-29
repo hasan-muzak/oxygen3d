@@ -64,17 +64,22 @@ Environment :: struct {
 	shadow_distance: f64, // metres
 }
 
-// Clear summer air over the middle latitudes of the Earth. The scattering values
-// are those of Bruneton 2008 and Hillaire 2020.
+// Air on a clear day in the middle latitudes of the Earth.
+//
+// Papers give scattering for light of 680, 550 and 440 nm. Taken as the red, green and blue of
+// a screen, they turn dusk purple: screen red is near 610 nm, where ozone absorbs the most.
+// The values here were fitted so that three channels give the sky colour of a calculation
+// with 31 wavelengths, within 7 percent from noon to 3 degrees below the horizon. Aerosols have an
+// optical depth of 0.04; one sees about 90 km.
 DEFAULT :: Environment {
 	clock = {year = 2026, month = 9, day = 22, hours = 9.5, utc_offset = 3, speed = 1},
 	latitude = 41, longitude = 29,
 	sun = {illuminance = 127_500, angular_diameter = 0.5332, temperature = 5772},
 	atmosphere = {
 		planet_radius = 6_371_000, height = 100_000,
-		rayleigh = {5.802e-6, 13.558e-6, 33.1e-6}, rayleigh_height = 8000,
-		mie = 3.996e-6, mie_absorption = 0.444e-6, mie_height = 1200, mie_anisotropy = 0.8,
-		ozone = {0.650e-6, 1.881e-6, 0.085e-6}, ozone_altitude = 25_000, ozone_width = 15_000,
+		rayleigh = {6.8e-6, 13.558e-6, 31.0e-6}, rayleigh_height = 8000,
+		mie = 3.0e-5, mie_absorption = 0.3e-5, mie_height = 1200, mie_anisotropy = 0.8,
+		ozone = {2.4e-6, 1.86e-6, 0.15e-6}, ozone_altitude = 25_000, ozone_width = 15_000,
 		ground_albedo = {0.12, 0.13, 0.09},
 		haze = 0, haze_height = 150, haze_base = 0,
 	},

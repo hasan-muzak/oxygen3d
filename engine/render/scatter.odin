@@ -3,7 +3,6 @@ package render
 import "../gpu"
 import "../planet"
 import "../profile"
-import "core:math"
 import "core:math/linalg"
 
 // Spreads models over the ground: trees, shrubs, herbs and stones.
@@ -80,8 +79,22 @@ Scatter :: struct {
 	search:    u64,
 	searched:  [3]f64, // where the camera was then
 	missing:   bool, // some cells found no free slot
+	version:   int,  // counts changes of what stands where
 	plant, start, select, arrange, sort: gpu.Compute_Pipeline,
 	holes, solid: gpu.Render_Pipeline,
+}
+
+@(private)
+selection_init :: proc(v: ^Selection, models: ^Models) {
+	v.state = gpu.create_buffer("scatter view", STATE * 4, false)
+	v.found = gpu.create_buffer("scatter view", MAX_FOUND * 8, false)
+	v.list = gpu.create_buffer("scatter view", MAX_FOUND * 8, false)
+	v.arguments = gpu.create_buffer("scatter view", models.draw_count * size_of(gpu.Draw_Arguments), false)
+}
+
+@(private)
+selection_destroy :: proc(v: ^Selection) {
+	for b in ([]^gpu.Buffer{&v.state, &v.found, &v.list, &v.arguments}) do gpu.destroy_buffer(b)
 }
 
 @(private)
@@ -89,11 +102,7 @@ scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 	s.models = settings.models
 	s.sampler = gpu.create_tiling_sampler()
 	s.instances = gpu.create_buffer("scatter instances", CELL_SLOTS * CELL_SPOTS * INSTANCE_SIZE, false)
-	v := &s.view
-	v.state = gpu.create_buffer("scatter view", STATE * 4, false)
-	v.found = gpu.create_buffer("scatter view", MAX_FOUND * 8, false)
-	v.list = gpu.create_buffer("scatter view", MAX_FOUND * 8, false)
-	v.arguments = gpu.create_buffer("scatter view", s.models.draw_count * size_of(gpu.Draw_Arguments), false)
+	selection_init(&s.view, s.models)
 	s.cells = make([]Cell, CELL_SLOTS)
 	for i in 0 ..< CELL_SLOTS do append(&s.free, CELL_SLOTS - 1 - i)
 
@@ -105,7 +114,7 @@ scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 	s.sort = gpu.create_compute_pipeline("scatter_select", "sort", {64, 1, 1}) or_return
 	desc := gpu.Render_Pipeline_Desc {
 		shader = "scatter_holes", vertex = "vertex_main", fragment = "fragment_main",
-		color = .RGBA16F, depth = .D32F, depth_write = true,
+		color = GBUFFER_COLORS, more_colors = {GBUFFER_NORMALS}, depth = .D32F, depth_write = true,
 	}
 	s.holes = gpu.create_render_pipeline(desc) or_return
 	desc.shader = "scatter"
@@ -119,7 +128,7 @@ scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 scatter_destroy :: proc(s: ^Scatter) {
 	if s.sampler.native != nil do gpu.destroy_sampler(&s.sampler)
 	gpu.destroy_buffer(&s.instances)
-	for b in ([]^gpu.Buffer{&s.view.state, &s.view.found, &s.view.list, &s.view.arguments}) do gpu.destroy_buffer(b)
+	selection_destroy(&s.view)
 	for p in ([]^gpu.Compute_Pipeline{&s.plant, &s.start, &s.select, &s.arrange, &s.sort}) do gpu.destroy_compute_pipeline(p)
 	for p in ([]^gpu.Render_Pipeline{&s.holes, &s.solid}) do gpu.destroy_render_pipeline(p)
 	delete(s.cells)
@@ -164,6 +173,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 
 	count := min(len(s.waiting), CELLS_PER_FRAME)
 	if count > 0 {
+		s.version += 1
 		patches: [CELLS_PER_FRAME]planet.Patch
 		for slot, i in s.waiting[:count] {
 			c := &s.cells[slot]
@@ -229,13 +239,18 @@ Look :: struct {
 	info:   [4]f32,
 }
 
-// Lets the GPU find what is in view and choose levels of detail. `planes` go
-// through the camera and point inwards.
 @(private)
-scatter_look :: proc(s: ^Scatter, planes: [5][3]f64, camera: [3]f64, fov_y: f64) {
+whole :: proc(b: gpu.Buffer) -> gpu.Buffer_Slice {
+	return {buffer = b}
+}
+
+// Lets the GPU find what is in view and choose levels of detail. `planes` go
+// through the camera and point inwards. `scale` is the share of the screen's height
+// that one metre covers at a distance of one metre.
+@(private)
+scatter_look :: proc(s: ^Scatter, planes: [5][3]f64, camera: [3]f64, scale: f64) {
 	profile.zone("scatter look")
-	v := &s.view
-	look: Look
+	look := Look{info = {f32(scale), 0, 0, 0}}
 	for p, i in planes do look.planes[i] = vec4(p, 0)
 	slots := make([dynamic]u32, 0, CELL_SLOTS, context.temp_allocator)
 	next: for c, i in s.cells {
@@ -244,19 +259,43 @@ scatter_look :: proc(s: ^Scatter, planes: [5][3]f64, camera: [3]f64, fov_y: f64)
 		for p in planes do if linalg.dot(p, d) < -c.radius do continue next
 		append(&slots, u32(i))
 	}
-	if len(slots) == 0 do append(&slots, 0)
-	// Share of the screen's height that one metre covers at a distance of one metre.
-	look.info = {f32(0.5 / math.tan(fov_y / 2)), f32(len(slots)), 0, 0}
-	whole :: proc(b: gpu.Buffer) -> gpu.Buffer_Slice {
-		return {buffer = b}
+	choose(s, &s.view, look, slots, "scatter look")
+}
+
+// The same for a shadow map. Nothing finer than level `finest` is used, and
+// things smaller than `smallest` metres are left out.
+@(private)
+scatter_look_from_sun :: proc(s: ^Scatter, v: ^Selection, c: ^Cascade, camera: [3]f64, scale: f64, finest: int, smallest: f64) {
+	profile.zone("scatter look")
+	look := Look{info = {f32(scale), 0, f32(finest), f32(smallest)}}
+	d := camera - c.center
+	look.planes = {
+		vec4(c.right, c.radius + linalg.dot(d, c.right)), vec4(-c.right, c.radius - linalg.dot(d, c.right)),
+		vec4(c.up, c.radius + linalg.dot(d, c.up)), vec4(-c.up, c.radius - linalg.dot(d, c.up)),
+		{0, 0, 0, 1},
 	}
+	slots := make([dynamic]u32, 0, CELL_SLOTS, context.temp_allocator)
+	for cell, i in s.cells {
+		if !cell.ready || s.models.tallest[cell.key.grid] < smallest do continue
+		m := cell.middle - c.center
+		if abs(linalg.dot(m, c.right)) > c.radius + cell.radius || abs(linalg.dot(m, c.up)) > c.radius + cell.radius do continue
+		append(&slots, u32(i))
+	}
+	choose(s, v, look, slots, "shadow look")
+}
+
+@(private)
+choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name: string) {
+	look, slots := look, slots
+	if len(slots) == 0 do append(&slots, 0)
+	look.info.y = f32(len(slots))
 	b := gpu.Bindings {
 		buffers = {
 			gpu.upload(&look), s.grids, gpu.upload_slice(slots[:]), s.centers, whole(s.instances), whole(s.models.spreads),
 			whole(s.models.draws), whole(v.state), whole(v.found), whole(v.list), whole(v.arguments),
 		},
 	}
-	gpu.begin_compute("scatter look")
+	gpu.begin_compute(name)
 	gpu.dispatch(s.start, b, {(STATE + 63) / 64, 1, 1})
 	gpu.dispatch(s.select, b, {len(slots) * CELL_SPOTS / 64, 1, 1})
 	gpu.dispatch(s.arrange, b, {1, 1, 1})
@@ -269,12 +308,18 @@ scatter_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, holes: bool) {
 	profile.zone("scatter draw")
 	s := &r.scatter
 	v := &s.view
-	whole :: proc(b: gpu.Buffer) -> gpu.Buffer_Slice {
-		return {buffer = b}
-	}
 	gpu.draw_indirect(holes ? s.holes : s.solid, {
-		buffers = {frame, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.draws)},
-		textures = {s.models.colors},
+		buffers = {frame, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.spreads), whole(s.models.draws)},
+		textures = {s.models.colors, s.models.details},
+		samplers = {s.sampler},
+	}, s.models.indices, v.arguments, 0, s.models.draw_count, size_of(Model_Draw))
+}
+
+@(private)
+scatter_draw_shadow :: proc(s: ^Scatter, v: ^Selection, pipeline: gpu.Render_Pipeline, frame, view: gpu.Buffer_Slice) {
+	gpu.draw_indirect(pipeline, {
+		buffers = {frame, view, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.spreads), whole(s.models.draws)},
+		textures = {s.models.colors, s.models.details},
 		samplers = {s.sampler},
 	}, s.models.indices, v.arguments, 0, s.models.draw_count, size_of(Model_Draw))
 }
