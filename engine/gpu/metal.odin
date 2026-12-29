@@ -349,6 +349,7 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 			c->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
 		}
 	}
+	for format, i in desc.more_colors do d->colorAttachments()->object(NS.UInteger(i + 1))->setPixelFormat(native_format(format))
 	d->setDepthAttachmentPixelFormat(native_format(desc.depth))
 	state, err := ctx.device->newRenderPipelineStateWithDescriptor(d)
 	if state == nil {
@@ -357,6 +358,7 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 	}
 	p.native = state
 	p.cull = desc.cull
+	p.depth_clamp = desc.depth_clamp
 	if desc.depth != .None {
 		ds := MTL.DepthStencilDescriptor.alloc()->init()
 		defer ds->release()
@@ -621,11 +623,15 @@ upscale :: proc(u: Upscaler, color, depth, motion, output: Texture, jitter: [2]f
 	s->encodeToCommandBuffer(frame().cmd)
 }
 
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear) {
+// `more_colors` are drawn to together with `color`. `layer` is the one of an array
+// used as depth.
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
-	if color.native != nil {
-		c := d->colorAttachments()->object(0)
-		c->setTexture((^MTL.Texture)(color.native))
+	for i in 0 ..= len(more_colors) {
+		texture := i == 0 ? color : more_colors[i - 1]
+		if texture.native == nil do continue
+		c := d->colorAttachments()->object(NS.UInteger(i))
+		c->setTexture((^MTL.Texture)(texture.native))
 		switch load {
 		case .Clear:   c->setLoadAction(.Clear)
 		case .Discard: c->setLoadAction(.DontCare)
@@ -637,6 +643,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 	if depth.native != nil {
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
+		z->setSlice(NS.UInteger(layer))
 		z->setLoadAction(.Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
@@ -659,6 +666,7 @@ bind_render :: proc(p: Render_Pipeline, b: Bindings) {
 	e->setRenderPipelineState((^MTL.RenderPipelineState)(p.native))
 	if p.depth_state != nil do e->setDepthStencilState((^MTL.DepthStencilState)(p.depth_state))
 	e->setCullMode(p.cull == .Back ? .Back : .None)
+	e->setDepthClipMode(p.depth_clamp ? .Clamp : .Clip)
 	for s, i in b.buffers {
 		e->setVertexBuffer((^MTL.Buffer)(s.buffer.native), NS.UInteger(s.offset), NS.UInteger(i))
 		e->setFragmentBuffer((^MTL.Buffer)(s.buffer.native), NS.UInteger(s.offset), NS.UInteger(i))
@@ -685,10 +693,10 @@ draw :: proc(p: Render_Pipeline, b: Bindings, vertices: int, instances := 1) {
 	ctx.render->drawPrimitives(.Triangle, 0, NS.UInteger(vertices), NS.UInteger(instances))
 }
 
-draw_indexed_u16 :: proc(p: Render_Pipeline, b: Bindings, indices: Buffer, count, instances: int) {
+draw_indexed_u16 :: proc(p: Render_Pipeline, b: Bindings, indices: Buffer, count, instances: int, first := 0) {
 	bind_render(p, b)
 	count_draw(count / 3 * instances)
-	ctx.render->drawIndexedPrimitives(.Triangle, NS.UInteger(count), .UInt16, (^MTL.Buffer)(indices.native), 0, NS.UInteger(instances))
+	ctx.render->drawIndexedPrimitives(.Triangle, NS.UInteger(count), .UInt16, (^MTL.Buffer)(indices.native), NS.UInteger(first * size_of(u16)), NS.UInteger(instances))
 }
 
 // What the GPU writes for each draw of draw_indirect.

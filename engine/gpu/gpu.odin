@@ -79,9 +79,11 @@ Render_Pipeline_Desc :: struct {
 	vertex:       string,
 	fragment:     string, // empty for depth only
 	color:        Format,
+	more_colors:  []Format, // of the targets after the first
 	depth:        Format,
 	depth_write:  bool, // depth test is reversed-Z (greater or equal)
 	depth_equal:  bool, // only what an earlier draw left as the nearest
+	depth_clamp:  bool, // things before or behind the depth range stay visible at its ends
 	cull:         Cull,
 	blend:        Blend,
 }
@@ -97,6 +99,7 @@ Render_Pipeline :: struct {
 	native:      rawptr,
 	depth_state: rawptr,
 	cull:        Cull,
+	depth_clamp: bool,
 }
 
 // Rebuilds a sharp image from jittered frames. A backend may not have one.
