@@ -78,8 +78,11 @@ ground, so no water stands above its banks. Steep places become waterfalls.
 
 Seas have waves from a wind spectrum (`--wind`, in m/s); rivers follow the flow of
 the world. The surface bends what lies below it, mirrors the picture above it and
-gathers light on shallow ground. Waterfalls are sheets that fly off the edge, with
-spray where they land. `--no-water` turns all of it off, and then it costs nothing.
+gathers light on shallow ground. Around the camera a small simulation
+(`shaders/current.slang`) moves eddies and foam along: foam starts where standing
+waves break and where falls land, drifts off and dissolves. Waterfalls are sheets
+that fly off the edge and tear into strands, with falling clumps, splashes and mist.
+`--no-water` turns all of it off, and then it costs nothing.
 
 ## Landscape auto material
 

@@ -20,6 +20,7 @@ for ground in "" "_maps -DMAPS=1" "_sea -DSEA=1"; do for water in "" "_water -DW
 	compile terrain_gen "$name" $defines
 done; done; done
 compile waves waves
+compile current current -DMAPS=1
 compile coarse_depth coarse_depth
 compile atmosphere_static atmosphere_static
 compile overlay overlay

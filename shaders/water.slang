@@ -10,13 +10,6 @@
 ConstantBuffer<Frame>     frame;
 StructuredBuffer<Patch>   patches;
 ConstantBuffer<Water>     water;
-
-// Must match Fall_Constants in engine/render/water.odin.
-struct Fall {
-    float4 edge; // xyz: middle of its edge relative to the camera, w: width (m)
-    float4 way;  // xyz: where it falls, w: height (m)
-    float4 up;   // xyz: up, w: something that differs between falls
-};
 StructuredBuffer<Fall>    falls;
 #if SHADOWS
 ConstantBuffer<Shadows>   shadows;
@@ -27,6 +20,9 @@ Texture2DArray<float4>    flows;
 Texture2DArray<float4>    waves;
 Texture2DArray<float4>    slopes;
 Texture2D<float4>         foam_map;  // see make_foam_map in engine/render/water.odin
+Texture2D<float4>         rapids;    // waves of fast water, see make_rapids
+Texture2D<float4>         fall_map;  // falling water, see make_fall_map
+Texture2D<float4>         current;   // see current.slang
 Texture2D<float4>         behind;    // the scene without water
 Texture2D<float>          behind_depth;
 Texture2D<float>          coarse_depth; // the nearest in squares of 8 x 8 pixels
@@ -48,7 +44,7 @@ struct Varyings {
     float4 flat     : TEXCOORD1;  // xy: place east and north before the waves moved it, z: depth of the water (m), w: height of the wave (m)
     float3 up       : TEXCOORD2;
     float4 flow     : TEXCOORD3;  // east, south, roughness, strength of the waves
-    float  steep    : TEXCOORD4;  // how fast its level falls (m/m)
+    float  pool     : TEXCOORD4;  // 1 right below a waterfall, 0.5 beside its edge, else 0
 };
 
 [shader("vertex")]
@@ -60,17 +56,30 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float4 flow = flows.Load(at);
     float ground = lerp(h.x, h.y, s.morph), level = lerp(l.x, l.y, s.morph);
     float depth = level - ground;
-    int2  last = int2(int(QUADS)), a = max(s.grid - 1, 0), b = min(s.grid + 1, last);
-    float2 falling = float2(levels.Load(int4(b.x, s.grid.y, at.zw)).x - levels.Load(int4(a.x, s.grid.y, at.zw)).x,
-                            levels.Load(int4(s.grid.x, b.y, at.zw)).x - levels.Load(int4(s.grid.x, a.y, at.zw)).x) / float2(b - a);
+    float  quad = 2 * q.angles.z * q.angles.w / float(QUADS) * (1 + s.morph);
     float3 world = q.center.xyz + s.offset * q.angles.w + s.up * level;
+    // The map is too coarse for the edge of a waterfall: the upper water keeps
+    // its height up to there, the pool begins right behind.
+    float  pool = 0;
+    if (depth > -60 && quad < 30) for (int f = int(water.pattern.z) - 1; f >= 0; f--) {
+        // The nearest are the last ones.
+        if (length(falls[f].edge.xyz) > length(world) + 120) break;
+        float3 from = world - falls[f].edge.xyz;
+        float  out_ = dot(from, falls[f].way.xyz), across = dot(from, cross(falls[f].up.xyz, falls[f].way.xyz));
+        if (abs(out_) > 14 || abs(across) > falls[f].edge.w || abs(dot(from, falls[f].up.xyz)) > falls[f].way.w + 5) continue;
+        float edge = level - dot(from, falls[f].up.xyz);
+        bool  beside = out_ < 0 && abs(across) > falls[f].edge.w * 0.58;
+        float to = beside ? level : out_ < 0 ? max(level, edge) : min(level, edge - falls[f].way.w);
+        world += s.up * (to - level);
+        level = to;
+        depth = level - ground;
+        pool = beside ? 0.5 : out_ < 0 ? 0 : 1;
+    }
 
     Varyings o;
     o.flat.xy = float2(dot(world, water.east.xyz), dot(world, water.north.xyz));
     o.flow = float4(flow.xy * (255.0 / 127.5) - 1, flow.zw);
-    o.steep = length(falling) / (2 * q.angles.z * q.angles.w / float(QUADS));
     // Waves that the triangles can hold; the mips have lost the shorter ones.
-    float  quad = 2 * q.angles.z * q.angles.w / float(QUADS) * (1 + s.morph);
     float3 move = 0;
     if (depth > 0 && quad < 100) {
         for (int i = 0; i < WAVE_CASCADES; i++) {
@@ -82,21 +91,14 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
         // Waves lose height in the shallows.
         move *= o.flow.w * saturate(depth / 5);
     }
-    // Rapids heave.
-    if (depth > 0 && quad < 8 && o.flow.z > 0.05) {
-        float2 run = float2(o.flow.x, -o.flow.y) * 7;
-        float  t = water.east.w / 2.5, heave = 0;
-        for (int k = 0; k < 2; k++) {
-            float  phase = frac(t + 0.5 * k);
-            float2 at_wave = o.flat.xy - run * ((phase - 0.5) * 2.5) + water.offset[2].xy;
-            heave += (1 - abs(2 * phase - 1)) * waves.SampleLevel(tiling, float3(at_wave / water.offset[2].z, 2), log2(max(quad * float(WAVE_SIZE) / water.offset[2].z, 1))).z;
-        }
-        move.z += heave / max(water.offset[2].w, 0.05) * o.flow.z * min(0.9, depth * 0.5);
-    }
+    if (depth > 0 && quad < 8 && o.flow.z > 0.12)
+        move.z += standing_height(depth, o.flow.z, length(o.flow.xy) * RUN)
+            * standing_waves(rapids, tiling, water.pattern.xy + o.flat.xy, float2(o.flow.x, -o.flow.y), water.east.w, log2(max(quad * 8, 1))).x;
     world += water.east.xyz * move.x + water.north.xyz * move.y + s.up * move.z;
     o.flat.zw = float2(depth, move.z);
     o.world = world;
     o.up = s.up;
+    o.pool = pool;
     o.position = mul(frame.view_proj, float4(world, 1));
     return o;
 }
@@ -110,13 +112,18 @@ uint scramble(uint2 c) {
 // How much of the water foam hides, for an amount from 0 to 1. Little foam is a
 // net of thin threads, more of it closes the holes.
 // y: how thick it is.
-float2 foam_cover(float2 p, float amount, float2 dx, float2 dy) {
-    float wide = foam_map.SampleGrad(tiling, p / 16, dx / 16, dy / 16).r;
-    float fine = foam_map.SampleGrad(tiling, p.yx / 4, dx.yx / 4, dy.yx / 4).r;
-    float footprint = max(length(dx), length(dy));
+float2 foam_shape(float v, float amount, float footprint) {
     float soft = 0.10 + 0.4 * saturate(footprint * 0.8);
-    float v = lerp(wide * 0.62 + fine * 0.38, 0.5, saturate(footprint * 0.4 - 0.1));
+    v = lerp(v, 0.5, saturate(footprint * 0.4 - 0.1));
     return float2(smoothstep(1 - amount - soft, 1 - amount + soft, v) * smoothstep(0, 0.12, amount), saturate((v - 1 + amount) * 1.6));
+}
+
+float foam_value(float2 p, float2 dx, float2 dy) {
+    return foam_map.SampleGrad(tiling, p / 16, dx / 16, dy / 16).r * 0.62 + foam_map.SampleGrad(tiling, p.yx / 4, dx.yx / 4, dy.yx / 4).r * 0.38;
+}
+
+float2 foam_cover(float2 p, float amount, float2 dx, float2 dy) {
+    return foam_shape(foam_value(p, dx, dy), amount, max(length(dx), length(dy)));
 }
 
 struct Light {
@@ -234,7 +241,7 @@ float4 fragment_main(Varyings i) : SV_Target {
     float3 face = normalize(cross(ddx(i.world), ddy(i.world)));
     if (dot(face, up) < 0) face = -face;
     // Where it falls, the sheets of fall_vertex() take over.
-    if (speed > 0.03 && i.steep > 1.1) discard;
+    if (i.pool > 0.001 && i.pool < 0.999 && dot(face, up) < 0.85) discard;
     float  noise = pixel_noise(i.position.xy, frame.size.z);
 
     Surface s = {float2(0), float2(0), 0};
@@ -243,27 +250,49 @@ float4 fragment_main(Varyings i) : SV_Target {
     float  gust = foam_map.SampleGrad(tiling, pattern / 256 + water.east.w * float2(-0.002, 0.004), dx / 256, dy / 256).a;
     gust = smoothstep(0.25, 0.75, gust);
     float2 foam = 0;
+    float  relief = 0; // height of the foam itself (m)
+    float  air = 0; // bubbles in the water
     [branch] if (speed > 0.03) {
-        // Rivers carry the small waves along. Two copies start over in turns,
-        // each while the other one is seen.
-        float churn = 0.30 + 1.6 * rough;
-        run *= 7;
-        float t = water.east.w / 2.5;
-        float amount = saturate(rough * 0.72 + smoothstep(0.7, 0.1, depth) * saturate(speed * 1.2 - 0.25) * 0.45);
+        // How it runs near by comes from current.slang, farther off from the map.
+        float  near = smoothstep(124, 96, max(abs(p.x), abs(p.y)));
+        float2 moved = pattern - run * RUN * water.pattern.w;
+        float4 now = current.SampleGrad(tiling, moved / PATTERN, dx / PATTERN, dy / PATTERN);
+        now = lerp(float4(smoothstep(0.2, 0.9, rough) * 0.45, rough * 0.4, run * RUN), now, near);
+        run = now.zw;
+        air = now.y;
+
+        // Waves that stand still.
+        float high = standing_height(depth, rough, length(i.flow.xy) * RUN), lod = log2(max(footprint * 8, 1));
+        if (high > 0.01) s.slope += high * standing_waves(rapids, tiling, pattern, run, water.east.w, lod).yz * smoothstep(3, 0.5, footprint);
+
+        // Ripples and foam that the water carries along. Two copies start over
+        // in turns, each while the other one is seen, and not everywhere at once.
+        const float LASTS = 1.6;
+        float t = water.east.w / LASTS + foam_map.SampleGrad(tiling, pattern / 96, dx / 96, dy / 96).a * 1.5;
+        float chop = 0.035 + 0.13 * smoothstep(0.1, 0.7, rough) + 0.10 * saturate(air * 1.4);
+        float value = 0, power = 0;
         for (int k = 0; k < 2; k++) {
-            float phase = frac(t + 0.5 * k), weight = 1 - abs(2 * phase - 1);
-            float2 back = run * ((phase - 0.5) * 2.5) - floor(t + 0.5 * k) * float2(3.71, 5.17);
-            Surface a = {float2(0), float2(0), 0};
-            add_waves(a, 1, p - back, dx, dy, 0.6 * churn);
-            add_waves(a, 2, p - back, dx, dy, churn);
-            s.slope += a.slope * weight;
-            s.variance += a.variance * weight;
-            // White water is drawn out along the current.
-            if (amount > 0.02) {
-                float2 q = pattern - back;
-                foam += weight * (foam_cover(q, amount, dx, dy) + foam_cover(q + run * 0.10, amount, dx, dy) + foam_cover(q + run * 0.2, amount, dx, dy)) / 3;
-            }
+            float  phase = frac(t + 0.5 * k), weight = 1 - abs(2 * phase - 1);
+            float2 back = run * ((phase - 0.5) * LASTS) - floor(t + 0.5 * k) * float2(3.71, 5.17);
+            float2 q = pattern - back;
+            s.slope += weight * chop * (rapids.SampleGrad(tiling, q / 19, dx / 19, dy / 19).yz / 19
+                + 0.35 * rapids.SampleGrad(tiling, q.yx / 7, dx.yx / 7, dy.yx / 7).zy / 7);
+            float  size = water.offset[2].z, strength = 0.25 + 0.9 * rough;
+            float4 ripple = slopes.SampleGrad(tiling, float3((water.offset[2].xy + p - back) / size, 2), dx / size, dy / size);
+            s.slope += ripple.xy * strength * weight;
+            s.variance += max(ripple.zw - ripple.xy * ripple.xy, 0) * strength * strength * weight;
+            value += weight * (foam_value(q, dx, dy) - 0.5);
+            power += weight * weight;
         }
+        s.variance += chop * chop * lerp(0.12, 0.5, saturate(footprint - 0.3));
+        // A mix of two copies is duller than one.
+        value = 0.5 + value / sqrt(power);
+        float bank = smoothstep(0.55, 0.05, depth) * saturate(length(run) * 0.3) * (0.2 + 0.4 * rough);
+        // Even thick foam keeps holes.
+        float amount = saturate(now.x + bank * (1 - now.x));
+        amount = amount * (1.12 - 0.34 * amount);
+        foam = foam_shape(value, amount, footprint);
+        relief = value * 0.16 * foam.x * smoothstep(1.0, 0.2, footprint);
     } else {
         float calm = saturate(depth / 2.5) * 0.7 + 0.3;
         for (int k = 0; k < WAVE_CASCADES; k++) add_waves(s, k, p, dx, dy, open * calm * (k == 2 ? lerp(0.7, 2.0, gust) : k == 1 ? lerp(0.8, 1.2, gust) : 1));
@@ -316,7 +345,7 @@ float4 fragment_main(Varyings i) : SV_Target {
     float  glow = pow(saturate(dot(-view, normalize(sun - up * dot(sun, up) + up * 0.15))), 4) * saturate(i.flat.w * 0.9 + 0.15) * open;
     float3 inside = lerp(0.8, 1.2, gust) * (light.sun * (lit + 1.6 * glow) + light.sky) * scatter * (1 - exp(-absorb * through * 1.5));
     // Bubbles below foam and rapids make it milky.
-    inside += (light.sun * lit + light.sky) * float3(0.030, 0.060, 0.058) * saturate(rough * 1.3 + foam.x * 0.5) * saturate(below);
+    inside += (light.sun * lit + light.sky) * float3(0.022, 0.046, 0.045) * saturate(air * 1.5 + foam.x * 0.3) * saturate(below);
     color = (color + inside) * (1 - fresnel);
 
     // The sky, and the land in front of it.
@@ -324,9 +353,13 @@ float4 fragment_main(Varyings i) : SV_Target {
     float  lift = dot(r, up);
     r = normalize(r + up * (max(0, 0.02 - lift) + max(0, -lift) + sigma * 0.5));
     float3 mirror = sky_light(r);
-    [branch] if (fresnel > 0.05 && foam.x < 0.9) {
+    // Banks hide the low sky from a river, on the picture or not.
+    if (speed > 0.03) mirror = lerp(dot(mirror, 0.33) * float3(0.42, 0.40, 0.34), mirror, smoothstep(0.1, 0.8, lift));
+    // Rough water shows no clear picture, so only its flat angles are worth it.
+    float  worth = lerp(0.05, 0.14, smoothstep(0.1, 0.5, rough));
+    [branch] if (fresnel > worth && foam.x < 0.8) {
         float4 hit = mirrored(i.world, r, noise);
-        mirror = lerp(mirror, hit.rgb, hit.w * smoothstep(0.05, 0.08, fresnel));
+        mirror = lerp(mirror, hit.rgb, hit.w * smoothstep(worth, worth * 1.6, fresnel));
     }
     color += mirror * fresnel;
 
@@ -343,6 +376,12 @@ float4 fragment_main(Varyings i) : SV_Target {
     color += light.sun * shine;
 
     // Foam is as bright as snow and has a relief of its own.
+    if (speed > 0.03) {
+        float3 a = ddx(i.world), b = ddy(i.world), sx = cross(b, n), sy = cross(n, a);
+        float  area = dot(a, sx);
+        float3 bumpy = normalize(abs(area) * n - sign(area) * (ddx(relief) * sx + ddy(relief) * sy));
+        nl = saturate(dot(bumpy, sun));
+    }
     float  cover = saturate(foam.x) * saturate(depth * 5);
     float3 white = (light.sun * (0.35 * lit + 0.65 * nl) + light.sky) * (lerp(0.34, 0.86, sqrt(saturate(foam.y))) / PI);
     color = lerp(color, white, cover * 0.94);
@@ -353,12 +392,14 @@ float4 fragment_main(Varyings i) : SV_Target {
 
 // ---------------------------------------------------------------- waterfalls
 
-static const int   FALL_ACROSS = 20;
+static const int   FALL_ACROSS = 24;
 static const int   FALL_DOWN   = 40;
-static const int   FALL_SHEETS = 3;
-static const int   MIST_PUFFS  = 28;
-static const float GRAVITY     = 9.81;
-static const float RUN_UP      = 10;  // m of river before the edge that the sheets cover
+static const int   FALL_SHEETS = 2;
+static const float RUN_UP      = 4;  // m of river before the edge that the sheets cover
+static const int   CLUMPS      = 90;  // torn off the sheets, falling
+static const int   SPLASHES    = 80;  // thrown up where they land
+static const int   PUFFS       = 46;  // of mist
+static const int   SPRAY       = CLUMPS + SPLASHES + PUFFS;
 
 static const int2 CORNERS[6] = {int2(0, 0), int2(1, 0), int2(0, 1), int2(1, 0), int2(1, 1), int2(0, 1)};
 
@@ -367,11 +408,21 @@ struct Fall_Varyings {
     float3 world    : TEXCOORD0;
     float4 place    : TEXCOORD1; // x: metres across, y: seconds since the edge, z: share of the way down, w: -1 to 1 across
     nointerpolation float3 up   : TEXCOORD2;
-    nointerpolation float2 kind : TEXCOORD3; // sheet, something that differs between falls
+    nointerpolation float3 side : TEXCOORD3;
+    nointerpolation float4 kind : TEXCOORD4; // sheet, something that differs between falls, width, seconds to the pool
 };
 
-// Water that leaves the edge flies freely: every sheet is thrown a little
-// farther than the one behind it.
+// Rock parts the water into chutes that keep their place. From -0.5 to 0.5.
+float chute(float across, float seed, float down) {
+    return foam_map.SampleLevel(tiling, float2(across / 41 + seed * 0.37, seed + down * 0.05), 1).a * 0.6
+         + foam_map.SampleLevel(tiling, float2(across / 15 + seed * 0.71, seed + down * 0.10), 1).a * 0.4 - 0.5;
+}
+
+// The bed ends in teeth, not in a ruler's line.
+float edge_shift(float across, float seed) {
+    return (foam_map.SampleLevel(tiling, float2(across / 30 + seed, seed * 0.3), 1).a - 0.5) * 5;
+}
+
 [shader("vertex")]
 Fall_Varyings fall_vertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Fall f = falls[instance / FALL_SHEETS];
@@ -379,91 +430,161 @@ Fall_Varyings fall_vertex(uint vertex : SV_VertexID, uint instance : SV_Instance
     int2 cell = int2(int(vertex / 6) % FALL_ACROSS, int(vertex / 6) / FALL_ACROSS) + CORNERS[vertex % 6];
     float u = float(cell.x) / float(FALL_ACROSS) * 2 - 1, v = float(cell.y) / float(FALL_DOWN);
     float3 up = f.up.xyz, way = f.way.xyz, side = cross(up, way);
-    float  across = u * f.edge.w * 0.5;
-    float  uneven = foam_map.SampleLevel(tiling, float2(across / 23 + sheet * 0.31, f.up.w), 2).a - 0.5;
-    float  throw_ = 2.6 + 1.0 * sheet + 3.5 * uneven;
-    float  ahead = RUN_UP / 4, total = sqrt(2 * (f.way.w + 1) / GRAVITY);
-    float  t = lerp(-ahead, total, v), air = max(t, 0);
-    float  along = t < 0 ? t * 4 : throw_ * air;
-    float3 world = f.edge.xyz + way * (along + 0.6) + side * across * (0.96 + 0.05 * air)
-                 + up * (0.12 + 0.10 * sheet - 0.5 * GRAVITY * air * air);
+    float  across = u * f.edge.w * 0.62, seed = f.up.w;
+    float  total = fall_time(f.way.w + 0.5), ahead = RUN_UP / THROW;
+    float  t = lerp(-ahead, total, pow(v, 0.8)), air = max(t, 0);
+    float  part = chute(across, seed, 0);
+    float2 at = fallen(air, THROW * (0.65 + 0.45 * sheet) + 5 * part);
+    // The surface bulges where more water comes down.
+    float  bulge = (fall_map.SampleLevel(tiling, float2(across / 13 + sheet * 0.37, (t - water.east.w) / 2.6), 4).r - 0.5) * min(air, 1.5) * 1.3;
+    float3 world = f.edge.xyz + way * (at.x + bulge + min(t, 0) * THROW + 0.5 + edge_shift(across, seed))
+                 + side * across * (0.95 + 0.04 * air)
+                 + up * (0.06 + 0.05 * sheet - at.y);
     Fall_Varyings o;
     o.position = mul(frame.view_proj, float4(world, 1));
     o.world = world;
     o.place = float4(across, t, saturate(air / total), u);
     o.up = up;
-    o.kind = float2(sheet, f.up.w);
+    o.side = side;
+    o.kind = float4(sheet, seed, f.edge.w, total);
     return o;
+}
+
+// How much water comes down at a place of a sheet. The pattern falls with the
+// water, so it stretches as the water speeds up.
+float falling(float2 at, float sheet) {
+    float2 a = float2(at.x / 13 + sheet * 0.37, at.y / 2.6), b = float2(at.x / 5.3 + sheet * 0.71, at.y / 1.7 + 0.4);
+    return fall_map.Sample(tiling, a).r * 0.62 + fall_map.Sample(tiling, b).r * 0.38;
 }
 
 [shader("fragment")]
 float4 fall_fragment(Fall_Varyings i) : SV_Target {
-    // The pattern falls with the water, so it stretches as the water speeds up.
-    float  t = i.place.y - water.east.w, x = i.place.x + i.kind.y * 7, sheet = i.kind.x, v = i.place.z;
-    float2 a = float2(x / 9 + sheet * 0.37, t * 0.21), b = float2(x / 3.1 + sheet * 0.71, t * 0.47);
-    float  strands = foam_map.Sample(tiling, a).g * 0.55 + foam_map.Sample(tiling, b).g * 0.45;
-    float  drops = foam_map.Sample(tiling, float2(x / 2.3, t * 1.3 + sheet * 0.3)).r;
-    // Solid at the edge, torn into strands and drops farther down.
-    float  hole = lerp(0.16, 0.44, smoothstep(0, 0.7, v)) + 0.09 * sheet + 0.5 * pow(abs(i.place.w), 6);
-    float  body = strands + (drops - 0.5) * 0.35 * v;
-    float  alpha = smoothstep(hole - 0.10, hole + 0.22, body) * lerp(0.75, 0.95, v);
-    alpha *= smoothstep(-RUN_UP / 4, -1.0, i.place.y) * (1 - smoothstep(0.9, 1, v) * 0.6) * (1 - smoothstep(0.9, 1, abs(i.place.w)));
+    float  t = i.place.y, x = i.place.x, sheet = i.kind.x, v = i.place.z, seed = i.kind.y;
+    // Strands sway on their way down.
+    x += (foam_map.Sample(tiling, float2(x / 37 + seed, (t - water.east.w) / 9)).a - 0.5) * 2.2 * smoothstep(0, 1.5, t);
+    float2 at = float2(x + seed * 7, t - water.east.w);
+    float  thick = falling(at, sheet);
+    float  grain = fall_map.Sample(tiling, float2(at.x / 3.1, at.y / 0.9 + sheet * 0.3)).g;
+    // Solid at the edge, torn farther down, and thin where the rock parts it.
+    float  part = chute(i.place.x, seed, v);
+    float  ragged = foam_map.Sample(tiling, float2(seed + sheet * 0.3 + sign(i.place.w) * 0.23, (t - water.east.w * 0.4) * 0.16)).a;
+    float  torn = smoothstep(0.02, 0.75, v);
+    float  need = lerp(-0.30, 0.38 + 0.12 * sheet, torn) - part * lerp(0.5, 2.6, torn)
+                + 1.5 * smoothstep(lerp(0.90, 0.48 + 0.42 * ragged, torn), 1.02, abs(i.place.w));
+    float  body = thick + (grain - 0.5) * lerp(0.15, 0.55, torn) - need;
+    float  alpha = smoothstep(0, 0.42, body) * lerp(0.95, 0.88, torn);
+    alpha *= smoothstep(-RUN_UP / THROW, 0.1, t) * smoothstep(1, 0.93, v);
+    // No line where it touches rock.
+    float  mine = dot(i.world, frame.ray_z.xyz);
+    alpha *= saturate((ground_distance(i.position.xy / float2(frame.size.xy)) - mine) * 0.8 + 0.1);
     if (alpha < 0.004) discard;
 
     Light  light = light_at(i.world, i.up, i.position.xy);
+    float3 sun = frame.sun_dir.xyz;
     float3 face = normalize(cross(ddx(i.world), ddy(i.world)));
     if (dot(face, i.world) > 0) face = -face;
+    // Clumps have a round side, and those towards the light shade the others.
+    float  right = falling(at + float2(0.45, 0), sheet), left = falling(at - float2(0.45, 0), sheet), over = falling(at - float2(0, 0.10), sheet);
+    float3 round = normalize(face + i.side * (left - right) * 1.5 + i.up * (thick - over) * 1.1);
+    float  toward = dot(sun, i.side) > 0 ? right : left;
+    float  shade = exp(-2.6 * max(0, max(toward, over) - thick + 0.05));
+    float  hollow = lerp(0.42, 1, smoothstep(0.15, 0.75, thick + (grain - 0.5) * 0.4)) * lerp(0.72, 1, sheet / float(FALL_SHEETS - 1));
     // Drops scatter light through the sheet, so its back is bright as well.
-    float  sun = 0.45 + 0.35 * saturate(dot(face, frame.sun_dir.xyz)) + 0.2 * saturate(dot(face, -frame.sun_dir.xyz));
-    float  relief = lerp(0.50, 1, saturate((body - hole) * 1.6 + 0.15));
-    float3 color = (light.sun * sun * relief + light.sky * lerp(0.7, 1, relief)) * (0.82 / PI);
-    // Still clear and green where it bends over the edge.
-    color *= lerp(float3(0.42, 0.62, 0.62), float3(1), saturate(v * 6 + body - 0.35));
+    float  lit = 0.30 + 0.62 * saturate(dot(round, sun) * 0.75 + 0.25) + 0.25 * saturate(-dot(face, sun));
+    float3 color = (light.sun * lit * shade * lerp(0.6, 1, hollow) + light.sky * (0.65 + 0.35 * dot(round, i.up)) * hollow) * (0.86 / PI);
+    // Still clear and green where it bends over the edge, and where it is thin.
+    float  white = saturate(smoothstep(0.0, 0.16, v) * 0.75 + smoothstep(0.45, 0.9, thick) * smoothstep(-0.5, 0.6, t));
+    color *= lerp(float3(0.07, 0.19, 0.20), lerp(float3(0.74, 0.86, 0.90), float3(1), saturate(body * 1.6)), white);
     return float4(color, alpha);
 }
 
-struct Mist_Varyings {
+struct Spray_Varyings {
     float4 position : SV_Position;
     float3 world    : TEXCOORD0;
-    float2 uv       : TEXCOORD1;
+    float3 uv       : TEXCOORD1; // z: height above the pool (m)
     nointerpolation float3 up    : TEXCOORD2;
     nointerpolation float4 shape : TEXCOORD3; // place in the picture, strength, size
+    nointerpolation float  kind  : TEXCOORD4; // 0 mist to 1 drops
+    nointerpolation float3 sun   : TEXCOORD5;
+    nointerpolation float3 sky   : TEXCOORD6;
 };
 
-// Spray that rises where the water lands.
+// Clumps that fall in front of the sheets, drops that jump up from the pool and
+// the mist that drifts away from it.
 [shader("vertex")]
-Mist_Varyings mist_vertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
-    Fall  f = falls[instance / MIST_PUFFS];
-    uint  dice = scramble(uint2(instance % MIST_PUFFS, uint(f.up.w * 1024)));
+Spray_Varyings spray_vertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    Fall  f = falls[instance / SPRAY];
+    int   i = int(instance % SPRAY);
+    float seed = f.up.w, high = f.way.w, total = fall_time(high);
+    uint  dice = scramble(uint2(uint(i), uint(seed * 1024)));
     float4 r = float4(dice & 255u, (dice >> 8) & 255u, (dice >> 16) & 255u, dice >> 24) / 255.0;
-    float life = frac(water.east.w / lerp(5.0, 8.0, r.x) + r.y);
-    float high = f.way.w, size = lerp(2.0, 5.0 + 0.20 * high, sqrt(life)) * lerp(0.7, 1.2, r.w);
     float3 up = f.up.xyz, way = f.way.xyz, side = cross(up, way);
-    float3 center = f.edge.xyz - up * (high - 0.3)
-        + way * (2.6 * sqrt(2 * high / GRAVITY) + (r.w - 0.4) * 5 + life * 7)
-        + side * ((r.z - 0.5) * f.edge.w * (1 + 0.4 * life))
-        + up * (size * 0.35 + life * (2 + 0.16 * high));
+    float2 land = fallen(total, THROW);
+    float  across = (r.z - 0.5) * f.edge.w * 0.9, part = chute(across, seed, 0.5);
+    float  round_, life, size, strength, kind, above;
+    float3 at, along = up;
+    float  stretch = 1;
+    if (i < CLUMPS) {
+        round_ = water.east.w / total + r.y * 7;
+        life = frac(round_);
+        float  t = life * total;
+        float2 way_down = fallen(t, THROW * (0.9 + 0.6 * r.x) + 5 * part);
+        at = f.edge.xyz + way * (way_down.x + 0.6 + edge_shift(across, seed)) + side * across * (1 + 0.05 * t) - up * way_down.y;
+        size = lerp(0.35, 1.0 + 1.3 * r.w, life);
+        stretch = 1 + 1.6 * tanh(GRAVITY * t / FASTEST);
+        strength = 0.40 * smoothstep(0.5, 0.36, abs(r.z - 0.5)) * smoothstep(0.03, 0.3, life) * smoothstep(1, 0.92, life) * smoothstep(-0.22, 0.05, part);
+        kind = 0.8;
+    } else if (i < CLUMPS + SPLASHES) {
+        float lasts = 0.9 + 0.8 * r.x;
+        round_ = water.east.w / lasts + r.y * 7;
+        life = frac(round_);
+        float t = life * lasts, jump = 0.5 * GRAVITY * lasts * (0.8 + 0.3 * r.w);
+        at = f.edge.xyz + way * (land.x + 0.5 + edge_shift(across, seed) + 2.6 * part + (r.w * 5 - 1.2) * t) + side * (across + (r.x - 0.5) * 5 * t)
+           + up * (jump * t - 0.5 * GRAVITY * t * t - high);
+        size = lerp(0.5, 2.0 + 1.0 * r.y, life);
+        strength = 0.75 * smoothstep(0, 0.12, life) * pow(1 - life, 0.8);
+        kind = 1;
+    } else {
+        round_ = water.east.w / lerp(6.0, 11.0, r.x) + r.y * 7;
+        life = frac(round_);
+        size = lerp(2.0, 6.0 + 0.22 * high, sqrt(life)) * lerp(0.7, 1.25, r.w);
+        at = f.edge.xyz - up * high + way * (land.x + 1.5 + (r.w - 0.3) * 5 + life * (6 + 0.25 * high))
+           + side * (across * (1 + 0.5 * life) + (r.x - 0.5) * 8 * life) + up * (size * 0.30 + life * (1.5 + 0.20 * high));
+        strength = 0.42 * smoothstep(0, 0.18, life) * pow(1 - life, 1.4);
+        kind = 0;
+    }
     float2 corner = float2(CORNERS[vertex % 6]) * 2 - 1;
-    Mist_Varyings o;
-    o.world = center + (normalize(frame.ray_x.xyz) * corner.x + normalize(frame.ray_y.xyz) * corner.y) * size;
+    float3 right = normalize(frame.ray_x.xyz), upward = normalize(frame.ray_y.xyz);
+    if (stretch > 1) { upward = up; right = normalize(cross(at, up)); }
+    Spray_Varyings o;
+    o.world = at + (right * corner.x + upward * corner.y * stretch) * size;
     o.position = mul(frame.view_proj, float4(o.world, 1));
-    o.uv = corner;
+    o.uv = float3(corner, dot(o.world - f.edge.xyz, up) + high);
     o.up = up;
-    o.shape = float4(r.xy * 7 + r.zw, smoothstep(0, 0.15, life) * pow(1 - life, 1.5) * 0.5, size);
+    // Another piece of the picture every time.
+    o.shape = float4(r.xy * 7 + r.zw + floor(round_) * float2(0.37, 0.61), strength, size);
+    o.kind = kind;
+    Light light = light_at(at, up, float2(instance * 7, 3));
+    o.sun = light.sun;
+    o.sky = light.sky;
     return o;
 }
 
 [shader("fragment")]
-float4 mist_fragment(Mist_Varyings i) : SV_Target {
-    float  round = saturate(1 - dot(i.uv, i.uv));
-    float2 q = i.uv * 0.16 + i.shape.xy;
-    float  cloud = foam_map.Sample(tiling, q).a + 0.35 * (foam_map.Sample(tiling, q * 2.7 + 0.3).g - 0.5);
-    float  alpha = i.shape.z * round * smoothstep(0.25, 0.75, cloud * (0.55 + 0.65 * round));
-    // Fades where it meets the ground and in front of the eye.
-    float  mine = dot(i.world, frame.ray_z.xyz);
-    alpha *= saturate((ground_distance(i.position.xy / float2(frame.size.xy)) - mine) / (i.shape.w * 0.6)) * saturate(mine / (i.shape.w * 1.2) - 0.15);
+float4 spray_fragment(Spray_Varyings i) : SV_Target {
+    float  round = saturate(1 - dot(i.uv.xy, i.uv.xy)), drops = i.kind;
+    float2 q = i.uv.xy * lerp(0.13, 0.10, drops) + i.shape.xy;
+    float  cloud = foam_map.Sample(tiling, q).a * 0.7 + foam_map.Sample(tiling, q * 2.3 + 0.3).g * 0.3;
+    float  fine = foam_map.Sample(tiling, i.uv.xy * 0.33 + i.shape.yx).g;
+    float  misty = smoothstep(0.20, 0.80, cloud * (0.45 + 0.8 * round)) * round;
+    float  sharp = smoothstep(0.38, 0.85, (cloud * 0.6 + fine * 0.55) * (0.35 + 0.9 * round)) * smoothstep(0, 0.25, round);
+    float  alpha = i.shape.z * lerp(misty, sharp, drops);
+    // Fades where it meets the ground and the pool, and in front of the eye.
+    float  mine = dot(i.world, frame.ray_z.xyz), size = i.shape.w;
+    alpha *= saturate((ground_distance(i.position.xy / float2(frame.size.xy)) - mine) / (size * lerp(0.7, 0.3, drops)))
+           * saturate(mine / (size * 1.5) - 0.2) * smoothstep(-0.2, size * lerp(0.8, 0.3, drops), i.uv.z);
     if (alpha < 0.003) discard;
-    Light light = light_at(i.world, i.up, i.position.xy);
     float forward = pow(saturate(dot(normalize(i.world), frame.sun_dir.xyz)), 6);
-    return float4((light.sun * (0.5 + 1.5 * forward) + light.sky) * (0.8 / PI), alpha);
+    float shape = lerp(1, 0.62 + 0.5 * cloud + 0.25 * i.uv.y, 0.4 + 0.6 * drops);
+    return float4((i.sun * (0.55 + 1.5 * forward) * shape + i.sky * lerp(1, shape, 0.5)) * (0.84 / PI), alpha);
 }

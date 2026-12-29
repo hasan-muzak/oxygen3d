@@ -255,7 +255,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	}
 
 	surface: gpu.Buffer_Slice
-	if r.settings.water do surface = water_update(&r.water, camera.position, r.time)
+	if r.settings.water do surface = water_update(r, camera)
 
 	gpu.begin_render("scene", r.scene, r.depth)
 	if r.settings.terrain do terrain_draw(r, frame)
