@@ -1,0 +1,38 @@
+// Shared by every shader. Frame must match Frame_Constants in engine/render/frame.odin.
+#ifndef OXYGEN_COMMON
+#define OXYGEN_COMMON
+
+static const float PI = 3.14159265358979;
+
+struct Frame {
+    float4x4 view_proj;     // camera-relative world to clip, reversed infinite Z
+    float4   ray_x;         // world ray = ray_z + ndc.x * ray_x + ndc.y * ray_y
+    float4   ray_y;
+    float4   ray_z;
+    float4   up;            // xyz: planet up at the camera, w: camera height above sea level (m)
+    float4   sun_dir;       // xyz: towards the sun, w: cos of the angular radius
+    float4   sun_color;     // rgb: irradiance outside the atmosphere, w: exposure
+    float4   planet;        // x: radius (m), y: atmosphere top height (m), z: froxel far (m), w: near plane (m)
+    float4   ground_center; // xyz: planet center relative to the camera (m), w: LOD reference radius (m)
+    uint4    size;          // xy: render size, z: atmosphere on, w: frame number
+};
+
+float3 view_ray(Frame f, float2 uv) {
+    float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
+    return f.ray_z.xyz + ndc.x * f.ray_x.xyz + ndc.y * f.ray_y.xyz;
+}
+
+// Vertex shader output for a triangle that covers the screen.
+struct Screen {
+    float4 position : SV_Position;
+    float2 uv       : TEXCOORD0;
+};
+
+Screen screen_triangle(uint id) {
+    Screen o;
+    o.uv = float2((id << 1) & 2, id & 2);
+    o.position = float4(o.uv.x * 2 - 1, 1 - o.uv.y * 2, 0, 1);
+    return o;
+}
+
+#endif

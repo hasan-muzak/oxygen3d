@@ -1,0 +1,104 @@
+// Fills terrain tiles. A tile is generated once and then reused until evicted.
+#include "planet.slang"
+
+static const uint BORDER = TEXELS + 2;
+
+StructuredBuffer<Patch>    patches;
+RWStructuredBuffer<float>  scratch;  // BORDER * BORDER heights per tile in the batch
+RWTexture2DArray<float2>   heights;  // x: this level, y: what the parent level shows
+RWTexture2DArray<float4>   normals;
+RWTexture2DArray<float4>   albedos;  // rgb: sqrt of the albedo, a: 1 for water
+
+float2 vertex_height(Patch q, int2 v) {
+    float2 p = float2(v) / float(QUADS) * 2 - 1;
+    float3 local = patch_offset(q, p) * q.angles.w + q.snap.xyz;
+    return height_at(q.origin.xyz, local, q.origin.w);
+}
+
+[shader("compute")]
+[numthreads(33, 33, 1)]
+void gen_height(uint3 id : SV_DispatchThreadID) {
+    Patch q = patches[id.z];
+    int2 v = int2(id.xy);
+    float h = vertex_height(q, v).x;
+
+    // The parent only has every second vertex; the rest lie on its triangle
+    // edges. The diagonal here must match the index buffer.
+    int2 odd = v & 1;
+    float parent;
+    if (odd.x == 0 && odd.y == 0) {
+        parent = vertex_height(q, v).y;
+    } else {
+        int2 step = odd.x == 1 && odd.y == 1 ? int2(1, -1) : odd;
+        parent = 0.5 * (vertex_height(q, v - step).y + vertex_height(q, v + step).y);
+    }
+    heights[uint3(id.xy, uint(q.info.y))] = float2(h, parent);
+}
+
+float2 texel_to_patch(int2 t) {
+    return float2(t) / float(TEXELS - 1) * 2 - 1;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void gen_surface_height(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= BORDER)) return;
+    Patch q = patches[id.z];
+    float2 p = texel_to_patch(int2(id.xy) - 1);
+    float3 local = patch_offset(q, p) * q.angles.w + q.snap.xyz;
+    scratch[(id.z * BORDER + id.y) * BORDER + id.x] = height_at(q.origin.xyz, local, q.origin.w + 2).x;
+}
+
+float3 surface_point(Patch q, uint tile, int2 t, out float h) {
+    h = scratch[(tile * BORDER + uint(t.y + 1)) * BORDER + uint(t.x + 1)];
+    float3 offset = patch_offset(q, texel_to_patch(t));
+    return offset * q.angles.w + normalize(q.dir.xyz + offset) * max(h, 0);
+}
+
+float3 land_color(float h, float slope, float latitude, float variation) {
+    float3 sand  = float3(0.36, 0.29, 0.19);
+    float3 grass = float3(0.055, 0.085, 0.025);
+    float3 dry   = float3(0.17, 0.14, 0.07);
+    float3 rock  = float3(0.14, 0.125, 0.11);
+    float3 snow  = float3(0.80, 0.82, 0.86);
+
+    float arid = smoothstep(0.35, 0.1, abs(abs(latitude) - 0.38) * 2 + variation * 0.35);
+    float3 c = lerp(grass, dry, arid);
+    c = lerp(sand, c, smoothstep(2, 14, h + variation * 6));
+    c = lerp(c, dry * 0.8, smoothstep(1200, 2200, h + variation * 500));
+    c = lerp(c, rock, smoothstep(0.42, 0.72, slope + variation * 0.12));
+    float snow_line = lerp(4300, -200, smoothstep(0.25, 0.95, abs(latitude))) + variation * 450;
+    c = lerp(c, snow, smoothstep(0, 350, h - snow_line) * smoothstep(0.95, 0.6, slope));
+    return c;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void gen_surface(uint3 id : SV_DispatchThreadID) {
+    if (any(id.xy >= TEXELS)) return;
+    Patch q = patches[id.z];
+    int2 t = int2(id.xy);
+    uint3 texel = uint3(id.xy, uint(q.info.y));
+
+    float h, unused;
+    float3 here = surface_point(q, id.z, t, h);
+    float3 du = surface_point(q, id.z, t + int2(1, 0), unused) - surface_point(q, id.z, t - int2(1, 0), unused);
+    float3 dv = surface_point(q, id.z, t + int2(0, 1), unused) - surface_point(q, id.z, t - int2(0, 1), unused);
+    float3 up = normalize(q.dir.xyz + patch_offset(q, texel_to_patch(t)));
+    float3 n = normalize(cross(du, dv));
+    if (dot(n, up) < 0) n = -n;
+
+    float3 color;
+    if (h <= 0) {
+        // Stand-in for the real water system: a flat sea that gets darker with depth.
+        n = up;
+        color = lerp(float3(0.012, 0.055, 0.062), float3(0.004, 0.013, 0.028), smoothstep(0, -160, h));
+    } else {
+        float3 local = (here - up * h) + q.snap.xyz;
+        float variation = octave(q.origin.xyz, local, min(q.origin.w, 12), 71u)
+                        + 0.5 * octave(q.origin.xyz, local, min(q.origin.w + 1, 17), 73u);
+        color = land_color(h, 1 - dot(n, up) * dot(n, up), up.z, variation);
+    }
+    normals[texel] = float4(n * 0.5 + 0.5, 0);
+    albedos[texel] = float4(sqrt(color), h <= 0 ? 1 : 0);
+}
