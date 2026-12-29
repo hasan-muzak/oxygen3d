@@ -23,21 +23,18 @@ compile atmosphere_static atmosphere_static
 compile overlay overlay
 compile atmosphere_view atmosphere_view
 # Features that can be off get their own variant, so they cost nothing when off.
-compile terrain_shadow terrain_shadow
-compile shadow_range shadow_range
-for a in 0 1; do for s in 0 1; do
-	compile terrain "terrain_a${a}_s${s}_m0" -DATMOSPHERE=$a -DSHADOWS=$s -DLAYERS=0
-	compile terrain "terrain_a${a}_s${s}_m1" -DATMOSPHERE=$a -DSHADOWS=$s -DLAYERS=1
-done; done
+for a in 0 1; do
+	compile terrain "terrain_a${a}_m0" -DATMOSPHERE=$a -DLAYERS=0
+	compile terrain "terrain_a${a}_m1" -DATMOSPHERE=$a -DLAYERS=1
+done
 # Models on the ground: where they stand, what is in view, and the drawing.
 compile scatter_plant scatter_plant
 compile scatter_plant scatter_plant_maps -DMAPS=1
 compile scatter_select scatter_select
-compile scatter scatter_holes -DHOLES=1 -DCASTER=0 -DSHADOWS=0 -DATMOSPHERE=0
-compile scatter scatter_shadow -DHOLES=1 -DCASTER=1 -DSHADOWS=0 -DATMOSPHERE=0
-for a in 0 1; do for s in 0 1; do
-	compile scatter "scatter_a${a}_s$s" -DHOLES=0 -DCASTER=0 -DATMOSPHERE=$a -DSHADOWS=$s
-done; done
+compile scatter scatter_holes -DHOLES=1 -DATMOSPHERE=0
+for a in 0 1; do
+	compile scatter "scatter_a$a" -DHOLES=0 -DATMOSPHERE=$a
+done
 compile motion motion
 compile temporal temporal
 # Without temporal filtering one pass does everything; with it, it is split in two.

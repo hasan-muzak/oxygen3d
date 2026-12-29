@@ -147,7 +147,7 @@ children_cover_parent :: proc(t: ^testing.T) {
 }
 
 // Coarse ground must be as high as fine ground on average. If mountains rise as
-// detail comes in, their shadows creep over the slopes when the camera moves.
+// detail comes in, they grow while the camera moves closer.
 @(test)
 coarse_ground_is_not_lower :: proc(t: ^testing.T) {
 	center := linalg.normalize([3]f64{2385498.566, 5578449.505, 1950640.514}) // among mountains

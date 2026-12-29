@@ -1,21 +1,11 @@
 #include "atmosphere_common.slang"
 #include "terrain_vertex.slang"
-#if SHADOWS
-#include "shadow_common.slang"
-#endif
 
 ConstantBuffer<Frame>     frame;
 StructuredBuffer<Patch>   patches;
-#if SHADOWS
-ConstantBuffer<Shadows>   shadows;
-#endif
 Texture2DArray<float4>    heights;
 Texture2DArray<float4>    normals;
 Texture2DArray<float4>    albedos;
-#if SHADOWS
-Texture2DArray<float>     shadow_map;
-Texture2DArray<float2>    shadow_range;
-#endif
 SamplerState              linear_clamp;
 #if ATMOSPHERE
 Texture2D<float4>         transmittance;
@@ -165,15 +155,6 @@ float4 fragment_main(Varyings i) : SV_Target {
     float3 sun_light = light.sun, sky_light = light.sky;
 
     float nl = saturate(dot(n, sun));
-#if SHADOWS
-    if (nl > 0 && any(sun_light > 0)) {
-        // Offsets follow the real triangles, not the finer normal map.
-        float3 flat = normalize(cross(ddx(i.world), ddy(i.world)));
-        if (dot(flat, up) < 0) flat = -flat;
-        float noise = pixel_noise(i.position.xy, frame.size.z);
-        sun_light *= sun_shadow(shadow_map, shadow_range, shadows, i.world, flat, sun, noise);
-    }
-#endif
     float ambient = 0.55 + 0.45 * dot(n, up);
     float3 color = albedo / PI * (sun_light * nl + sky_light * ambient * occlusion);
 #if LAYERS

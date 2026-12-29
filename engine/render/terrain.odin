@@ -30,7 +30,6 @@ Terrain :: struct {
 	gen_surface_height: gpu.Compute_Pipeline,
 	gen_surface:        gpu.Compute_Pipeline,
 	pipeline:           gpu.Render_Pipeline,
-	shadow_pipeline:    gpu.Render_Pipeline, // only with shadows on
 }
 
 @(private)
@@ -98,7 +97,7 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	t.gen_surface_height = gpu.create_compute_pipeline(generator, "gen_surface_height", {8, 8, 1}) or_return
 	t.gen_surface = gpu.create_compute_pipeline(generator, "gen_surface", {8, 8, 1}) or_return
 	t.pipeline = gpu.create_render_pipeline({
-		shader      = fmt.tprintf("terrain_a%d_s%d_m%d", int(settings.atmosphere), int(settings.shadows), int(settings.material != nil)),
+		shader      = fmt.tprintf("terrain_a%d_m%d", int(settings.atmosphere), int(settings.material != nil)),
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = .RGBA16F,
@@ -106,14 +105,6 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 		depth_write = true,
 		cull        = .Back,
 	}) or_return
-	if settings.shadows {
-		t.shadow_pipeline = gpu.create_render_pipeline({
-			shader      = "terrain_shadow",
-			vertex      = "vertex_main",
-			depth       = .D32F,
-			depth_write = true,
-		}) or_return
-	}
 	return true
 }
 
@@ -131,7 +122,6 @@ terrain_destroy :: proc(t: ^Terrain) {
 	gpu.destroy_compute_pipeline(&t.gen_surface_height)
 	gpu.destroy_compute_pipeline(&t.gen_surface)
 	gpu.destroy_render_pipeline(&t.pipeline)
-	gpu.destroy_render_pipeline(&t.shadow_pipeline)
 	t^ = {}
 }
 
@@ -161,32 +151,16 @@ terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
 	gpu.end_compute()
 }
 
-// Draws the terrain that can shadow cascade `i` into the open shadow pass.
-@(private)
-terrain_draw_cascade :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, cascade: Cascade, i: int) {
-	cascade := cascade
-	casters := t.planet.casters[i][:]
-	if len(casters) == 0 do return
-	gpu.draw_indexed_u16(t.shadow_pipeline, {
-		buffers  = {frame, gpu.upload_slice(casters), gpu.upload(&cascade)},
-		textures = {t.heights},
-	}, t.indices, t.index_count, len(casters))
-}
-
 @(private)
 terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	profile.zone("terrain draw")
 	t := &r.terrain
 	if len(t.planet.draws) == 0 do return
 	// Same order as the declarations in shaders/terrain.slang.
-	buffers: [dynamic; 4]gpu.Buffer_Slice
-	textures: [dynamic; 11]gpu.Texture
+	buffers: [dynamic; 3]gpu.Buffer_Slice
+	textures: [dynamic; 9]gpu.Texture
 	append(&buffers, frame, gpu.upload_slice(t.planet.draws[:]))
 	append(&textures, t.heights, t.normals, t.albedos)
-	if r.settings.shadows {
-		append(&buffers, gpu.upload(&r.shadows.cascades))
-		append(&textures, r.shadows.map_, r.shadows.range)
-	}
 	if r.settings.atmosphere do append(&textures, r.atmosphere.transmittance, r.atmosphere.multi)
 	if t.material != nil {
 		append(&buffers, t.layers)

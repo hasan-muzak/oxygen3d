@@ -99,8 +99,7 @@ package before giving anything away that was made from it.
 
 The GPU plants cells of ground around the camera with the function that shapes the
 terrain, then chooses what is in view and at which level of detail, and writes its
-own draws. Levels fade into each other. Trees reach 1.5 km and cast shadows up to
-about 1 km; farther away the ground shows the colour of the forest. They do not
+own draws. Levels fade into each other. Trees reach 1.5 km; farther away the ground shows the colour of the forest. They do not
 move in the wind yet. `--no-models` turns everything off.
 
 ## Profiling
@@ -125,7 +124,7 @@ GPU's work; passes overlap, so they can add up to more. Build with
 | `engine/gpu`     | GPU layer; the only place that knows Metal                  |
 | `engine/planet`  | Planet quadtree, tile streaming, ground height on the CPU   |
 | `engine/heightmap` | Height map file readers                                   |
-| `engine/render`  | Frame, atmosphere, terrain, shadow and temporal modules     |
+| `engine/render`  | Frame, atmosphere, terrain, models and temporal modules     |
 | `engine/profile` | Timings, counters, hitches, traces and reports              |
 | `engine/overlay` | The profiler on screen                                      |
 | `shaders`        | Slang shaders, compiled to `build/shaders`                  |

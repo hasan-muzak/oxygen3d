@@ -22,7 +22,6 @@ Settings :: struct {
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
 	atmosphere:   bool,
-	shadows:      bool,
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
 	exposure:     f32,
@@ -32,7 +31,6 @@ DEFAULT_SETTINGS :: Settings {
 	terrain      = true,
 	procedural   = true,
 	atmosphere   = true,
-	shadows      = true,
 	scatter      = true,
 	anti_aliasing = .Temporal,
 	render_scale = 0.67,
@@ -70,7 +68,6 @@ Renderer :: struct {
 	depth:      gpu.Texture,
 	atmosphere: Atmosphere, // empty when off
 	terrain:    Terrain,    // empty when off
-	shadows:    Shadows,    // empty when off
 	scatter:    Scatter,    // empty when off
 	temporal:   Temporal,   // empty when off
 	frame:      u32,
@@ -88,13 +85,10 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	profile.set_budget("resolve", 2)
 	profile.set_budget("atmosphere view", 0.5)
 	profile.set_budget("terrain tiles", 1)
-	profile.set_budget("shadow range", 0.5)
-	for name in CASCADE_NAMES do profile.set_budget(name, 1)
 
 	r.sampler = gpu.create_linear_sampler()
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
-	if settings.shadows do shadows_init(&r.shadows) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
 	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.atmosphere) or_return
 	shader: string
@@ -116,7 +110,6 @@ destroy :: proc(r: ^Renderer) {
 	gpu.wait_idle()
 	atmosphere_destroy(&r.atmosphere)
 	terrain_destroy(&r.terrain)
-	shadows_destroy(&r.shadows)
 	scatter_destroy(&r.scatter)
 	temporal_destroy(&r.temporal)
 	gpu.destroy_texture(&r.scene)
@@ -237,20 +230,16 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		for &plane in view.planes {
 			if linalg.dot(plane, f) < 0 do plane = -plane
 		}
-		if r.settings.shadows {
-			shadows_update(&r.shadows, camera.position, sun, max(0, altitude - ground))
-			if r.shadows.on do view.volumes = r.shadows.volumes[:]
-		}
 		if m := r.settings.material; m != nil {
 			if m.fresh do gpu.generate_mips(m.colors, m.details)
 			m.fresh = false
 			r.terrain.layers = material_frame(m, &r.terrain.plane, camera.position)
 		}
 		terrain_update(&r.terrain, &view)
-		size := screen_size(camera.fov_y)
-		if r.settings.scatter do scatter_update(&r.scatter, &r.terrain, camera.position, ground)
-		if r.settings.shadows do shadows_draw(r, frame, camera.position, size)
-		if r.settings.scatter do scatter_look(&r.scatter, view.planes, camera.position, size)
+		if r.settings.scatter {
+			scatter_update(&r.scatter, &r.terrain, camera.position, ground)
+			scatter_look(&r.scatter, view.planes, camera.position, camera.fov_y)
+		}
 	}
 
 	gpu.begin_render("scene", r.scene, r.depth)

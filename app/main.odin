@@ -50,7 +50,6 @@ Options :: struct {
 	no_material:   bool   `usage:"Plain colours instead of ground textures."`,
 	models:        string `usage:"What stands on the ground (default assets/models/forest.json)."`,
 	no_models:     bool   `usage:"Nothing on the ground: no trees, no stones."`,
-	no_shadows:    bool   `usage:"Turn sun shadows off."`,
 	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
 }
 
@@ -408,7 +407,6 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 			action = overlay.draw(panel, output, {
 				{"terrain", &settings.terrain},
 				{"atmosphere", &settings.atmosphere},
-				{"shadows", &settings.shadows},
 				{"models", &settings.scatter},
 				{"temporal AA", &temporal},
 			})
@@ -444,7 +442,6 @@ main :: proc() {
 	settings.terrain = !o.no_terrain
 	settings.procedural = !o.only_map && o.world == ""
 	settings.atmosphere = !o.no_atmosphere
-	settings.shadows = !o.no_shadows
 	settings.anti_aliasing = o.aa
 	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
 

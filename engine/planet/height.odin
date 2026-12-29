@@ -6,8 +6,8 @@ import "core:math/linalg"
 UNITS       :: 256.0 // fixed-point units per metre
 MAX_OCTAVES :: 23
 // Ridge octaves only ever add height. Without this share of the missing ones,
-// mountains would be metres lower from afar and their shadows would grow as the
-// camera comes closer. Measured as the best fit at every level of detail.
+// mountains would be metres lower from afar and would grow as the camera comes
+// closer. Measured as the best fit at every level of detail.
 RIDGE_REST  :: 0.6
 
 @(private)

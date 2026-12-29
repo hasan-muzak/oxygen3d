@@ -1,19 +1,9 @@
-// Draws models that stand on the ground, into the picture or a shadow map.
-//
-// The picture takes two steps. The first finds the nearest leaf of every pixel,
+// Draws models that stand on the ground, in two steps. The first finds the nearest leaf of every pixel,
 // the second lights only that one, so many leaves behind each other cost little.
 #include "atmosphere_common.slang"
 #include "scatter_common.slang"
-#if SHADOWS || CASTER
-#include "shadow_common.slang"
-#endif
 
 ConstantBuffer<Frame>      frame;
-#if CASTER
-ConstantBuffer<Cascade>    cascade;
-#elif SHADOWS && !HOLES
-ConstantBuffer<Shadows>    shadows;
-#endif
 StructuredBuffer<float4>   centers;
 StructuredBuffer<Instance> instances;
 StructuredBuffer<Spread>   spreads;
@@ -24,10 +14,6 @@ StructuredBuffer<Draw>     draw;
 Texture2DArray<float4>     colors;     // rgb: square root of the colour, a: outline, or how much of the second picture shows
 #if !HOLES
 Texture2DArray<float4>     details;    // occlusion, normal y, roughness, normal x
-#if SHADOWS
-Texture2DArray<float>      shadow_map;
-Texture2DArray<float2>     shadow_range;
-#endif
 #if ATMOSPHERE
 Texture2D<float4>          transmittance;
 Texture2D<float4>          multi;
@@ -68,12 +54,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float3 world = centers[chosen.x / CELL_SPOTS].xyz + (o.place.xyz + rotate(turn, float3(v.x, v.y, v.z) * o.place.w));
 
     Varyings r;
-#if CASTER
-    float3 uvz = to_cascade(cascade, world);
-    r.position = float4(uvz.x * 2 - 1, 1 - uvz.y * 2, uvz.z, 1);
-#else
     r.position = mul(frame.view_proj, float4(world, 1));
-#endif
     r.uv = v.uv;
     r.fade = chosen.y;
 #if !HOLES
@@ -95,18 +76,12 @@ void fragment_main(Varyings i) {
     float shown = float(i.fade & 255u) / 255;
     if (d.cutoff > 0) {
         float a = colors.Sample(tiling, float3(i.uv, d.layer)).a;
-#if CASTER
-        if (a < d.cutoff) discard;
-#else
         // Soft edges: the temporal filter averages the noise.
         shown *= saturate((a - d.cutoff) / max(fwidth(a), 1e-3) + 0.5);
-#endif
     }
-#if !CASTER
     float noise = pixel_noise(i.position.xy, frame.size.z);
     if ((i.fade & 256u) != 0) noise = 1 - noise;
     if (shown <= noise) discard;
-#endif
 }
 #else
 
@@ -147,16 +122,6 @@ float4 fragment_main(Varyings i) : SV_Target {
     Light  light = light_near_ground(frame, i.world, up);
     bool   leaves = d.cutoff > 0;
     float  nl = saturate(dot(n, sun));
-#if SHADOWS
-    if ((leaves || nl > 0) && any(light.sun > 0)) {
-        float3 flat = sun;
-        if (!leaves) {
-            flat = normalize(cross(dx, dy));
-            if (dot(flat, view) < 0) flat = -flat;
-        }
-        light.sun *= sun_shadow(shadow_map, shadow_range, shadows, i.world, flat, sun, pixel_noise(i.position.xy, frame.size.z));
-    }
-#endif
     // What the leaves above keep away of the sky, they give back in part as green.
     float3 sky = light.sky * (0.55 + 0.45 * dot(n, up)) * surface.x
                * lerp(float3(1), float3(0.62, 0.66, 0.40), (1 - i.shelter) / 0.65);

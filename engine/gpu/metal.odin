@@ -621,8 +621,7 @@ upscale :: proc(u: Upscaler, color, depth, motion, output: Texture, jitter: [2]f
 	s->encodeToCommandBuffer(frame().cmd)
 }
 
-// Leave `color` empty for a depth-only pass. `layer` picks the slice of a depth array.
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, layer := 0) {
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	if color.native != nil {
 		c := d->colorAttachments()->object(0)
@@ -638,7 +637,6 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 	if depth.native != nil {
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
-		z->setSlice(NS.UInteger(layer))
 		z->setLoadAction(.Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far

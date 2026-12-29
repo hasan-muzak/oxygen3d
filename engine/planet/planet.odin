@@ -14,8 +14,6 @@ TILE_COUNT     :: 2048 // about 340 MB on the GPU; also the most layers Metal al
 TILES_PER_FRAME :: 16
 SPLIT          :: 2.2  // split when closer than this many patch widths; below 2.02 neighbours crack
 MAX_HEIGHT     :: 9000.0
-SUN_SIZE       :: 0.00935 // width of a penumbra per metre between ground and shadow
-MAX_VOLUMES    :: 6
 
 // Must match Patch in shaders/planet.slang.
 Patch :: struct {
@@ -59,7 +57,6 @@ Planet :: struct {
 
 	// Results of update().
 	draws:    [dynamic]Patch, // patches to draw
-	casters:  [MAX_VOLUMES][dynamic]Patch, // patches to draw into each volume
 	new_tiles: [dynamic]Patch, // tiles the GPU must generate first
 	pending:  int,            // tiles still waiting after this frame
 	in_use:   int,            // tiles needed by this view
@@ -69,17 +66,6 @@ View :: struct {
 	position:      [3]f64, // planet-centred
 	ground_height: f64,    // under the camera, at least 0
 	planes:        [5][3]f64, // inward normals through the camera
-	volumes:       []Volume,  // at most MAX_VOLUMES
-}
-
-// A box along the light that holds everything able to shadow one cascade.
-Volume :: struct {
-	center: [3]f64, // relative to the camera
-	x, y:   [3]f64, // unit axes across the light
-	light:  [3]f64, // unit axis towards the light
-	half:   f64,    // half width
-	reach:  f64,    // extra length towards the light
-	texel:  f64,    // smallest detail its shadow map can hold
 }
 
 init :: proc(p: ^Planet, ground: Ground) {
@@ -94,7 +80,6 @@ destroy :: proc(p: ^Planet) {
 	delete(p.lookup)
 	delete(p.requests)
 	delete(p.draws)
-	for c in p.casters do delete(c)
 	delete(p.new_tiles)
 	p^ = {}
 }
@@ -225,101 +210,36 @@ visible :: proc(p: ^Planet, view: ^View, dir: [3]f64, half_diag, bound_height, b
 	return angle - 2 * math.asin(clamp(half_diag / (2 * p.radius), 0, 1)) < reach
 }
 
+// Walks down the tree to the patches that are fine enough. `parent` is the tile
+// above and which quarter of it this is.
 @(private)
-Volume_Set :: bit_set[0 ..< MAX_VOLUMES]
-
-// Which of the volumes in `candidates` a bounding sphere touches.
-@(private)
-touched :: proc(p: ^Planet, view: ^View, candidates: Volume_Set, dir: [3]f64, bound_height, bound_radius: f64) -> (set: Volume_Set) {
-	c := dir * (p.radius + bound_height) - view.position
-	for v, i in view.volumes {
-		if i not_in candidates do continue
-		d := c - v.center
-		along := linalg.dot(d, v.light)
-		if abs(linalg.dot(d, v.x)) < v.half + bound_radius &&
-		   abs(linalg.dot(d, v.y)) < v.half + bound_radius &&
-		   along > -v.half - bound_radius && along < v.half + v.reach + bound_radius {
-			set += {i}
-		}
-	}
-	return
-}
-
-// How finely ground has to be drawn into the volumes. Ground that also receives
-// shadows there must have the shape it has on screen, whether it is in view or
-// not: otherwise it shadows itself, and shadows change when the camera turns.
-// Ground farther up the light only casts, and the sun's penumbra hides anything
-// much smaller than itself.
-@(private)
-split_volumes :: proc(view: ^View, t: ^Tile, volumes, refined: Volume_Set, center: [3]f64, width: f64, near: bool) -> (split, refine: Volume_Set) {
-	quad := width / QUADS
-	for v, i in view.volumes {
-		if i not_in volumes || quad <= v.texel do continue // finer than the map
-		if near && i not_in refined {
-			split += {i}
-			continue
-		}
-		gap := linalg.dot(center - v.center, v.light) - t.bound_radius - v.half
-		if gap > 0 && quad > 1.5 * SUN_SIZE * max(gap, v.half) {
-			split += {i}
-			refine += {i}
-		}
-	}
-	return
-}
-
-// Walks down the tree for the screen (`on_screen`) and for the shadow volumes at once.
-// They can stop at different levels. `refined` volumes went deeper than the
-// screen would; `parent` is the tile above and which quarter of it this is.
-@(private)
-visit :: proc(p: ^Planet, view: ^View, slot: int, on_screen: bool, candidates, refined: Volume_Set, parent: i32) {
+visit :: proc(p: ^Planet, view: ^View, slot: int, parent: i32) {
 	t := &p.tiles[slot]
-	seen := on_screen && visible(p, view, t.dir, t.half_diag, t.bound_height, t.bound_radius)
-	volumes := touched(p, view, candidates, t.dir, t.bound_height, t.bound_radius)
-	if !seen && volumes == {} do return
+	if !visible(p, view, t.dir, t.half_diag, t.bound_height, t.bound_radius) do return
 	t.used = p.frame
 
 	level := t.node.level
 	distance := linalg.length(t.dir * (p.radius + view.ground_height) - view.position) - t.half_diag
 	width := patch_width(p.radius, level)
-	near := distance < SPLIT * width
-	screen := seen && near && level < MAX_LEVEL
-	split, refine: Volume_Set
-	if level < MAX_LEVEL {
-		center := t.dir * (p.radius + t.bound_height) - view.position
-		split, refine = split_volumes(view, t, volumes, refined, center, width, near)
-	}
-
-	if screen || split != {} {
+	if distance < SPLIT * width && level < MAX_LEVEL {
 		slots := [4]int{-1, -1, -1, -1}
-		screen_ready, ready := true, split
+		ready := true
 		for i in 0 ..< i32(4) {
 			child := Node{t.node.face, level + 1, t.node.x * 2 + (i & 1), t.node.y * 2 + (i >> 1)}
-			s, found := p.lookup[child]
-			if found {
+			if s, found := p.lookup[child]; found {
 				slots[i] = s
 				p.tiles[s].used = p.frame
 			} else {
 				// Children nobody can see are neither loaded nor waited for.
 				_, dir, half_diag := make_patch(p.radius, child, 0)
-				radius := t.bound_radius - t.half_diag + half_diag
-				child_seen := screen && visible(p, view, dir, half_diag, t.bound_height, radius)
-				needed := touched(p, view, split, dir, t.bound_height, radius)
-				if !child_seen && needed == {} do continue
-				if child_seen do screen_ready = false
-				ready -= needed
-				// Visible ground first, ground that only casts shadows after it.
-				append(&p.requests, Request{child, distance / width + f64(level) * 0.01 + (child_seen ? 0 : 100)})
+				if !visible(p, view, dir, half_diag, t.bound_height, t.bound_radius - t.half_diag + half_diag) do continue
+				ready = false
+				append(&p.requests, Request{child, distance / width + f64(level) * 0.01})
 			}
 		}
-		// While the screen waits, shadows on it have to match the coarser ground.
-		if screen && !screen_ready do ready &= refine
-		screen &&= screen_ready
-		split = ready
-		if screen || split != {} {
-			for s, i in slots {
-				if s >= 0 do visit(p, view, s, screen, split, refined + (refine & split), i32(slot) << 2 | i32(i))
-			}
+		if ready {
+			for s, i in slots do if s >= 0 do visit(p, view, s, i32(slot) << 2 | i32(i))
+			return
 		}
 	}
 
@@ -327,12 +247,7 @@ visit :: proc(p: ^Planet, view: ^View, slot: int, on_screen: bool, candidates, r
 	c := t.dir * p.radius - view.position
 	patch.center.xyz = {f32(c.x), f32(c.y), f32(c.z)}
 	patch.info.w = parent
-	if seen && !screen do append(&p.draws, patch)
-	for i in volumes - split {
-		q := patch
-		if i in refined do q.center.w = 1e30 // its parent is not drawn, so no blending
-		append(&p.casters[i], q)
-	}
+	append(&p.draws, patch)
 }
 
 // Chooses what to draw and which tiles to generate. New tiles are generated on
@@ -340,16 +255,14 @@ visit :: proc(p: ^Planet, view: ^View, slot: int, on_screen: bool, candidates, r
 update :: proc(p: ^Planet, view: ^View) {
 	profile.zone("terrain selection")
 	p.frame += 1
-	assert(len(view.volumes) <= MAX_VOLUMES)
 	clear(&p.draws)
-	for &c in p.casters do clear(&c)
 	clear(&p.new_tiles)
 	clear(&p.requests)
 
 	for face in i32(0) ..< 6 {
 		root := Node{face = face}
 		if root not_in p.lookup do load_tile(p, root)
-		visit(p, view, p.lookup[root], true, ~Volume_Set{}, {}, -1)
+		visit(p, view, p.lookup[root], -1)
 	}
 
 	slice.sort_by(p.requests[:], proc(a, b: Request) -> bool { return a.priority < b.priority })

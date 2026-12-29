@@ -1,5 +1,4 @@
-// Places one terrain vertex. The picture and the shadow maps share this, so
-// ground never shadows itself because of a different shape.
+// Places one terrain vertex.
 #ifndef OXYGEN_TERRAIN_VERTEX
 #define OXYGEN_TERRAIN_VERTEX
 #include "common.slang"
@@ -32,8 +31,7 @@ Spot patch_vertex(Frame frame, Patch q, uint vertex) {
         // and cover hairline gaps between neighbouring patches.
         int side = int(vertex - GRID) / int(QUADS), along = int(vertex - GRID) % int(QUADS), n = int(QUADS);
         v = side == 0 ? int2(along, 0) : side == 1 ? int2(n, along) : side == 2 ? int2(n - along, n) : int2(0, n - along);
-        // Ground drawn only as a shadow has bigger steps to its neighbours.
-        skirt = q.center.w > 1e29 ? 0.1 : 0.01;
+        skirt = 0.01;
     }
 
     // LOD distance is measured to the bare sphere raised to the ground under the
