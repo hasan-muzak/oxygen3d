@@ -17,6 +17,7 @@ Terrain :: struct {
 	normals:            gpu.Texture,
 	albedos:            gpu.Texture,
 	scratch:            gpu.Buffer,
+	map_values:         gpu.Buffer, // owned by the maps in the settings; empty without them
 	indices:            gpu.Buffer,
 	index_count:        int,
 	gen_height:         gpu.Compute_Pipeline,
@@ -27,8 +28,11 @@ Terrain :: struct {
 }
 
 @(private)
-terrain_init :: proc(t: ^Terrain, radius: f64, settings: Settings) -> bool {
-	planet.init(&t.planet, radius)
+terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
+	planet.init(&t.planet, make_ground(settings))
+	with_maps := len(t.planet.ground.maps) > 0
+	if with_maps do t.map_values = settings.maps.values
+	generator := with_maps ? "terrain_gen_maps" : settings.procedural ? "terrain_gen" : "terrain_gen_sea"
 
 	tiles :: proc(label: string, size: int, format: gpu.Format) -> gpu.Texture {
 		return gpu.create_texture({
@@ -78,9 +82,9 @@ terrain_init :: proc(t: ^Terrain, radius: f64, settings: Settings) -> bool {
 	}
 	assert(n == t.index_count)
 
-	t.gen_height = gpu.create_compute_pipeline("terrain_gen", "gen_height", {11, 11, 1}) or_return
-	t.gen_surface_height = gpu.create_compute_pipeline("terrain_gen", "gen_surface_height", {8, 8, 1}) or_return
-	t.gen_surface = gpu.create_compute_pipeline("terrain_gen", "gen_surface", {8, 8, 1}) or_return
+	t.gen_height = gpu.create_compute_pipeline(generator, "gen_height", {11, 11, 1}) or_return
+	t.gen_surface_height = gpu.create_compute_pipeline(generator, "gen_surface_height", {8, 8, 1}) or_return
+	t.gen_surface = gpu.create_compute_pipeline(generator, "gen_surface", {8, 8, 1}) or_return
 	t.pipeline = gpu.create_render_pipeline({
 		shader      = fmt.tprintf("terrain_a%d_s%d", int(settings.atmosphere), int(settings.shadows)),
 		vertex      = "vertex_main",
@@ -122,8 +126,12 @@ terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
 	planet.update(&t.planet, view)
 	count := len(t.planet.new_tiles)
 	if count == 0 do return
+	// Same order as the declarations in shaders/terrain_gen.slang.
+	buffers: [dynamic; 4]gpu.Buffer_Slice
+	if len(t.planet.ground.maps) > 0 do append(&buffers, upload_map_set(&t.planet.ground), gpu.Buffer_Slice{buffer = t.map_values})
+	append(&buffers, gpu.upload_slice(t.planet.new_tiles[:]), gpu.Buffer_Slice{buffer = t.scratch})
 	b := gpu.Bindings {
-		buffers  = {gpu.upload_slice(t.planet.new_tiles[:]), {buffer = t.scratch}},
+		buffers  = buffers[:],
 		textures = {t.heights, t.normals, t.albedos},
 	}
 	gpu.begin_compute("terrain tiles")

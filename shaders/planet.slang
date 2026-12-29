@@ -93,6 +93,104 @@ float octave(int3 origin, float3 local, int i, uint seed) {
     return noise(cell, f, seed);
 }
 
+#ifdef MAPS
+// Height maps laid over the planet. Must stay identical to engine/planet/maps.odin,
+// which explains them.
+static const int   MAX_MAPS = 16;
+static const float DETAIL   = 0.012;
+
+struct Height_Map {
+    int4   origin;  // xyz: centre at sea level in fixed point, w: offset of the values in words
+    float4 east;    // xyz: unit vector, w: half the size along it (m)
+    float4 south;   // xyz: unit vector, w: half the size along it (m)
+    float4 scale;   // x: metres for 0, y: metres from 0 to 1, z: pixels per metre, w: width of the fade (m)
+    int4   pixels;  // xy: size, z: number of mips, w: bits per value, 16 or 32
+    float4 detail;  // x: roughness, y: octaves whose detail one pixel can hold
+};
+
+struct Map_Set {
+    int4       info;  // x: number of maps, y: 1 when there is procedural ground around them
+    Height_Map maps[MAX_MAPS];
+};
+
+StructuredBuffer<Map_Set> map_set;
+StructuredBuffer<uint>    map_values;
+
+struct Map_Point {
+    int2   cell;
+    float2 rest;
+    float  weight;
+};
+
+Map_Point map_point(int k, int3 origin, float3 local) {
+    Map_Point p = {int2(0), float2(0), 0};
+    Height_Map m = map_set[0].maps[k];
+    float3 center = float3(m.origin.xyz);
+    if (dot(float3(origin), center) < 0.8 * dot(center, center)) return p;
+    float3 base = float3(origin - m.origin.xyz) / UNITS;
+    float2 at   = float2(dot(base, m.east.xyz), dot(base, m.south.xyz));
+    float2 step = float2(dot(local, m.east.xyz), dot(local, m.south.xyz));
+    float2 half_size = float2(m.east.w, m.south.w);
+    float2 inside = half_size - abs(at + step);
+    float  edge = min(inside.x, inside.y);
+    if (edge <= 0) return p;
+    p.weight = smoothstep(0, m.scale.w, edge);
+    float2 whole = (at + half_size) * m.scale.z - 0.5;
+    float2 fl = floor(whole);
+    p.cell = int2(fl);
+    p.rest = whole - fl + step * m.scale.z;
+    return p;
+}
+
+float map_value(int at, int2 size, int bits, int x, int y) {
+    int i = clamp(y, 0, size.y - 1) * size.x + clamp(x, 0, size.x - 1);
+    if (bits == 16) {
+        uint word = map_values[at + i / 2];
+        return float((i & 1) == 0 ? word & 0xffffu : word >> 16) * (1.0 / 65535.0);
+    }
+    return asfloat(map_values[at + i]);
+}
+
+float cubic(float a, float b, float c, float d, float t) {
+    return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
+}
+
+float map_height(int k, Map_Point p, int octaves) {
+    Height_Map m = map_set[0].maps[k];
+    int  mip = clamp(int(m.detail.y) - octaves, 0, m.pixels.z - 1);
+    int  at = m.origin.w, bits = m.pixels.w;
+    int2 size = m.pixels.xy;
+    for (int i = 0; i < mip; i++) {
+        at += bits == 16 ? (size.x * size.y + 1) / 2 : size.x * size.y;
+        size = (size + 1) / 2;
+    }
+    float2 f = (float2(p.cell & ((1 << mip) - 1)) + p.rest + 0.5) / float(1 << mip) - 0.5;
+    float2 fl = floor(f);
+    f -= fl;
+    int2 c = (p.cell >> mip) + int2(fl);
+    float rows[4];
+    for (int r = 0; r < 4; r++) {
+        int y = c.y + r - 1;
+        rows[r] = cubic(map_value(at, size, bits, c.x - 1, y), map_value(at, size, bits, c.x, y),
+                        map_value(at, size, bits, c.x + 1, y), map_value(at, size, bits, c.x + 2, y), f.x);
+    }
+    return m.scale.x + m.scale.y * cubic(rows[0], rows[1], rows[2], rows[3], f.y);
+}
+
+// x: all octaves, y: without the last one.
+float2 map_detail(int k, int3 origin, float3 local, int octaves) {
+    float4 detail = map_set[0].maps[k].detail;
+    float2 sum = 0;
+    if (detail.x <= 0) return sum;
+    for (int i = max(int(detail.y) - 1, 0); i < min(octaves, MAX_OCTAVES); i++) {
+        float add = DETAIL * float(1 << max(22 - i, 0)) * octave(origin, local, i, 97u);
+        sum.x += add;
+        if (i < octaves - 1) sum.y += add;
+    }
+    return sum * detail.x;
+}
+#endif
+
 struct Height_Sum {
     float land;      // continents
     float mountain;  // ridged ranges
@@ -109,9 +207,8 @@ float finish_height(Height_Sum s) {
     return ground + ranges * (s.mountain + s.rest) * 5200 + s.hill * lerp(60, 260, ranges) * inland;
 }
 
-// x: height with `octaves` octaves, y: height with one octave less (what the
-// parent patch shows), both in metres above sea level.
-float2 height_at(int3 origin, float3 local, int octaves) {
+// See height_at() below.
+float2 procedural_height(int3 origin, float3 local, int octaves) {
     Height_Sum s = {0, 0, 0, 0, RIDGE_REST};
     float amp = 0.5, ridge_amp = 0.5, hill_amp = 0.5, mask_amp = 0.6, weight = 1;
     float previous = 0;
@@ -139,6 +236,32 @@ float2 height_at(int3 origin, float3 local, int octaves) {
         }
     }
     return float2(finish_height(s), previous);
+}
+
+// x: height with `octaves` octaves, y: height with one octave less (what the
+// parent patch shows), both in metres above sea level.
+float2 height_at(int3 origin, float3 local, int octaves) {
+#ifdef MAPS
+    Map_Point points[MAX_MAPS];
+    int   count = map_set[0].info.x;
+    float bare = 1;
+    for (int i = 0; i < count; i++) {
+        points[i] = map_point(i, origin, local);
+        bare *= 1 - points[i].weight;
+    }
+    float2 height = -60;
+    if (map_set[0].info.y != 0 && bare > 0) height = procedural_height(origin, local, octaves);
+    for (int k = 0; k < count; k++) {
+        if (points[k].weight <= 0) continue;
+        float2 over = float2(map_height(k, points[k], octaves), map_height(k, points[k], octaves - 1));
+        height = lerp(height, over + map_detail(k, origin, local, octaves), points[k].weight);
+    }
+    return height;
+#elif defined(SEA)
+    return -60;
+#else
+    return procedural_height(origin, local, octaves);
+#endif
 }
 
 #endif

@@ -35,6 +35,13 @@ Options :: struct {
 	width:         int    `usage:"Output width in pixels without a window (default 2560)."`,
 	height:        int    `usage:"Output height in pixels without a window (default 1440)."`,
 	scale:         f64    `usage:"Internal resolution scale (default 0.67, or 1 without temporal filtering)."`,
+	map_file:      string `args:"name=map" usage:"Height map to put on the planet: PNG, TIFF, EXR, RAW, R16 or R32."`,
+	map_size:      f64    `usage:"Width of the height map in km (default 10)."`,
+	map_height:    f64    `usage:"Metres between the lowest and the highest value (default 2600)."`,
+	map_low:       f64    `usage:"Height of the lowest value above the sea in metres (default: that of the ground there)."`,
+	map_fade:      f64    `usage:"Share of the map that blends into the ground around it (default 0.15)."`,
+	map_detail:    f64    `usage:"Roughness added below the size of a map pixel (default 1, 0 for none)."`,
+	only_map:      bool   `usage:"Sea around the height map instead of procedural ground."`,
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
 	no_shadows:    bool   `usage:"Turn sun shadows off."`,
@@ -70,20 +77,21 @@ turn :: proc(c: ^Fly_Camera, angle: f64) {
 	c.heading = c.heading * co + linalg.cross(up, c.heading) * s
 }
 
-ground_radius :: proc(direction: [3]f64, terrain: bool) -> f64 {
+ground_radius :: proc(g: ^planet.Ground, direction: [3]f64, terrain: bool) -> f64 {
 	if !terrain do return render.EARTH_RADIUS
-	return render.EARTH_RADIUS + max(0, planet.ground_height(render.EARTH_RADIUS, direction))
+	return render.EARTH_RADIUS + max(0, planet.ground_height(g, direction))
 }
 
 // Looks for a low spot with high mountains a few kilometres ahead.
 find_start :: proc() -> (direction, heading: [3]f64) {
+	g := planet.Ground{radius = render.EARTH_RADIUS, procedural = true}
 	best := -1.0
 	for i in 0 ..< 3000 {
 		z := 0.75 - 1.5 * (f64(i) + 0.5) / 3000
 		a := f64(i) * 2.399963229728653
 		s := math.sqrt(1 - z * z)
 		d := [3]f64{s * math.cos(a), s * math.sin(a), z}
-		here := planet.ground_height(render.EARTH_RADIUS, d, 16)
+		here := planet.ground_height(&g, d, 16)
 		if here < 20 || here > 1200 do continue
 		east := linalg.normalize(linalg.cross([3]f64{0, 0, 1}, d))
 		north := linalg.cross(d, east)
@@ -92,7 +100,7 @@ find_start :: proc() -> (direction, heading: [3]f64) {
 			h := east * math.cos(t) + north * math.sin(t)
 			peak := 0.0
 			for step in 1 ..= 5 {
-				peak = max(peak, planet.ground_height(render.EARTH_RADIUS, d + h * (f64(step) * 3500 / render.EARTH_RADIUS), 16))
+				peak = max(peak, planet.ground_height(&g, d + h * (f64(step) * 3500 / render.EARTH_RADIUS), 16))
 			}
 			if peak - here > best {
 				best = peak - here
@@ -103,9 +111,46 @@ find_start :: proc() -> (direction, heading: [3]f64) {
 	return
 }
 
-make_camera :: proc(o: Options) -> (camera: Fly_Camera, sun: [3]f64) {
+// Default for --map-low.
+GROUND_LEVEL :: -1e9
+
+// Looks for land without mountains, `size` metres wide, and its usual height.
+find_plain :: proc(size: f64) -> (direction: [3]f64, height: f64) {
+	g := planet.Ground{radius = render.EARTH_RADIUS, procedural = true}
+	best: f64 = 1e30
+	for i in 0 ..< 3000 {
+		z := 0.7 - 1.4 * (f64(i) + 0.5) / 3000
+		s, c := math.sincos(f64(i) * 2.399963229728653)
+		d := [3]f64{math.sqrt(1 - z * z) * c, math.sqrt(1 - z * z) * s, z}
+		if planet.ground_height(&g, d, 12) < 60 do continue
+		east := linalg.normalize(linalg.cross([3]f64{0, 0, 1}, d))
+		north := linalg.cross(d, east)
+		low, high, sum: f64 = 1e30, -1e30, 0
+		for k in 0 ..< 12 {
+			ks, kc := math.sincos(f64(k) * math.PI / 6)
+			reach := size * (k % 2 == 0 ? 0.5 : 0.9) / render.EARTH_RADIUS
+			h := planet.ground_height(&g, d + (east * kc + north * ks) * reach, 14)
+			low, high = min(low, h), max(high, h)
+			sum += h
+		}
+		if low > 30 && high - low < best {
+			best = high - low
+			direction, height = d, sum / 12
+		}
+	}
+	return
+}
+
+make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera, sun: [3]f64) {
 	direction, heading := find_start()
 	altitude, pitch: f64
+	if o.map_file != "" {
+		// South of the middle of the map, looking across it.
+		center, _ := find_plain(o.map_size * 1000)
+		heading = linalg.normalize([3]f64{0, 0, 1} - center * center.z)
+		direction = linalg.normalize(center - heading * (o.map_size * 1000 * 0.4 / render.EARTH_RADIUS))
+		heading = linalg.normalize(heading - direction * linalg.dot(heading, direction))
+	}
 	switch o.view {
 	case "high":  altitude, pitch = 12_000, -12
 	case "orbit": altitude, pitch = 9_000_000, -65
@@ -114,7 +159,7 @@ make_camera :: proc(o: Options) -> (camera: Fly_Camera, sun: [3]f64) {
 	if o.altitude > 0 do altitude = o.altitude
 	if o.pitch != 0 do pitch = o.pitch
 	camera = {
-		position = direction * (ground_radius(direction, !o.no_terrain) + altitude),
+		position = direction * (ground_radius(g, direction, !o.no_terrain) + altitude),
 		heading  = heading,
 		pitch    = math.to_radians(pitch),
 		speed    = 1,
@@ -163,7 +208,8 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera, 
 }
 
 run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
-	camera, sun := make_camera(o)
+	ground := render.make_ground(r.settings)
+	camera, sun := make_camera(o, &ground)
 	target := gpu.create_texture({
 		label = "output", width = o.width, height = o.height,
 		format = .BGRA8, usage = {.Target}, cpu_read = true,
@@ -243,8 +289,9 @@ save_trace :: proc(panel: ^overlay.Overlay) {
 }
 
 run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
-	camera, sun := make_camera(o)
 	settings := r.settings
+	surface := render.make_ground(settings)
+	camera, sun := make_camera(o, &surface)
 	panel := new(overlay.Overlay)
 	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
 	panel.visible = o.profiler
@@ -311,13 +358,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		}
 		up := linalg.normalize(camera.position)
 		// Speed follows height, so one control works from walking pace to orbit.
-		ground := ground_radius(up, terrain)
+		ground := ground_radius(&surface, up, terrain)
 		speed := max(5, (linalg.length(camera.position) - ground) * 0.8) * camera.speed
 		if keys[sdl3.Scancode.LSHIFT] do speed *= 5
 		move := view.forward * axis(keys, .W, .S) + view.right * axis(keys, .D, .A) + up * axis(keys, .SPACE, .LCTRL)
 		camera.position += move * speed * dt
 		up = linalg.normalize(camera.position)
-		camera.position = up * max(linalg.length(camera.position), ground_radius(up, terrain) + 1.8)
+		camera.position = up * max(linalg.length(camera.position), ground_radius(&surface, up, terrain) + 1.8)
 		if spin := axis(keys, .E, .Q) * dt * 0.25; spin != 0 {
 			s, co := math.sincos(spin)
 			sun = {sun.x * co - sun.y * s, sun.x * s + sun.y * co, sun.z}
@@ -361,11 +408,12 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 }
 
 main :: proc() {
-	o := Options{aa = .Temporal, sun = 28, width = 2560, height = 1440, view = "ground"}
+	o := Options{aa = .Temporal, sun = 28, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1}
 	flags.parse_or_exit(&o, os.args, .Unix)
 
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
+	settings.procedural = !o.only_map
 	settings.atmosphere = !o.no_atmosphere
 	settings.shadows = !o.no_shadows
 	settings.anti_aliasing = o.aa
@@ -389,7 +437,23 @@ main :: proc() {
 
 	profile.init()
 	r := new(render.Renderer)
-	if !gpu.init(layer, "build/shaders") || !render.init(r, settings) do os.exit(1)
+	if !gpu.init(layer, "build/shaders") do os.exit(1)
+	maps: render.Maps
+	if o.map_file != "" && settings.terrain {
+		center, level := find_plain(o.map_size * 1000)
+		low := o.map_low == GROUND_LEVEL ? (o.only_map ? 0 : level) : o.map_low
+		problem: string
+		maps, problem = render.load_maps({{o.map_file, {
+			center = center, size = o.map_size * 1000, low = low, high = low + o.map_height,
+			fade = o.map_fade, detail = o.map_detail,
+		}}})
+		if problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		settings.maps = &maps
+	}
+	if !render.init(r, settings) do os.exit(1)
 	if headless {
 		if !run_headless(r, o) do os.exit(1)
 	} else {

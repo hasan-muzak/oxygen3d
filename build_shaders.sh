@@ -12,6 +12,8 @@ compile() {
 	pids="$pids $!"
 }
 compile terrain_gen terrain_gen
+compile terrain_gen terrain_gen_maps -DMAPS=1
+compile terrain_gen terrain_gen_sea -DSEA=1
 compile atmosphere_static atmosphere_static
 compile overlay overlay
 compile atmosphere_view atmosphere_view

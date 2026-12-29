@@ -5,7 +5,7 @@ built so a Vulkan backend can be added without touching the rest.
 
 ## Build and run
 
-    brew install odin sdl3
+    brew install odin sdl3 openexr
     ./setup.sh          # once: fetches the Slang shader compiler
     ./build.sh          # build/oxygen
     ./build/oxygen      # fly around
@@ -24,6 +24,25 @@ saves it to `captures/view.txt`, to show the same picture again;
 The picture is drawn at 67% resolution and upscaled over several frames.
 `--scale` changes that, `--aa=Off` turns it off, and `--aa=Vendor` uses MetalFX,
 which is sharper when nothing moves but costs over twice as much.
+
+## Height maps
+
+Terrain made in Gaea or any other tool goes on the planet as a height map:
+
+    ./build/oxygen --map=peak.png --map-size=10 --map-height=2600
+    ./build/oxygen --map=island.exr --only-map
+
+Reads PNG, TIFF and EXR, and square little-endian RAW/R16 (16-bit whole) and R32
+(32-bit real) files. Use at least 16 bits; 8-bit files give stepped ground.
+`--map-size` is the width in km, `--map-height` the metres from value 0 to 1;
+take both from the tool. For files that hold metres, use `--map-height=1`.
+
+The map blends into the procedural ground at its edges (`--map-fade`), and
+detail finer than its pixels is added (`--map-detail`). `--only-map` puts sea
+around it instead. In code, `render.load_maps` takes up to 16 maps, anywhere on
+the planet; later ones lie on top.
+
+EXR can be left out of a build with `-define:EXR=false`.
 
 ## Profiling
 
@@ -46,6 +65,7 @@ GPU's work; passes overlap, so they can add up to more. Build with
 |------------------|-------------------------------------------------------------|
 | `engine/gpu`     | GPU layer; the only place that knows Metal                  |
 | `engine/planet`  | Planet quadtree, tile streaming, ground height on the CPU   |
+| `engine/heightmap` | Height map file readers                                   |
 | `engine/render`  | Frame, atmosphere, terrain, shadow and temporal modules     |
 | `engine/profile` | Timings, counters, hitches, traces and reports              |
 | `engine/overlay` | The profiler on screen                                      |
@@ -58,7 +78,7 @@ GPU's work; passes overlap, so they can add up to more. Build with
   the camera or a patch centre.
 - Every feature is optional. Off means no memory, no passes, and compiled out of
   the other shaders.
-- `height_at` exists in `engine/planet/height.odin` and `shaders/planet.slang`.
+- `height_at` exists in `engine/planet` (`height.odin`, `maps.odin`) and `shaders/planet.slang`.
   Change both; `./test.sh` checks that they agree.
 - Budgets on an M1 Pro: 100+ FPS without terrain; 60 FPS as the design target
   for dense scenes, never below 30.

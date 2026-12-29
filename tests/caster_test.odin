@@ -11,11 +11,11 @@ import "core:testing"
 @(test)
 turning_does_not_change_shadow_casters :: proc(t: ^testing.T) {
 	p: planet.Planet
-	planet.init(&p, RADIUS)
+	planet.init(&p, earth)
 	defer planet.destroy(&p)
 
 	up := linalg.normalize([3]f64{0.3, 0.8, 0.5})
-	ground := max(0, planet.ground_height(RADIUS, up))
+	ground := max(0, planet.ground_height(&earth, up))
 	east := linalg.normalize(linalg.cross([3]f64{0, 0, 1}, up))
 	north := linalg.cross(up, east)
 	light := linalg.normalize(east + up * 0.25)

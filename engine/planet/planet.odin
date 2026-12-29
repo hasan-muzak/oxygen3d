@@ -40,6 +40,7 @@ Tile :: struct {
 	half_diag:    f64,
 	bound_height: f64, // height of the bounding sphere centre above sea level
 	bound_radius: f64,
+	samples:      Samples,
 }
 
 @(private)
@@ -50,6 +51,7 @@ Request :: struct {
 
 Planet :: struct {
 	radius:   f64,
+	ground:   Ground,
 	tiles:    []Tile,
 	lookup:   map[Node]int,
 	frame:    u64,
@@ -80,8 +82,9 @@ Volume :: struct {
 	texel:  f64,    // smallest detail its shadow map can hold
 }
 
-init :: proc(p: ^Planet, radius: f64) {
-	p.radius = radius
+init :: proc(p: ^Planet, ground: Ground) {
+	p.radius = ground.radius
+	p.ground = ground
 	p.tiles = make([]Tile, TILE_COUNT)
 	p.lookup = make(map[Node]int)
 }
@@ -146,6 +149,38 @@ make_patch :: proc "contextless" (radius: f64, node: Node, slot: int) -> (patch:
 	return
 }
 
+// Ground heights on a tile's corners, edges and centre.
+Samples :: struct {
+	heights: [9]f64,
+	valid:   bool,
+}
+
+// Heights that the ground of a tile stays between. Nine samples and a margin:
+// even on cliffs, ground leaves the samples by less than 0.3 of the half diagonal.
+// A tile has four of its samples in common with its parent, if that is given.
+tile_heights :: proc(g: ^Ground, node: Node, half_diag: f64, parent: ^Samples = nil) -> (low, high: f64, samples: Samples) {
+	if half_diag > 20_000 do return 0, MAX_HEIGHT, {}
+	half := (math.PI / 4) / f64(i64(1) << uint(node.level))
+	a := -math.PI / 4 + f64(2 * node.x + 1) * half
+	b := -math.PI / 4 + f64(2 * node.y + 1) * half
+	// Finer detail than this is lost in the margin.
+	octaves := min(int(node.level) + 6, MAX_OCTAVES)
+	low, high = MAX_HEIGHT, 0
+	for i in 0 ..< 9 {
+		x, y := i % 3, i / 3
+		px, py := int(node.x & 1) * 2 + x, int(node.y & 1) * 2 + y // in half steps of the parent
+		if parent != nil && parent.valid && px % 2 == 0 && py % 2 == 0 {
+			samples.heights[i] = parent.heights[py / 2 * 3 + px / 2]
+		} else {
+			samples.heights[i] = ground_height(g, face_direction(node.face, a + f64(x - 1) * half, b + f64(y - 1) * half), octaves)
+		}
+		low, high = min(low, samples.heights[i]), max(high, samples.heights[i])
+	}
+	samples.valid = true
+	margin := half_diag * 0.45 + 5
+	return max(0, low - margin), max(0, high + margin), samples
+}
+
 @(private)
 load_tile :: proc(p: ^Planet, node: Node) -> bool {
 	slot := -1
@@ -165,12 +200,10 @@ load_tile :: proc(p: ^Planet, node: Node) -> bool {
 	t.used = p.frame
 	t.patch, t.dir, t.half_diag = make_patch(p.radius, node, slot)
 
-	low, high := 0.0, MAX_HEIGHT
-	if t.half_diag < 20_000 {
-		h := ground_height(p.radius, t.dir)
-		low = max(0, h - t.half_diag * 1.2 - 100)
-		high = max(0, h + t.half_diag * 1.2 + 100)
-	}
+	parent: ^Samples
+	if up, found := p.lookup[Node{node.face, node.level - 1, node.x >> 1, node.y >> 1}]; found do parent = &p.tiles[up].samples
+	low, high: f64
+	low, high, t.samples = tile_heights(&p.ground, node, t.half_diag, parent)
 	t.bound_height = (low + high) / 2
 	t.bound_radius = t.half_diag + (high - low) / 2
 	p.lookup[node] = slot

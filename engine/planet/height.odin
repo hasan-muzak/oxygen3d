@@ -59,7 +59,25 @@ smoothstep :: #force_inline proc "contextless" (a, b, x: f32) -> f32 {
 
 // Ground height above sea level in metres; negative is sea floor.
 // Must stay identical to height_at() in shaders/planet.slang.
-height_at :: proc "contextless" (origin: [3]i32, local: [3]f32, octaves: int) -> f32 {
+height_at :: proc "contextless" (g: ^Ground, origin: [3]i32, local: [3]f32, octaves: int) -> f32 {
+	points: [MAX_MAPS]Map_Point
+	bare: f32 = 1 // share of the ground no map covers
+	for &m, i in g.maps {
+		points[i] = map_point(&m, origin, local)
+		bare *= 1 - points[i].weight
+	}
+	height: f32 = EMPTY_GROUND
+	if g.procedural && bare > 0 do height = procedural_height(origin, local, octaves)
+	for &m, i in g.maps {
+		if points[i].weight <= 0 do continue
+		over := map_height(g, &m, points[i], octaves) + map_detail(&m, origin, local, octaves)
+		height = math.lerp(height, over, points[i].weight)
+	}
+	return height
+}
+
+@(private)
+procedural_height :: proc "contextless" (origin: [3]i32, local: [3]f32, octaves: int) -> f32 {
 	land, mountain, hill, mask: f32
 	amp, ridge_amp, hill_amp, mask_amp, weight: f32 = 0.5, 0.5, 0.5, 0.6, 1
 	for i in 0 ..< min(octaves, MAX_OCTAVES) {
@@ -102,7 +120,7 @@ split_position :: proc "contextless" (p: [3]f64) -> (origin: [3]i32, rest: [3]f3
 }
 
 // Full-detail ground height below or above a planet-centred position.
-ground_height :: proc "contextless" (radius: f64, position: [3]f64, octaves := MAX_OCTAVES) -> f64 {
-	origin, rest := split_position(linalg.normalize(position) * radius)
-	return f64(height_at(origin, rest, octaves))
+ground_height :: proc "contextless" (g: ^Ground, position: [3]f64, octaves := MAX_OCTAVES) -> f64 {
+	origin, rest := split_position(linalg.normalize(position) * g.radius)
+	return f64(height_at(g, origin, rest, octaves))
 }

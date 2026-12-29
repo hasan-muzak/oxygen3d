@@ -16,6 +16,8 @@ NEAR           :: 0.1
 
 Settings :: struct {
 	terrain:      bool,
+	procedural:   bool,  // off leaves the height maps alone in an endless sea
+	maps:         ^Maps, // height maps on the terrain; may be nil
 	atmosphere:   bool,
 	shadows:      bool,
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
@@ -25,6 +27,7 @@ Settings :: struct {
 
 DEFAULT_SETTINGS :: Settings {
 	terrain      = true,
+	procedural   = true,
 	atmosphere   = true,
 	shadows      = true,
 	anti_aliasing = .Temporal,
@@ -83,7 +86,7 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 
 	r.sampler = gpu.create_linear_sampler()
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
-	if settings.terrain do terrain_init(&r.terrain, EARTH_RADIUS, settings) or_return
+	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.shadows do shadows_init(&r.shadows) or_return
 	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.atmosphere) or_return
 	shader: string
@@ -147,7 +150,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	altitude := distance - EARTH_RADIUS
 	up := camera.position / distance
 	ground := 0.0
-	if r.settings.terrain do ground = max(0, planet.ground_height(EARTH_RADIUS, camera.position))
+	if r.settings.terrain do ground = max(0, planet.ground_height(&r.terrain.planet.ground, camera.position))
 
 	aspect := f64(r.scene.desc.width) / f64(r.scene.desc.height)
 	ty := math.tan(camera.fov_y / 2)
