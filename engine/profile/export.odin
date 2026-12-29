@@ -51,6 +51,7 @@ write_trace :: proc(path: string) -> bool {
 Report_Row :: struct {
 	name:        string,
 	median, p95: f64,
+	worst:       f64,
 }
 
 Report :: struct {
@@ -63,14 +64,14 @@ make_report :: proc(allocator := context.temp_allocator) -> (r: Report) {
 	for &f in state.frames do r.frames += int(f.index != 0 && f.gpu_ready)
 	rows := make([dynamic]Report_Row, allocator)
 	total :: proc(rows: ^[dynamic]Report_Row, name: string, measure: proc(f: ^Frame) -> f64) {
-		median, p95, _ := frame_percentiles(measure)
-		append(rows, Report_Row{name, median, p95})
+		median, p95, worst := frame_percentiles(measure)
+		append(rows, Report_Row{name, median, p95, worst})
 	}
 	total(&rows, "GPU frame", gpu_ms)
 	total(&rows, "GPU gaps", gpu_gap_ms)
 	total(&rows, "CPU frame", cpu_ms)
 	for row in summarize() {
-		append(&rows, Report_Row{fmt.aprintf("%v %s", row.key.source, row.key.name, allocator = allocator), row.median, row.p95})
+		append(&rows, Report_Row{fmt.aprintf("%v %s", row.key.source, row.key.name, allocator = allocator), row.median, row.p95, row.max})
 	}
 	r.rows = rows[:]
 
@@ -84,17 +85,17 @@ make_report :: proc(allocator := context.temp_allocator) -> (r: Report) {
 		}
 	}
 	for name, &v in values {
-		median, p95, _ := percentiles(v[:])
-		append(&counts, Report_Row{name, median, p95})
+		median, p95, worst := percentiles(v[:])
+		append(&counts, Report_Row{name, median, p95, worst})
 	}
 	r.counts = counts[:]
 	return
 }
 
 print_report :: proc(r: Report) {
-	fmt.printfln("%-34s %9s %9s", "", "median", "95%")
-	for row in r.rows do fmt.printfln("%-34s %6.2f ms %6.2f ms", row.name, row.median, row.p95)
-	for row in r.counts do fmt.printfln("%-34s %9.0f %9.0f", row.name, row.median, row.p95)
+	fmt.printfln("%-34s %9s %9s %9s", "", "median", "95%", "worst")
+	for row in r.rows do fmt.printfln("%-34s %6.2f ms %6.2f ms %6.2f ms", row.name, row.median, row.p95, row.worst)
+	for row in r.counts do fmt.printfln("%-34s %9.0f %9.0f %9.0f", row.name, row.median, row.p95, row.worst)
 	for i in 0 ..< min(state.hitch_count, MAX_HITCHES) {
 		h := &state.hitches[i]
 		fmt.printfln("hitch in frame %d: %s", h.frame.index, h.cause)

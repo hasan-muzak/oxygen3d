@@ -28,6 +28,8 @@ Settings :: struct {
 	indirect:     bool,  // light that bounces off the ground; needs outdoors and the terrain
 	weather:      bool,  // clouds and what comes with them; needs outdoors
 	quality:      Quality, // of light, air and shadows
+	custom:       Quality_Settings, // with Quality.Custom; zero stands for those of High
+	frame_budget: f64,   // milliseconds of the GPU per frame to stay below, by doing less in clouds, light and rain; 0 for no limit
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
 }
@@ -104,8 +106,11 @@ Renderer :: struct {
 	weather:    Weather_Field,
 	clouds:     Clouds,
 	look_scale: f64, // share of the screen's height that 1 m covers at 1 m
+	quality:    Quality_Settings, // in use
+	budget:     Budget,
+	work:       f64, // share of the work that may vary, see budget.odin
 	frame:      u32,
-	eye:        [3]f64, // camera of the last frame
+	camera:     Camera, // of the last frame
 	seconds:    f64, // of real time, for what moves by itself
 }
 
@@ -116,6 +121,8 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	settings.glare &&= settings.outdoors
 	settings.weather &&= settings.outdoors
 	settings.indirect &&= settings.outdoors && settings.terrain
+	if settings.custom == {} do settings.custom = QUALITY[.High]
+	validate_quality(&settings.custom)
 	r.settings = settings
 	r.env = env
 	r.anchor = anchor != {} ? anchor : environment.place_direction(env.latitude, env.longitude)
@@ -162,7 +169,8 @@ with_relief :: proc(s: Settings) -> bool {
 @(private)
 light_init :: proc(r: ^Renderer) -> bool {
 	s := r.settings
-	q := QUALITY[s.quality]
+	q := quality_settings(s)
+	r.quality = q
 	lighting_init(&r.lighting, s) or_return
 	exposure_init(&r.exposure, s.outdoors) or_return
 	if !s.outdoors do return true
@@ -196,11 +204,18 @@ light_destroy :: proc(r: ^Renderer) {
 }
 
 // Changes the quality of light, air and shadows. The world stays loaded.
-set_quality :: proc(r: ^Renderer, quality: Quality) -> bool {
-	if r.settings.quality == quality do return true
+set_quality :: proc(r: ^Renderer, quality: Quality, custom := Quality_Settings{}) -> bool {
+	wanted := r.settings
+	wanted.quality = quality
+	if custom != {} do wanted.custom = custom
+	validate_quality(&wanted.custom)
+	if quality_settings(wanted) == r.quality {
+		r.settings.quality, r.settings.custom = wanted.quality, wanted.custom
+		return true
+	}
 	gpu.wait_idle()
 	light_destroy(r)
-	r.settings.quality = quality
+	r.settings.quality, r.settings.custom = wanted.quality, wanted.custom
 	light_init(r) or_return
 	if r.scene.native != nil {
 		lighting_resize(&r.lighting, r.scene.desc.width, r.scene.desc.height, r.settings.outdoors)
@@ -258,6 +273,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	resize_targets(r, output)
 	r.frame += 1
 	r.seconds += dt
+	budget_update(r)
 
 	altitude := linalg.length(camera.position) - EARTH_RADIUS
 	ground := 0.0
@@ -308,7 +324,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		sun           = vec4(sun.direction, sun.angular_radius),
 		// What the disc shows of the sphere around the camera.
 		sun_color     = vec4(sun.illuminance, 1 / (2 * math.PI * (1 - math.cos(sun.angular_radius)))),
-		air           = {f32(air_reach(altitude)), altitude > SPACE_HEIGHT ? 1 : 0, f32(QUALITY[r.settings.quality].march_steps), 0},
+		air           = {f32(air_reach(altitude)), altitude > SPACE_HEIGHT ? 1 : 0, f32(r.quality.march_steps), 0},
 		debug         = {u32(r.debug), u32(r.debug_layer), !r.settings.outdoors || r.debug in RAW_VIEWS ? 1 : 0, 0},
 		white         = vec4(1 / environment.black_body_color(r.env.exposure.white), 0),
 		wind          = vec4(r.settings.weather ? r.weather.wind : {}, wrap(r.seconds, 3600)),
@@ -415,7 +431,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	if r.settings.glare do append(&textures, glare_draw(&r.glare, picture, r.settings.anti_aliasing == .Temporal, r.sampler))
 	gpu.begin_render("post", output, load = .Discard)
 	gpu.draw(r.post, {{frame}, textures[:], {r.sampler}}, 3)
-	if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, frame, air, shadows, camera.position, camera.position - r.eye, altitude, dt, output)
+	if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, frame, air, shadows, camera.position, camera.position - r.camera.position, altitude, dt, output)
 	gpu.end_render()
-	r.eye = camera.position
+	r.camera = camera
 }

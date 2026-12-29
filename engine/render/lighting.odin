@@ -26,11 +26,16 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	Occlusion,
 	Sun_Visible,   // after all shadows
 	Bounced,       // indirect light on surfaces: right what the surroundings add, left what they take away
+	Weather_Map,   // around the camera, north up: cover, rain, fog, wetness, snow and wind
+	Clouds,        // left how much they let through, right how far they are
+	Fog,           // left the light it adds, right what it lets through
+	Probes,        // of indirect light, as balls; `debug_layer` picks the grid
+	Relief,        // light that the ground sends up, as the probes see it
 }
 
 // These are shown as they are, without exposure and tone mapping.
 @(private)
-RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible}
+RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds}
 
 @(private)
 Lighting :: struct {

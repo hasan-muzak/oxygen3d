@@ -14,6 +14,10 @@ Outdoors_Panel :: struct {
 	path:    string, // file for the save and load buttons
 	message: string,
 	quality: render.Quality, // picked here; the caller applies it
+	custom:  render.Quality_Settings, // the same, with Quality.Custom
+	apply:   bool, // the custom numbers have changed
+	started: bool,
+	preset:  environment.Preset,
 }
 
 @(private)
@@ -66,6 +70,7 @@ outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 	defer mu.end_window(ui)
 	e := &r.env
 	p.quality = r.settings.quality
+	if !p.started do p.started, p.custom = true, r.settings.custom
 
 	mu.layout_row(ui, {90, 90, 90, -1})
 	if .SUBMIT in mu.button(ui, "Save") {
@@ -136,6 +141,7 @@ outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 		slide(ui, "Mist height", &a.haze_height, 20, 1000, "m", format = "%.0f")
 		slide(ui, "Mist base", &a.haze_base, 0, 3000, "m", format = "%.0f")
 	}
+	if r.settings.weather && .ACTIVE in mu.header(ui, "Weather", {.EXPANDED}) do weather_section(ui, p, r)
 	if .ACTIVE in mu.header(ui, "Exposure", {.EXPANDED}) {
 		x := &e.exposure
 		state := render.exposure_state(r)
@@ -153,16 +159,102 @@ outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 	}
 	if .ACTIVE in mu.header(ui, "Quality and shadows", {.EXPANDED}) {
 		choose_one(ui, "Quality", &p.quality)
+		slide(ui, "GPU budget (0: none)", &r.settings.frame_budget, 0, 33, "ms", format = "%.1f")
+		if r.settings.frame_budget > 0 {
+			mu.layout_row(ui, {-1})
+			mu.label(ui, fmt.tprintf("%.1f ms, doing %.0f%% of what may vary", r.budget.mean, r.work * 100))
+		}
+		if p.quality == .Custom do custom_quality(ui, p)
 		slide(ui, "Shadow distance", &e.shadow_distance, 200, 60_000, "m", .Powers, format = "%.0f")
 	}
 	if .ACTIVE in mu.header(ui, "Look inside", {.EXPANDED}) {
 		choose_one(ui, "Show", &r.debug)
-		if r.debug == .Shadow_Map {
+		if r.debug == .Shadow_Map || r.debug == .Probes {
 			mu.layout_row(ui, {150, 90, 90})
-			mu.label(ui, fmt.tprintf("map %d", r.debug_layer))
+			mu.label(ui, fmt.tprintf("%s %d", r.debug == .Probes ? "grid" : "map", r.debug_layer))
 			if .SUBMIT in mu.button(ui, "finer") do r.debug_layer = max(0, r.debug_layer - 1)
 			if .SUBMIT in mu.button(ui, "coarser") do r.debug_layer = min(7, r.debug_layer + 1)
 		}
 	}
 	environment.validate(e)
+}
+
+@(private)
+weather_section :: proc(ui: ^mu.Context, p: ^Outdoors_Panel, r: ^render.Renderer) {
+	w := &r.env.weather
+	here, wind := render.weather_here(r)
+	mu.layout_row(ui, {-1})
+	mu.label(ui, fmt.tprintf("Here: %.0f C, %.0f%% humid, %.0f hPa, wind %.1f m/s, rain %.1f mm/h", here.temperature, here.humidity * 100, here.pressure, math.sqrt(wind.x * wind.x + wind.y * wind.y), here.rain))
+	choose_one(ui, "Weather", &w.mode)
+	before := p.preset
+	choose_one(ui, "Preset", &p.preset)
+	if p.preset != before do w.mode, w.chosen = .Chosen, environment.PRESETS[p.preset]
+	slide(ui, "Transition", &w.transition, 0, 120, "s", format = "%.0f")
+	seed := f64(w.seed)
+	if slide(ui, "Seed", &seed, 1, 100, format = "%.0f") do w.seed = int(seed + 0.5)
+	if w.mode == .Natural {
+		slide(ui, "Warmer", &w.warmer, -25, 25, "C", format = "%.0f")
+		slide(ui, "Wetter", &w.wetter, -1, 1)
+	} else {
+		c := &w.chosen
+		slide(ui, "Clouds", &c.cover, 0, 1)
+		slide(ui, "Flat to towering", &c.kind, 0, 1)
+		slide(ui, "Ice clouds", &c.high, 0, 1)
+		slide(ui, "Rain or snow", &c.rain, 0, 50, "mm/h", format = "%.1f")
+		slide(ui, "Storm", &c.storm, 0, 1)
+		slide(ui, "Fog", &c.fog, 0, 1)
+		slide(ui, "Dust", &c.dust, 0, 1)
+		slide(ui, "Temperature", &c.temperature, -30, 45, "C", format = "%.1f")
+		slide(ui, "Humidity", &c.humidity, 0, 1)
+		slide(ui, "Wind", &c.wind, 0, 35, "m/s", format = "%.1f")
+		slide(ui, "Wind from", &w.wind_from, 0, 360, "deg", format = "%.0f")
+	}
+	slide(ui, "Cloud base", &w.cloud_base, 300, 5000, "m", format = "%.0f")
+	slide(ui, "Cloud thickness", &w.cloud_thickness, 300, 4000, "m", format = "%.0f")
+	slide(ui, "Cloud density", &w.cloud_density, 0.003, 0.2, "1/m", .Powers, format = "%.3f")
+	mu.layout_row(ui, {220, -1})
+	mu.checkbox(ui, "Set the ground by hand", &w.fixed_ground)
+	if .SUBMIT in mu.button(ui, "Lightning") {
+		render.strike_lightning(r, r.camera.position + r.camera.forward * 2500)
+	}
+	if w.fixed_ground {
+		slide(ui, "Wet", &w.wet, 0, 1)
+		slide(ui, "Snow", &w.snow, 0, 0.5, "m")
+	}
+}
+
+@(private)
+custom_quality :: proc(ui: ^mu.Context, p: ^Outdoors_Panel) {
+	whole :: proc(ui: ^mu.Context, label: string, v: ^int, low, high: f64) {
+		x := f64(v^)
+		if slide(ui, label, &x, low, high, format = "%.0f") do v^ = int(x + 0.5)
+	}
+	q := &p.custom
+	whole(ui, "Cloud steps", &q.cloud_steps, 12, 192)
+	whole(ui, "Cloud pixels (1/n)", &q.cloud_share, 1, 2)
+	whole(ui, "Cloud light samples", &q.cloud_near, 0, 8)
+	whole(ui, "Cloud light columns", &q.light_width, 32, 256)
+	whole(ui, "Shadow map size", &q.shadow_size, 512, 4096)
+	whole(ui, "Shadow maps", &q.cascades, 2, 8)
+	whole(ui, "Shadow samples", &q.shadow_filter, 1, 48)
+	whole(ui, "Probes per side", &q.probes, 16, 64)
+	whole(ui, "Rays per probe", &q.probe_rays, 8, 192)
+	whole(ui, "Fog columns", &q.fog.x, 32, 320)
+	whole(ui, "Fog rows", &q.fog.y, 18, 180)
+	whole(ui, "Fog slices", &q.fog.z, 16, 128)
+	whole(ui, "Drops of rain", &q.drops, 0, 100_000)
+	whole(ui, "Reflected sky size", &q.mirror, 16, 256)
+	mu.layout_row(ui, {90, 90, 90, -1})
+	path := "captures/quality.json"
+	if .SUBMIT in mu.button(ui, "Apply") do p.apply = true
+	if .SUBMIT in mu.button(ui, "Save") {
+		_ = os.make_directory("captures")
+		render.validate_quality(q)
+		p.message = render.save_quality(path, q^) == "" ? "saved" : "could not save"
+	}
+	if .SUBMIT in mu.button(ui, "Load") {
+		problem := render.load_quality(path, q)
+		p.message = problem == "" ? "loaded" : "could not load"
+		p.apply = problem == ""
+	}
 }

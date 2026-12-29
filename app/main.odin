@@ -60,7 +60,9 @@ Options :: struct {
 	utc:           f64    `usage:"Hours the local time is ahead of UTC (default from the longitude)."`,
 	haze:          f64    `usage:"Metres one can see through the mist near the ground; 0 for none."`,
 	ev:            f64    `usage:"Fixed exposure value at ISO 100 instead of the automatic one."`,
-	quality:       render.Quality `usage:"Low, Medium, High (default), Ultra or Cinematic."`,
+	quality:       render.Quality `usage:"Low, Medium, High (default), Ultra, Cinematic or Custom."`,
+	custom:        string `usage:"File with the numbers of --quality=Custom, as saved in the F5 panel."`,
+	budget:        f64    `usage:"Milliseconds of the GPU per frame to stay below; clouds, light and rain give way."`,
 	show:          render.Debug_View `usage:"Show a part of the light instead of the picture, such as Cascades or Tables."`,
 	show_layer:    int    `usage:"Shadow map for --show=Shadow_Map."`,
 	settings:      bool   `usage:"Show the settings of the outdoors (F5)."`,
@@ -511,11 +513,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 			if !render.init(r, settings, env, anchor) do return
 			profile.reset(60)
 		}
-		if panel.outdoors.visible && panel.outdoors.quality != settings.quality {
-			settings.quality = panel.outdoors.quality
-			if !render.set_quality(r, settings.quality) do return
+		if panel.outdoors.visible && (panel.outdoors.quality != r.settings.quality || panel.outdoors.apply) {
+			panel.outdoors.apply = false
+			if !render.set_quality(r, panel.outdoors.quality, panel.outdoors.custom) do return
+			settings.quality, settings.custom = r.settings.quality, r.settings.custom
 			profile.reset(60)
 		}
+		settings.frame_budget = r.settings.frame_budget
 
 		title_time += dt
 		title_frames += 1
@@ -540,6 +544,15 @@ main :: proc() {
 	settings.outdoors = !o.no_outdoors
 	settings.shadows = !o.no_shadows
 	settings.quality = o.quality
+	settings.frame_budget = o.budget
+	if o.custom != "" {
+		settings.custom = render.quality_settings(render.DEFAULT_SETTINGS)
+		if problem := render.load_quality(o.custom, &settings.custom); problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		settings.quality = .Custom
+	}
 	settings.weather = !o.no_weather
 	settings.indirect = !o.no_indirect
 	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale

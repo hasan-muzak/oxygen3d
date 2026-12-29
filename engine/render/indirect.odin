@@ -60,6 +60,8 @@ Indirect :: struct {
 	eyes:     [PROBE_GRIDS][3]f64, // camera at the last update of each grid
 	known:    [PROBE_GRIDS]bool,
 	turn:     int,
+	round:    int, // of light
+	rays:     int, // of a probe, in this frame
 	fresh:    bool, // nothing in the probes is right
 	sun:      [3]f64, // at the last update
 	constants: gpu.Buffer_Slice,
@@ -140,7 +142,7 @@ place_relief :: proc(n: ^Indirect, camera: [3]f64, radius: f64) -> (c: Cascade) 
 @(private)
 relief_constants :: proc(n: ^Indirect, camera: [3]f64, level: int) -> gpu.Buffer_Slice {
 	k := Relief_Constants{east = vec4(n.plane.x, 0), north = vec4(n.plane.y, 0), up = vec4(n.plane.z, 0)}
-	k.info = {f32(level), f32(n.quality.probe_rays), n.bounces ? f32(n.quality.probes) : 0, RELIEF_SIZE}
+	k.info = {f32(level), f32(n.rays), n.bounces ? f32(n.quality.probes) : 0, RELIEF_SIZE}
 	for &v, i in n.views {
 		d := camera - v.center
 		width := 2 * v.radius
@@ -195,6 +197,9 @@ indirect_update :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows: gpu.Buf
 		n.constants = relief_constants(n, camera, 0)
 	}
 	if !n.bounces do return
+	n.rays = max(8, int(f64(n.quality.probe_rays) * r.work))
+	// Short of time, it takes twice as long to follow a change.
+	if r.work <= 0.5 && !n.fresh && !n.must && n.turn % 2 == 1 do return
 
 	maps := r.shadows.maps.native != nil ? r.shadows.maps : r.sky_light.mirror
 	light :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows, relief: gpu.Buffer_Slice, maps: gpu.Texture) {
@@ -224,13 +229,13 @@ indirect_update :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows: gpu.Buf
 		levels: [dynamic; RELIEF_MAPS]int
 		if n.fresh do for i in 0 ..< RELIEF_MAPS do append(&levels, i)
 		else {
-			append(&levels, ORDER[n.turn % len(ORDER)])
+			append(&levels, ORDER[n.round % len(ORDER)])
 			if n.must && levels[0] != n.chosen do append(&levels, n.chosen)
 		}
 		for i in levels do light(n, r, frame, air, shadows, relief_constants(n, camera, i), maps)
 		grids: [dynamic; PROBE_GRIDS]int
 		if n.fresh do for i in 0 ..< PROBE_GRIDS do append(&grids, i)
-		else do append(&grids, min(ORDER[(n.turn + 1) % len(ORDER)], PROBE_GRIDS - 1))
+		else do append(&grids, min(ORDER[(n.round + 1) % len(ORDER)], PROBE_GRIDS - 1))
 		for i in grids {
 			probe(n, r, frame, air, shadows, relief_constants(n, camera, i))
 			if round == rounds - 1 do n.eyes[i], n.known[i] = camera, true
@@ -240,4 +245,5 @@ indirect_update :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows: gpu.Buf
 	ready := true
 	for v in n.views do ready &= v.drawn
 	if ready do n.fresh = false
+	n.round += 1
 }

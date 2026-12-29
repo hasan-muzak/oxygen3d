@@ -49,7 +49,7 @@ precipitation_destroy :: proc(p: ^Precipitation) {
 @(private)
 precipitation_draw :: proc(p: ^Precipitation, r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice, camera, moved: [3]f64, altitude, dt: f64, output: gpu.Texture) {
 	w, c := &r.weather, &r.clouds
-	most := QUALITY[r.settings.quality].drops
+	most := int(f64(r.quality.drops) * r.work)
 	rate := w.here.rain
 	up := linalg.normalize(camera)
 	speeds := [2]f64{5.5 + 1.3 * math.pow(min(rate, 40), 0.3), 1.3}

@@ -230,7 +230,8 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
 #if DEBUG
 // Must match Debug_View in engine/render/lighting.odin.
 static const uint SHOW_SUN = 1, SHOW_SKY = 2, SHOW_TRANSMITTANCE = 3, SHOW_AIR = 7, SHOW_CASCADES = 8, SHOW_MAP = 9,
-                  SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16, SHOW_BOUNCED = 17;
+                  SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16, SHOW_BOUNCED = 17,
+                  SHOW_WEATHER = 18, SHOW_CLOUDS = 19, SHOW_FOG = 20, SHOW_PROBES = 21, SHOW_RELIEF = 22;
 
 // Black, blue, green, yellow, red, white.
 float3 heat(float x) {
@@ -316,6 +317,67 @@ float3 debug_color(uint2 id, float3 usual, Surface s, Lit lit, float3 world, flo
     case SHOW_ROUGHNESS: return solid ? float3(s.roughness) : float3(0);
     case SHOW_OCCLUSION: return solid ? float3(s.occlusion) : float3(0);
     case SHOW_BOUNCED:   return solid ? max(uv.x < 0.5 ? -lit.bounced : lit.bounced, 0) / PI * e : float3(0);
+#if WEATHER
+    case SHOW_WEATHER: {
+        for (int i = 0; i < 6; i++) {
+            float side = size.y * 0.46;
+            float2 corner = float2(size.x * 0.5 + (float(i % 3) - 1.5) * side * 1.04, float(i / 3) * side * 1.06 + size.y * 0.02);
+            if (!inside(p, corner, float2(side), q)) continue;
+            float2 map_at = float2(q.x, 1 - q.y), here = float2(weather.east.w, weather.north.w) / (2 * weather.up.w) + 0.5;
+            if (length(map_at - here) < 0.008) return float3(1, 0, 1);
+            float4 sky = weather_map.SampleLevel(linear_clamp, float3(map_at, SKY), 0), ground = weather_map.SampleLevel(linear_clamp, float3(map_at, GROUND), 0);
+            float4 wind = weather_map.SampleLevel(linear_clamp, float3(map_at, AIR), 0);
+            switch (i) {
+            case 0: return float3(sky.x, sky.x, max(sky.x, 0.3 + 0.7 * sky.z));      // clouds; blue where there is only ice
+            case 1: return heat(log2(1 + sky.w) / 6) + float3(ground.w * 0.3, 0, 0); // rain and storm
+            case 2: return float3(ground.x) + float3(0.5, 0.3, 0) * ground.y;        // fog and dust
+            case 3: return float3(0.4, 0.3, 0.2) * (1 - ground.z) + float3(0.1, 0.3, 0.9) * ground.z;
+            case 4: return float3(saturate(weather_map.SampleLevel(linear_clamp, float3(map_at, SNOW), 0).xyz * 4));
+            default: return float3(0.5 + wind.xy / 30, saturate(length(wind.xy) / 20));
+            }
+        }
+        return usual * 0.05;
+    }
+    case SHOW_CLOUDS: return uv.x < 0.5 ? float3(clouds.SampleLevel(linear_clamp, uv, 0).a) : heat(log2(1 + cloud_places.SampleLevel(linear_clamp, uv, 0).x) / 8);
+    case SHOW_FOG: {
+        float4 f = fog_until(weather, fog, linear_clamp, uv, solid ? distance : 1e30);
+        if (weather.fog.x <= 0) f = float4(0, 0, 0, 1);
+        return uv.x < 0.5 ? f.rgb * frame.sun_color.rgb * e : float3(f.a);
+    }
+#endif
+#if INDIRECT
+    case SHOW_PROBES: {
+        // Balls near the surface that is seen, lit like something white at their place.
+        if (!solid) return usual;
+        int    g = min(int(frame.debug.y), PROBE_GRIDS - 1);
+        float  space = relief.grids[g].w, side = relief.info.z, radius = space * 0.09, best = 1e30;
+        float3 d = to_relief(relief, world / distance), o = to_relief(relief, world), n = 0, center = 0;
+        float2 first = relief.grids[g].xy * side;
+        for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+            float2 at = (floor(first + o.xy / space) + float2(x, y) + 0.5 - first) * space;
+            int k = relief_map(relief, at, space * 0.1);
+            if (k < 0) continue;
+            float ground = relief_height(relief, relief_heights, linear_clamp, k, at);
+            for (int l = 0; l < PROBE_LAYERS; l++) {
+                float3 c = float3(at, ground + space * 0.3 * exp2(2 * float(l)));
+                float  b = dot(c, d), h = radius * radius - dot(c, c) + b * b;
+                if (h < 0 || b - sqrt(h) > min(best, distance)) continue;
+                best = b - sqrt(h); n = (d * best - c) / radius; center = c;
+            }
+        }
+        if (best > 1e29) return usual * 0.5;
+        float3 at = relief.east.xyz * center.x + relief.north.xyz * center.y + relief.up.xyz * center.z;
+        float3 to = relief.east.xyz * n.x + relief.north.xyz * n.y + relief.up.xyz * n.z;
+        float3 sum = sky_on_plane(harmonics, to) + bounced_on_plane(relief, bounced_at(relief, relief_heights, probes, linear_clamp, tiling, at, to), to);
+        return max(sum, 0) / PI * frame.sun_color.rgb * e;
+    }
+    case SHOW_RELIEF: {
+        if (!solid) return usual;
+        float2 at = to_relief(relief, world).xy;
+        int    k = relief_map(relief, at, distance * 0.01);
+        return k < 0 ? usual : squared(relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, k, at), k), 0).rgb) * frame.sun_color.rgb * e;
+    }
+#endif
     case SHOW_VISIBLE:   return solid ? float3(sun_visible.Load(int3(int2(id), 0))) : float3(0);
     }
     return usual;

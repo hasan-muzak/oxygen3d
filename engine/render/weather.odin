@@ -167,7 +167,10 @@ GROUND_TILE :: 64.0
 weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64) {
 	profile.zone("weather")
 	e := &r.env
+	before := w.live
 	environment.live_advance(&w.live, e, dt)
+	// Weather that changes at once, instead of coming over gradually.
+	cut := before.started && e.weather.transition <= 0 && (w.live.chosen != before.chosen || w.live.share != before.share)
 	w.globe = environment.globe(e, r.anchor)
 	now := environment.moment(e)
 
@@ -185,11 +188,11 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 	w.drift_step = moved - w.drift
 	w.drift = moved
 	// A jump in time puts other clouds everywhere.
-	w.jumped = !w.ready || turned || linalg.length(w.drift_step) > 2000
+	w.jumped = !w.ready || turned || cut || linalg.length(w.drift_step) > 2000
 	if w.jumped do w.drift_step = 0
 
 	at := [2]f64{linalg.dot(camera, w.plane.x), linalg.dot(camera, w.plane.y)}
-	if !w.ready || turned || max(abs(at.x - w.center.x), abs(at.y - w.center.y)) > w.half * 0.5 {
+	if w.jumped || max(abs(at.x - w.center.x), abs(at.y - w.center.y)) > w.half * 0.5 {
 		// Nothing to fade from: make the whole field at once.
 		if turned {
 			east, north, _ := environment.local_axes(environment.to_place(&w.globe, up))
@@ -286,7 +289,7 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 		// Near the ground, the wind is slower.
 		mist    = wrapped(camera - w.drift * 0.3 - rise * 0.2, MIST_TILE),
 		ground  = wrapped(camera, GROUND_TILE),
-		fog     = {w.foggy ? 1 : 0, FOG_REACH, f32(QUALITY[r.settings.quality].fog.z), 0},
+		fog     = {w.foggy ? 1 : 0, FOG_REACH, f32(r.quality.fog.z), 0},
 	}
 	c.flash = lightning_update(&r.lightning, r, camera, now.seconds)
 	drift_on_plane := [2]f64{linalg.dot(w.drift, w.plane.x), linalg.dot(w.drift, w.plane.y)}
@@ -295,9 +298,9 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 		q := (at - drift_on_plane) / size
 		l = {f32(q.x - math.floor(q.x)), f32(q.y - math.floor(q.y)), f32(1 / size), f32(size)}
 	}
-	q := QUALITY[r.settings.quality]
+	q := &r.quality
 	if r.temporal.motion.native != nil && !r.temporal.restart do c.fog.w = r.temporal.mode == .Temporal ? 2 : 1
-	c.steps = {f32(q.cloud_steps), f32(q.cloud_near), f32(q.cloud_share), f32(q.light_slices)}
+	c.steps = {f32(math.round(f64(q.cloud_steps) * r.work)), f32(q.cloud_near), f32(q.cloud_share), f32(q.light_slices)}
 	w.constants = gpu.upload(&c)
 	c.drift.w = 1
 	w.no_history = gpu.upload(&c)

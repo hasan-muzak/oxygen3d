@@ -1,6 +1,9 @@
 package render
 
 import "../profile"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
 
 // How much work goes into light, air and shadows. The formulas are the same at
 // every level; only sizes, sample counts and how often things are renewed differ.
@@ -10,9 +13,9 @@ Quality :: enum {
 	High,
 	Ultra,
 	Cinematic,
+	Custom, // Settings.custom says what
 }
 
-@(private)
 Quality_Settings :: struct {
 	transmittance:   [2]int,
 	multiple:        int,
@@ -43,7 +46,7 @@ Quality_Settings :: struct {
 }
 
 @(private)
-QUALITY := [Quality]Quality_Settings {
+QUALITY := #partial [Quality]Quality_Settings {
 	.Low = {
 		transmittance = {128, 32}, multiple = 32, irradiance = {64, 16}, sky_view = {128, 80}, sky_steps = 16,
 		air = {32, 18, 16}, march_steps = 12, mirror = 32, mirror_samples = 32,
@@ -112,4 +115,74 @@ set_budgets :: proc() {
 	profile.set_budget("post", 1.5)
 	profile.set_budget("upscale", 3.5)
 	profile.set_budget("resolve", 2)
+}
+
+// What a preset stands for, or the custom values.
+quality_settings :: proc(s: Settings) -> Quality_Settings {
+	return s.quality == .Custom ? s.custom : QUALITY[s.quality]
+}
+
+// Brings every number into the range that works. Returns what it changed, in the temporary allocator.
+validate_quality :: proc(q: ^Quality_Settings) -> (changed: []string) {
+	out := make([dynamic]string, context.temp_allocator)
+	fix :: proc(out: ^[dynamic]string, name: string, v: ^int, low, high: int, step := 1) {
+		old := v^
+		v^ = clamp((v^ + step / 2) / step * step, low, high)
+		if v^ != old do append(out, fmt.tprintf("%s: %d has to be from %d to %d in steps of %d", name, old, low, high, step))
+	}
+	fix(&out, "transmittance.x", &q.transmittance.x, 64, 1024, 8)
+	fix(&out, "transmittance.y", &q.transmittance.y, 16, 256, 8)
+	fix(&out, "multiple", &q.multiple, 16, 128, 8)
+	fix(&out, "irradiance.x", &q.irradiance.x, 32, 256, 8)
+	fix(&out, "irradiance.y", &q.irradiance.y, 8, 64, 8)
+	fix(&out, "sky_view.x", &q.sky_view.x, 64, 1024, 4)
+	fix(&out, "sky_view.y", &q.sky_view.y, 32, 576, 4)
+	fix(&out, "sky_steps", &q.sky_steps, 8, 128)
+	fix(&out, "air.x", &q.air.x, 16, 320)
+	fix(&out, "air.y", &q.air.y, 9, 180)
+	fix(&out, "air.z", &q.air.z, 8, 128)
+	fix(&out, "march_steps", &q.march_steps, 6, 128)
+	fix(&out, "mirror", &q.mirror, 16, 256, 8)
+	fix(&out, "mirror_samples", &q.mirror_samples, 8, 512)
+	fix(&out, "shadow_size", &q.shadow_size, 512, 8192, 256)
+	fix(&out, "cascades", &q.cascades, 2, 8)
+	fix(&out, "shadow_updates", &q.shadow_updates, 1, 8)
+	fix(&out, "shadow_search", &q.shadow_search, 1, 32)
+	fix(&out, "shadow_filter", &q.shadow_filter, 1, 64)
+	fix(&out, "contact_steps", &q.contact_steps, 0, 64)
+	fix(&out, "cloud_share", &q.cloud_share, 1, 2)
+	fix(&out, "cloud_steps", &q.cloud_steps, 12, 256)
+	fix(&out, "cloud_near", &q.cloud_near, 0, 8)
+	fix(&out, "light_width", &q.light_width, 32, 256, 32)
+	fix(&out, "light_slices", &q.light_slices, 8, 64, 8)
+	fix(&out, "probes", &q.probes, 16, 64, 8)
+	fix(&out, "probe_rays", &q.probe_rays, 8, 256)
+	fix(&out, "fog.x", &q.fog.x, 32, 320, 4)
+	fix(&out, "fog.y", &q.fog.y, 18, 180)
+	fix(&out, "fog.z", &q.fog.z, 16, 128, 4)
+	fix(&out, "drops", &q.drops, 0, 200_000)
+	if !(q.first_radius >= 4 && q.first_radius <= 200) {
+		append(&out, fmt.tprintf("first_radius: %v has to be from 4 to 200", q.first_radius))
+		q.first_radius = clamp(q.first_radius, 4, 200)
+	}
+	return out[:]
+}
+
+// Reads a file over `q`; what the file leaves out keeps its value. `problem` is empty on success and lives in
+// the temporary allocator.
+load_quality :: proc(path: string, q: ^Quality_Settings) -> (problem: string) {
+	text, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return fmt.tprintf("cannot read %s (%v)", path, err)
+	read := q^
+	if wrong := json.unmarshal(text, &read, allocator = context.temp_allocator); wrong != nil do return fmt.tprintf("%s: %v", path, wrong)
+	if changed := validate_quality(&read); len(changed) > 0 do return fmt.tprintf("%s: %s", path, changed[0])
+	q^ = read
+	return ""
+}
+
+save_quality :: proc(path: string, q: Quality_Settings) -> (problem: string) {
+	text, wrong := json.marshal(q, {pretty = true}, context.temp_allocator)
+	if wrong != nil do return fmt.tprintf("cannot write %s (%v)", path, wrong)
+	if err := os.write_entire_file(path, text); err != nil do return fmt.tprintf("cannot write %s (%v)", path, err)
+	return ""
 }
