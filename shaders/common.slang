@@ -4,6 +4,9 @@
 
 static const float PI = 3.14159265358979;
 
+// Nothing is lit: every surface shows its own colour, this bright beside the sky.
+static const float SURFACE_BRIGHTNESS = 1 / PI;
+
 struct Frame {
     float4x4 view_proj;     // camera-relative world to clip, reversed infinite Z
     float4   ray_x;         // world ray = ray_z + ndc.x * ray_x + ndc.y * ray_y

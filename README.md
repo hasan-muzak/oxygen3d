@@ -13,7 +13,7 @@ built so a Vulkan backend can be added without touching the rest.
 
 Run from the repository root. Click to capture the mouse, Esc to release it and
 again to quit. WASD, Space and Ctrl move, Shift is faster, the wheel sets the
-speed, Q and E move the sun. F4 copies the exact view as an `--at=` option and
+speed, Q and E move the sun in the sky. F4 copies the exact view as an `--at=` option and
 saves it to `captures/view.txt`, to show the same picture again;
 `captures/views.txt` keeps all of them. `--help` lists the options.
 
@@ -24,6 +24,9 @@ saves it to `captures/view.txt`, to show the same picture again;
 The picture is drawn at 67% resolution and upscaled over several frames.
 `--scale` changes that, `--aa=Off` turns it off, and `--aa=Vendor` uses MetalFX,
 which is sharper when nothing moves but costs over twice as much.
+
+There is no light, no shadow and no water at the moment. The ground and the models
+show their plain colours; only the sky follows the sun.
 
 ## Height maps
 

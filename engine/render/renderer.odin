@@ -243,7 +243,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	}
 
 	gpu.begin_render("scene", r.scene, r.depth)
-	// What the models hide of the ground need not be lit.
+	// What the models hide of the ground need not be drawn.
 	if r.settings.scatter do scatter_draw(r, frame, holes = true)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, frame, holes = false)

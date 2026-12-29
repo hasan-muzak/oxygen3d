@@ -108,7 +108,7 @@ scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 		color = .RGBA16F, depth = .D32F, depth_write = true,
 	}
 	s.holes = gpu.create_render_pipeline(desc) or_return
-	desc.shader = settings.atmosphere ? "scatter_a1" : "scatter_a0"
+	desc.shader = "scatter"
 	desc.depth_write = false
 	desc.depth_equal = true
 	s.solid = gpu.create_render_pipeline(desc) or_return
@@ -269,18 +269,12 @@ scatter_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, holes: bool) {
 	profile.zone("scatter draw")
 	s := &r.scatter
 	v := &s.view
-	buffers: [dynamic; 8]gpu.Buffer_Slice
-	textures: [dynamic; 4]gpu.Texture
-	append(&buffers, frame)
-	append(&textures, s.models.colors)
-	if !holes {
-		append(&textures, s.models.details)
-		if r.settings.atmosphere do append(&textures, r.atmosphere.transmittance, r.atmosphere.multi)
+	whole :: proc(b: gpu.Buffer) -> gpu.Buffer_Slice {
+		return {buffer = b}
 	}
-	append(&buffers, s.centers)
-	for b in ([]gpu.Buffer{s.instances, s.models.spreads, v.state, v.list, s.models.vertices, s.models.draws}) do append(&buffers, gpu.Buffer_Slice{buffer = b})
-	samplers := [2]gpu.Sampler{s.sampler, r.sampler}
 	gpu.draw_indirect(holes ? s.holes : s.solid, {
-		buffers = buffers[:], textures = textures[:], samplers = samplers[:holes ? 1 : 2],
+		buffers = {frame, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.draws)},
+		textures = {s.models.colors},
+		samplers = {s.sampler},
 	}, s.models.indices, v.arguments, 0, s.models.draw_count, size_of(Model_Draw))
 }

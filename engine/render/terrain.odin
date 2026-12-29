@@ -97,7 +97,7 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	t.gen_surface_height = gpu.create_compute_pipeline(generator, "gen_surface_height", {8, 8, 1}) or_return
 	t.gen_surface = gpu.create_compute_pipeline(generator, "gen_surface", {8, 8, 1}) or_return
 	t.pipeline = gpu.create_render_pipeline({
-		shader      = fmt.tprintf("terrain_a%d_m%d", int(settings.atmosphere), int(settings.material != nil)),
+		shader      = settings.material != nil ? "terrain_layers" : "terrain",
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = .RGBA16F,
@@ -158,13 +158,12 @@ terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	if len(t.planet.draws) == 0 do return
 	// Same order as the declarations in shaders/terrain.slang.
 	buffers: [dynamic; 3]gpu.Buffer_Slice
-	textures: [dynamic; 9]gpu.Texture
+	textures: [dynamic; 6]gpu.Texture
 	append(&buffers, frame, gpu.upload_slice(t.planet.draws[:]))
-	append(&textures, t.heights, t.normals, t.albedos)
-	if r.settings.atmosphere do append(&textures, r.atmosphere.transmittance, r.atmosphere.multi)
+	append(&textures, t.heights, t.albedos)
 	if t.material != nil {
 		append(&buffers, t.layers)
-		append(&textures, t.weights[0], t.weights[1], t.material.colors, t.material.details)
+		append(&textures, t.normals, t.weights[0], t.weights[1], t.material.colors)
 	}
 	samplers := [2]gpu.Sampler{r.sampler, t.sampler}
 	gpu.draw_indexed_u16(t.pipeline, {

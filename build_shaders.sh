@@ -22,21 +22,17 @@ done; done
 compile atmosphere_static atmosphere_static
 compile overlay overlay
 compile atmosphere_view atmosphere_view
-# Features that can be off get their own variant, so they cost nothing when off.
-for a in 0 1; do
-	compile terrain "terrain_a${a}_m0" -DATMOSPHERE=$a -DLAYERS=0
-	compile terrain "terrain_a${a}_m1" -DATMOSPHERE=$a -DLAYERS=1
-done
+compile terrain terrain -DLAYERS=0
+compile terrain terrain_layers -DLAYERS=1
 # Models on the ground: where they stand, what is in view, and the drawing.
 compile scatter_plant scatter_plant
 compile scatter_plant scatter_plant_maps -DMAPS=1
 compile scatter_select scatter_select
-compile scatter scatter_holes -DHOLES=1 -DATMOSPHERE=0
-for a in 0 1; do
-	compile scatter "scatter_a$a" -DHOLES=0 -DATMOSPHERE=$a
-done
+compile scatter scatter_holes -DHOLES=1
+compile scatter scatter -DHOLES=0
 compile motion motion
 compile temporal temporal
+# The sky can be off; its variant then costs nothing.
 # Without temporal filtering one pass does everything; with it, it is split in two.
 compile post post -DATMOSPHERE=1 -DTONEMAP=1 -DPREEXPOSED=0 -DCOMPRESSED=0
 compile post post_plain -DATMOSPHERE=0 -DTONEMAP=1 -DPREEXPOSED=0 -DCOMPRESSED=0

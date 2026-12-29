@@ -6,7 +6,6 @@
 
 struct Ground {
     float3 world;  // relative to the camera
-    float3 up;
     int2   grid;
     float  morph;  // 0: this level of detail, 1: the parent's
 };
@@ -62,7 +61,6 @@ Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint 
 
     Ground g;
     g.world = q.center.xyz + s.offset * q.angles.w + s.up * height;
-    g.up = s.up;
     g.grid = s.grid;
     g.morph = s.morph;
     return g;
