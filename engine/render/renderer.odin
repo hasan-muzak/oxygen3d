@@ -18,7 +18,7 @@ Settings :: struct {
 	terrain:      bool,
 	atmosphere:   bool,
 	shadows:      bool,
-	temporal:     bool, // anti-aliasing, and upscaling when render_scale is below 1
+	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
 	exposure:     f32,
 }
@@ -27,7 +27,7 @@ DEFAULT_SETTINGS :: Settings {
 	terrain      = true,
 	atmosphere   = true,
 	shadows      = true,
-	temporal     = true,
+	anti_aliasing = .Temporal,
 	render_scale = 0.67,
 	exposure     = 9,
 }
@@ -75,6 +75,7 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	profile.set_budget("post", 1.5)
 	profile.set_budget("composite", 1.5)
 	profile.set_budget("upscale", 3.5)
+	profile.set_budget("resolve", 2)
 	profile.set_budget("atmosphere view", 0.5)
 	profile.set_budget("terrain tiles", 1)
 	profile.set_budget("shadow range", 0.5)
@@ -84,9 +85,15 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
 	if settings.terrain do terrain_init(&r.terrain, EARTH_RADIUS, settings) or_return
 	if settings.shadows do shadows_init(&r.shadows) or_return
-	if settings.temporal do temporal_init(&r.temporal, settings.atmosphere) or_return
+	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.atmosphere) or_return
+	shader: string
+	switch settings.anti_aliasing {
+	case .Off:      shader = settings.atmosphere ? "post" : "post_plain"
+	case .Temporal: shader = "tonemap_compressed"
+	case .Vendor:   shader = "tonemap"
+	}
 	r.post = gpu.create_render_pipeline({
-		shader   = settings.temporal ? "tonemap" : settings.atmosphere ? "post" : "post_plain",
+		shader   = shader,
 		vertex   = "vertex_main",
 		fragment = "fragment_main",
 		color    = .BGRA8,
@@ -112,8 +119,8 @@ resize_targets :: proc(r: ^Renderer, output: gpu.Texture) {
 	w := max(1, int(f32(output.desc.width) * r.settings.render_scale + 0.5))
 	h := max(1, int(f32(output.desc.height) * r.settings.render_scale + 0.5))
 	fits := r.scene.native != nil && r.scene.desc.width == w && r.scene.desc.height == h
-	if r.settings.temporal {
-		out := r.temporal.resolved.desc
+	if r.settings.anti_aliasing != .Off {
+		out := r.temporal.resolved[0].desc
 		if !fits || out.width != output.desc.width || out.height != output.desc.height {
 			if !temporal_resize(&r.temporal, w, h, output.desc.width, output.desc.height) do panic("cannot create the upscaler")
 		}
@@ -149,7 +156,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 
 	// Shift the image by part of a pixel, a different part every frame.
 	shift, clip_shift: [2]f32
-	if r.settings.temporal {
+	if r.settings.anti_aliasing != .Off {
 		shift = jitter(r.frame, r.settings.render_scale)
 		clip_shift = {2 * shift.x / f32(r.scene.desc.width), -2 * shift.y / f32(r.scene.desc.height)}
 	}
@@ -175,12 +182,12 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		sun_color     = {1, 0.98, 0.95, r.settings.exposure},
 		planet        = {EARTH_RADIUS, ATMOSPHERE_TOP, f32(max(60_000, horizon * 1.4)), NEAR},
 		ground_center = vec4(-camera.position, EARTH_RADIUS + ground),
-		size          = {u32(r.scene.desc.width), u32(r.scene.desc.height), r.settings.temporal ? r.frame : 0, r.frame},
+		size          = {u32(r.scene.desc.width), u32(r.scene.desc.height), r.settings.anti_aliasing != .Off ? r.frame : 0, r.frame},
 		previous      = t.previous,
 		camera_step   = vec4(moved, 0),
 		jitter        = {clip_shift.x, clip_shift.y, 0, 0},
 	}
-	if r.settings.temporal {
+	if r.settings.anti_aliasing != .Off {
 		for column in 0 ..< 3 {
 			constants.view_proj[0, column] += clip_shift.x * still[3, column]
 			constants.view_proj[1, column] += clip_shift.y * still[3, column]
@@ -232,7 +239,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		textures = textures[:r.settings.atmosphere ? 6 : 1],
 		samplers = {r.sampler},
 	}
-	if r.settings.temporal {
+	if r.settings.anti_aliasing != .Off {
 		gpu.begin_render("composite", t.lit, load = .Discard)
 		gpu.draw(t.composite, compose, 3)
 		gpu.end_render()
@@ -242,9 +249,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 			{(r.scene.desc.width + 7) / 8, (r.scene.desc.height + 7) / 8, 1})
 		gpu.end_compute()
 
-		gpu.upscale(t.upscaler, t.lit, r.depth, t.motion, t.resolved, shift, t.restart)
-		t.restart = false
-		textures[0] = t.resolved
+		textures[0] = temporal_resolve(t, r.depth, r.sampler, shift)
 		compose.textures = textures[:1]
 	}
 	gpu.begin_render("post", output, load = .Discard)

@@ -84,6 +84,9 @@ float4 fragment_main(Screen i) : SV_Target {
     int3 pixel = int3(int2(i.uv * float2(frame.size.xy)), 0);
     color = apply_atmosphere(color, depth.Load(pixel), i.uv);
 #endif
+#if COMPRESSED
+    color /= max(1 - max(color.r, max(color.g, color.b)), 1.0 / 65); // see temporal.slang
+#endif
 #if !PREEXPOSED
     color *= frame.sun_color.w;
 #endif

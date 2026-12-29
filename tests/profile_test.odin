@@ -92,6 +92,7 @@ switched_off_features_free_their_memory :: proc(t: ^testing.T) {
 		settings.terrain = features & 1 != 0
 		settings.atmosphere = features & 2 != 0
 		settings.shadows = features & 4 != 0
+		settings.anti_aliasing = render.Anti_Aliasing(features % len(render.Anti_Aliasing))
 		r := new(render.Renderer)
 		defer free(r)
 		if !testing.expect(t, render.init(r, settings)) do return

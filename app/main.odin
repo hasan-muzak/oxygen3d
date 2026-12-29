@@ -36,7 +36,7 @@ Options :: struct {
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
 	no_shadows:    bool   `usage:"Turn sun shadows off."`,
-	no_temporal:   bool   `usage:"Turn temporal anti-aliasing and upscaling off."`,
+	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
 }
 
 // A camera that walks around a sphere: heading stays tangent to the ground.
@@ -141,7 +141,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		render.render(r, view, sun, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
-		if settled > (o.no_temporal ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0)) do break
+		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0)) do break
 	}
 	if !o.no_terrain {
 		fmt.printfln("streaming: %d frames, %d tiles in use, %d waiting, %d patches, %d triangles", settled,
@@ -212,6 +212,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
 	panel.visible = o.profiler
 	terrain := settings.terrain
+	temporal := settings.anti_aliasing != .Off
 	captured, running := false, true
 	previous := time.tick_now()
 	title_time: f64
@@ -293,7 +294,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				{"terrain", &settings.terrain},
 				{"atmosphere", &settings.atmosphere},
 				{"shadows", &settings.shadows},
-				{"temporal AA", &settings.temporal},
+				{"temporal AA", &temporal},
 			})
 		}
 		gpu.end_frame()
@@ -301,6 +302,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		case .Save_Trace: save_trace(panel)
 		case .Switches_Changed:
 			terrain = settings.terrain
+			settings.anti_aliasing = temporal ? (o.aa == .Off ? .Temporal : o.aa) : .Off
 			render.destroy(r)
 			if !render.init(r, settings) do return
 			profile.reset(60)
@@ -319,15 +321,15 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 }
 
 main :: proc() {
-	o := Options{sun = 28, width = 2560, height = 1440, view = "ground"}
+	o := Options{aa = .Temporal, sun = 28, width = 2560, height = 1440, view = "ground"}
 	flags.parse_or_exit(&o, os.args, .Unix)
 
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
 	settings.atmosphere = !o.no_atmosphere
 	settings.shadows = !o.no_shadows
-	settings.temporal = !o.no_temporal
-	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.no_temporal ? 1 : settings.render_scale
+	settings.anti_aliasing = o.aa
+	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
 
 	headless := o.shot != "" || o.bench > 0
 	window: ^sdl3.Window

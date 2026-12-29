@@ -19,6 +19,10 @@ speed, Q and E move the sun. `--help` lists the options.
     ./build/oxygen --bench=300 --no-terrain    # GPU times, no window
     ./build/oxygen --shot=out.png              # picture, no window
 
+The picture is drawn at 67% resolution and upscaled over several frames.
+`--scale` changes that, `--aa=Off` turns it off, and `--aa=Vendor` uses MetalFX,
+which is sharper when nothing moves but costs over twice as much.
+
 ## Profiling
 
 F1 shows the profiler, F2 freezes it, F3 saves a trace to `captures/` for
