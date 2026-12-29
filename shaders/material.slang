@@ -7,7 +7,7 @@ static const int MAX_RULES = 16;
 
 struct Rule {
     float4 info;     // x: layer, y: how much the edge breaks up
-    float4 ramps[4]; // two inputs each: slope, height, shore, forest, moisture, cold, sand; then the number of rules
+    float4 ramps[4]; // two inputs each: slope, height, forest, moisture, cold, sand; then the number of rules
 };
 
 struct Layer {
@@ -30,15 +30,15 @@ struct Weights {
 };
 
 // Lays the layers over each other in the order of the rules. Inputs are slope
-// (degrees), height, shore (m) and the four masks.
-Weights ground_weights(Ground_Rules g, float3 place, float4 cover, float breakup) {
-    float inputs[8] = {place.x, place.y, place.z, cover.x, cover.y, cover.z, cover.w, 0};
+// (degrees), height (m) and the four masks.
+Weights ground_weights(Ground_Rules g, float2 place, float4 cover, float breakup) {
+    float inputs[8] = {place.x, place.y, cover.x, cover.y, cover.z, cover.w, 0, 0};
     float w[MAX_LAYERS] = {0, 0, 0, 0, 0, 0, 0, 0};
     int count = int(g.rules[0].ramps[3].z);
     for (int r = 0; r < count; r++) {
         Rule rule = g.rules[r];
         float weight = 1;
-        for (int i = 0; i < 7; i++) {
+        for (int i = 0; i < 6; i++) {
             float2 ramp = (i & 1) == 0 ? rule.ramps[i / 2].xy : rule.ramps[i / 2].zw;
             if (ramp.x < -1e8) continue;
             weight *= smoothstep(0, 1, (inputs[i] - ramp.x) * ramp.y + breakup * rule.info.y);

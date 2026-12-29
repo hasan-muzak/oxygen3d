@@ -14,14 +14,6 @@ float next(inout uint h) {
     return float(v >> 8) / 16777216.0;
 }
 
-float water_over(int3 origin, float3 local) {
-#ifdef MAPS
-    return level_at(origin, local, MAX_OCTAVES).x;
-#else
-    return 0;
-#endif
-}
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void plant(uint3 id : SV_DispatchThreadID) {
@@ -37,8 +29,7 @@ void plant(uint3 id : SV_DispatchThreadID) {
     float3 local = offset * q.angles.w + q.snap.xyz;
     int3   origin = q.origin.xyz;
     float  height = height_at(origin, local, MAX_OCTAVES).x;
-    float  over = height - water_over(origin, local);
-    if (over <= 0) return;
+    if (height <= 0) return; // nothing grows on the plain
 
     // The slope, over the width of a trunk's roots.
     float3 up = normalize(q.dir.xyz + offset);
@@ -53,7 +44,7 @@ void plant(uint3 id : SV_DispatchThreadID) {
     float4 known = cover_at(origin, local, MAX_OCTAVES, weight);
     if (weight > 0) cover = lerp(cover, known, weight);
 #endif
-    float inputs[8] = {acos(saturate(dot(n, up))) * (180 / 3.14159265), height, over, cover.x, cover.y, cover.z, cover.w, 0};
+    float inputs[8] = {acos(saturate(dot(n, up))) * (180 / 3.14159265), height, cover.x, cover.y, cover.z, cover.w, 0, 0};
     // Clumps about 15 metres wide.
     float clump = saturate(0.5 + 1.6 * octave(origin, local, 18, 131u + uint(grid)) + 0.8 * octave(origin, local, 20, 137u + uint(grid)));
 
@@ -63,7 +54,7 @@ void plant(uint3 id : SV_DispatchThreadID) {
         Spread s = spreads[i];
         if (int(s.chance.y) != grid) continue;
         float share = s.chance.x * lerp(1, 2 * clump * clump, s.levels.z * 0.01);
-        for (int k = 0; k < 7; k++) {
+        for (int k = 0; k < 6; k++) {
             float2 ramp = (k & 1) == 0 ? s.ramps[k / 2].xy : s.ramps[k / 2].zw;
             if (ramp.x >= -1e8) share *= smoothstep(0, 1, (inputs[k] - ramp.x) * ramp.y);
         }

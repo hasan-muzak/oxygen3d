@@ -16,15 +16,13 @@ NEAR           :: 0.1
 
 Settings :: struct {
 	terrain:      bool,
-	procedural:   bool,  // off leaves the height maps alone in an endless sea
+	procedural:   bool,  // off leaves the height maps alone on an endless plain
 	maps:         ^Maps, // height maps on the terrain; may be nil
 	material:     ^Material, // textures of the ground; nil for plain colours
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
 	atmosphere:   bool,
 	shadows:      bool,
-	water:        bool,  // needs the terrain; without it the sea is flat and rivers are dry
-	wind:         f64,   // m/s, raises the waves
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
 	exposure:     f32,
@@ -35,9 +33,7 @@ DEFAULT_SETTINGS :: Settings {
 	procedural   = true,
 	atmosphere   = true,
 	shadows      = true,
-	water        = true,
 	scatter      = true,
-	wind         = 9,
 	anti_aliasing = .Temporal,
 	render_scale = 0.67,
 	exposure     = 9,
@@ -75,16 +71,13 @@ Renderer :: struct {
 	atmosphere: Atmosphere, // empty when off
 	terrain:    Terrain,    // empty when off
 	shadows:    Shadows,    // empty when off
-	water:      Water,      // empty when off
 	scatter:    Scatter,    // empty when off
 	temporal:   Temporal,   // empty when off
-	time:       f64,        // seconds, set by the caller; moves the water
 	frame:      u32,
 }
 
 init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	settings := settings
-	settings.water &&= settings.terrain
 	settings.scatter &&= settings.terrain && settings.models != nil
 	r.settings = settings
 	// Shares of a 60 FPS frame on an M1 Pro; the overlay marks what goes over.
@@ -96,13 +89,11 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	profile.set_budget("atmosphere view", 0.5)
 	profile.set_budget("terrain tiles", 1)
 	profile.set_budget("shadow range", 0.5)
-	profile.set_budget("waves", 0.7)
 	for name in CASCADE_NAMES do profile.set_budget(name, 1)
 
 	r.sampler = gpu.create_linear_sampler()
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
-	if settings.water do water_init(&r.water, settings) or_return
 	if settings.shadows do shadows_init(&r.shadows) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
 	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.atmosphere) or_return
@@ -126,7 +117,6 @@ destroy :: proc(r: ^Renderer) {
 	atmosphere_destroy(&r.atmosphere)
 	terrain_destroy(&r.terrain)
 	shadows_destroy(&r.shadows)
-	water_destroy(&r.water)
 	scatter_destroy(&r.scatter)
 	temporal_destroy(&r.temporal)
 	gpu.destroy_texture(&r.scene)
@@ -159,10 +149,9 @@ vec4 :: proc(v: [3]f64, w: f64) -> [4]f32 {
 	return {f32(v.x), f32(v.y), f32(v.z), f32(w)}
 }
 
-// Height of the ground or of the water on it, whichever is higher.
+// Height of the ground as it is drawn: what lies below zero is a plain.
 surface_height :: proc(g: ^planet.Ground, position: [3]f64) -> f64 {
-	height := max(0, planet.ground_height(g, position))
-	return g.water ? max(height, planet.water_level(g, position)) : height
+	return max(0, planet.ground_height(g, position))
 }
 
 // Records a whole frame into `output`. `sun` points towards the sun.
@@ -257,15 +246,12 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 			m.fresh = false
 			r.terrain.layers = material_frame(m, &r.terrain.plane, camera.position)
 		}
-		terrain_update(&r.terrain, &r.water, &view)
+		terrain_update(&r.terrain, &view)
 		size := screen_size(camera.fov_y)
 		if r.settings.scatter do scatter_update(&r.scatter, &r.terrain, camera.position, ground)
 		if r.settings.shadows do shadows_draw(r, frame, camera.position, size)
 		if r.settings.scatter do scatter_look(&r.scatter, view.planes, camera.position, size)
 	}
-
-	surface: gpu.Buffer_Slice
-	if r.settings.water do surface = water_update(r, camera)
 
 	gpu.begin_render("scene", r.scene, r.depth)
 	// What the models hide of the ground need not be lit.
@@ -273,7 +259,6 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, frame, holes = false)
 	gpu.end_render()
-	if r.settings.water do water_draw(r, frame, surface, camera)
 
 	// Scene, then everything the atmosphere needs; see shaders/post.slang.
 	textures := [6]gpu.Texture{r.scene, r.depth, r.atmosphere.transmittance, r.atmosphere.multi, r.atmosphere.sky, r.atmosphere.froxels}

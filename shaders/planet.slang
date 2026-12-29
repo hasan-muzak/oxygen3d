@@ -100,13 +100,13 @@ static const int   MAX_MAPS = 16;
 static const float DETAIL   = 0.012;
 
 struct Height_Map {
-    int4   origin;  // xyz: centre at sea level in fixed point, w: offset of the values in words
+    int4   origin;  // xyz: centre at height zero in fixed point, w: offset of the values in words
     float4 east;    // xyz: unit vector, w: half the size along it (m)
     float4 south;   // xyz: unit vector, w: half the size along it (m)
     float4 scale;   // x: metres for 0, y: metres from 0 to 1, z: pixels per metre, w: width of the fade (m)
     int4   pixels;  // xy: size, z: number of mips, w: bits per value, 16 or 32
     float4 detail;  // x: roughness, y: octaves whose detail one pixel can hold
-    int4   layers;  // offsets in words, 0 for none. x: water level, y: cover, z: flow
+    int4   cover;   // x: offset of the cover in words, 0 for none
 };
 
 struct Map_Set {
@@ -191,61 +191,30 @@ float2 map_detail(int k, int3 origin, float3 local, int octaves) {
     return sum * detail.x;
 }
 
-// Where a point lies in a layer that is 2^shrink times smaller than the heights,
-// `mip` halvings further down.
-struct Layer_Point {
-    int    at;
-    int2   size;
-    int2   cell;
-    float2 rest;
-};
-
-Layer_Point layer_point(int at, int2 size, int bits, Map_Point p, int shrink, int mip) {
-    for (int i = 0; i < mip; i++) {
-        at += bits == 16 ? (size.x * size.y + 1) / 2 : size.x * size.y;
-        size = (size + 1) / 2;
-    }
-    int shift = shrink + mip;
-    float2 f = (float2(p.cell & ((1 << shift) - 1)) + p.rest + 0.5) / float(1 << shift) - 0.5;
-    float2 fl = floor(f);
-    Layer_Point l = {at, size, (p.cell >> shift) + int2(fl), f - fl};
-    return l;
-}
-
-// Level of the water, on straight lines between the pixels.
-float map_level(int k, Map_Point p, int octaves) {
-    Height_Map m = map_set[0].maps[k];
-    if (m.layers.x == 0) return 0;
-    int bits = m.pixels.w;
-    Layer_Point l = layer_point(m.layers.x, m.pixels.xy, bits, p, 0, clamp(int(m.detail.y) - octaves, 0, m.pixels.z - 1));
-    float top = lerp(map_value(l.at, l.size, bits, l.cell.x, l.cell.y), map_value(l.at, l.size, bits, l.cell.x + 1, l.cell.y), l.rest.x);
-    float low = lerp(map_value(l.at, l.size, bits, l.cell.x, l.cell.y + 1), map_value(l.at, l.size, bits, l.cell.x + 1, l.cell.y + 1), l.rest.x);
-    return m.scale.x + m.scale.y * lerp(top, low, l.rest.y);
-}
-
-float4 layer_value(int at, int2 size, int2 cell) {
+float4 cover_value(int at, int2 size, int2 cell) {
     cell = clamp(cell, int2(0), size - 1);
     uint v = map_values[at + cell.y * size.x + cell.x];
     return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) * (1.0 / 255.0);
 }
 
-// Four channels of a layer at half the size of the heights.
-float4 map_layer(int k, int at, Map_Point p, int octaves) {
+// Cover on straight lines between its pixels. It has half the size of the heights.
+float4 map_cover(int k, Map_Point p, int octaves) {
     Height_Map m = map_set[0].maps[k];
-    Layer_Point l = layer_point(at, m.pixels.xy / 2, 8, p, 1, clamp(int(m.detail.y) - 1 - octaves, 0, m.pixels.z - 2));
-    float4 top = lerp(layer_value(l.at, l.size, l.cell), layer_value(l.at, l.size, l.cell + int2(1, 0)), l.rest.x);
-    float4 low = lerp(layer_value(l.at, l.size, l.cell + int2(0, 1)), layer_value(l.at, l.size, l.cell + int2(1, 1)), l.rest.x);
-    return lerp(top, low, l.rest.y);
-}
-
-// x: level at this detail, y: at the parent's. Sea level where no map says otherwise.
-float2 level_at(int3 origin, float3 local, int octaves) {
-    float2 level = 0;
-    for (int k = 0; k < map_set[0].info.x; k++) {
-        Map_Point p = map_point(k, origin, local);
-        if (p.weight > 0) level = lerp(level, float2(map_level(k, p, octaves), map_level(k, p, octaves - 1)), p.weight);
+    int  mip = clamp(int(m.detail.y) - 1 - octaves, 0, m.pixels.z - 2);
+    int  at = m.cover.x;
+    int2 size = m.pixels.xy / 2;
+    for (int i = 0; i < mip; i++) {
+        at += size.x * size.y;
+        size = (size + 1) / 2;
     }
-    return level;
+    int shift = mip + 1;
+    float2 f = (float2(p.cell & ((1 << shift) - 1)) + p.rest + 0.5) / float(1 << shift) - 0.5;
+    float2 fl = floor(f);
+    f -= fl;
+    int2 c = (p.cell >> shift) + int2(fl);
+    float4 top = lerp(cover_value(at, size, c), cover_value(at, size, c + int2(1, 0)), f.x);
+    float4 low = lerp(cover_value(at, size, c + int2(0, 1)), cover_value(at, size, c + int2(1, 1)), f.x);
+    return lerp(top, low, f.y);
 }
 
 // Cover of the topmost map that has one; `weight` is 0 where there is none.
@@ -255,24 +224,11 @@ float4 cover_at(int3 origin, float3 local, int octaves, out float weight) {
     for (int k = 0; k < map_set[0].info.x; k++) {
         Map_Point p = map_point(k, origin, local);
         if (p.weight <= 0) continue;
-        int at = map_set[0].maps[k].layers.y;
-        if (at > 0) cover = map_layer(k, at, p, octaves);
-        weight = lerp(weight, at > 0 ? 1 : 0, p.weight);
+        bool known = map_set[0].maps[k].cover.x > 0;
+        if (known) cover = map_cover(k, p, octaves);
+        weight = lerp(weight, known ? 1 : 0, p.weight);
     }
     return cover;
-}
-
-// Flow east and south from -1 to 1, roughness, and strength of the waves.
-float4 flow_at(int3 origin, float3 local, int octaves) {
-    float4 flow = float4(0, 0, 0, 1);
-    for (int k = 0; k < map_set[0].info.x; k++) {
-        Map_Point p = map_point(k, origin, local);
-        int at = map_set[0].maps[k].layers.z;
-        if (p.weight <= 0 || at == 0) continue;
-        float4 v = map_layer(k, at, p, octaves);
-        flow = lerp(flow, float4(v.xy * (255.0 / 127.5) - 1, v.zw), p.weight);
-    }
-    return flow;
 }
 #endif
 
@@ -324,7 +280,7 @@ float2 procedural_height(int3 origin, float3 local, int octaves) {
 }
 
 // x: height with `octaves` octaves, y: height with one octave less (what the
-// parent patch shows), both in metres above sea level.
+// parent patch shows), both in metres. What is negative is drawn as a plain at zero.
 float2 height_at(int3 origin, float3 local, int octaves) {
 #ifdef MAPS
     Map_Point points[MAX_MAPS];
@@ -342,7 +298,7 @@ float2 height_at(int3 origin, float3 local, int octaves) {
         height = lerp(height, over + map_detail(k, origin, local, octaves), points[k].weight);
     }
     return height;
-#elif defined(SEA)
+#elif defined(FLAT)
     return -60;
 #else
     return procedural_height(origin, local, octaves);

@@ -169,7 +169,7 @@ def rain(column, source, **values):
 valleys = rain(2, peaks, min_mip="_512m", iterations=300, sediment_capacity_factor=45)
 gullies = rain(3, valleys, min_mip="_32m", iterations=90, sediment_capacity_factor=22.7, erode_intensity=45, deposit_intensity=90)
 slides = add("Filter_Thermal_Erosion", 4, 0, {"Heightmap": (gullies, "Heightmap")}, min_mip="_16m", iterations=60, slope_limit_erosion=48, slope_limit_sediment=38)
-view = add("Renderer", 6, 0, {"Heightmap": (slides, "Heightmap")}, water_rendering=True, water_height=metres(-LOW), render_mode="Raymarching")
+view = add("Renderer", 6, 0, {"Heightmap": (slides, "Heightmap")}, water_rendering=False, render_mode="Raymarching")
 files = dict(directory="$(projectdir)", sequence=False, first_frame=0, num_frames=1, numbering_offset=0)
 add("Export_Heightmap", 6, 2, {"Heightmap": (slides, "Heightmap")}, filename="height", file_type="Exr", **files)
 add("Export_Mask", 6, 3, {"Mask": (valleys, "Sediment")}, filename="sediment", file_type="Png", **files)

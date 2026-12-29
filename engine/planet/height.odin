@@ -57,7 +57,7 @@ smoothstep :: #force_inline proc "contextless" (a, b, x: f32) -> f32 {
 	return t * t * (3 - 2 * t)
 }
 
-// Ground height above sea level in metres; negative is sea floor.
+// Ground height in metres; what is negative is drawn as a plain at zero.
 // Must stay identical to height_at() in shaders/planet.slang.
 height_at :: proc "contextless" (g: ^Ground, origin: [3]i32, local: [3]f32, octaves: int) -> f32 {
 	points: [MAX_MAPS]Map_Point
@@ -109,7 +109,7 @@ procedural_height :: proc "contextless" (origin: [3]i32, local: [3]f32, octaves:
 	return ground + ranges * mountain * 5200 + hill * math.lerp(f32(60), f32(260), ranges) * inland
 }
 
-// Splits a position on the sea-level sphere into fixed point plus remainder.
+// Splits a position on the sphere of height zero into fixed point plus remainder.
 split_position :: proc "contextless" (p: [3]f64) -> (origin: [3]i32, rest: [3]f32) {
 	for i in 0 ..< 3 {
 		r := math.round(p[i] * UNITS)

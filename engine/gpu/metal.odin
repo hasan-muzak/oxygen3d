@@ -562,13 +562,6 @@ end_compute :: proc() {
 	ctx.compute = nil
 }
 
-// Copies whole textures of the same size and format.
-copy_textures :: proc(pairs: ..[2]Texture) {
-	e := frame().cmd->blitCommandEncoder()
-	for p in pairs do e->copyFromTexture_toTexture((^MTL.Texture)(p[0].native), (^MTL.Texture)(p[1].native))
-	e->endEncoding()
-}
-
 // Fills the mips of textures from their full size.
 generate_mips :: proc(textures: ..Texture) {
 	e := frame().cmd->blitCommandEncoder()
@@ -629,8 +622,7 @@ upscale :: proc(u: Upscaler, color, depth, motion, output: Texture, jitter: [2]f
 }
 
 // Leave `color` empty for a depth-only pass. `layer` picks the slice of a depth array.
-// `keep_depth` goes on with the depth of an earlier pass.
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, layer := 0, keep_depth := false) {
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, layer := 0) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	if color.native != nil {
 		c := d->colorAttachments()->object(0)
@@ -647,7 +639,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
 		z->setSlice(NS.UInteger(layer))
-		z->setLoadAction(keep_depth ? .Load : .Clear)
+		z->setLoadAction(.Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
 	}

@@ -3,21 +3,18 @@
     python3 worlds/convert.py FOLDER SIZE_KM OUT_FOLDER [BLACK_M WHITE_M]
 
 FOLDER holds height.png (16 bits) or height.exr and, if there are any, the masks
-flow.png and sediment.png. BLACK_M and WHITE_M are the metres above the sea of 0
-and 1; map.json in FOLDER may give them as "black" and "white" instead. Needs numpy,
-ffmpeg, Odin and, for EXR, OpenCV; the water comes from tools/rivers. Writes into OUT_FOLDER:
+flow.png and sediment.png. BLACK_M and WHITE_M are the metres of 0 and 1; map.json
+in FOLDER may give them as "black" and "white" instead. Ground below 0 m is drawn as
+a plain. Needs numpy, ffmpeg and, for EXR, OpenCV. Writes into OUT_FOLDER:
 
     world.json   size and heights
     height.r16   ground
-    level.r16    surface of the water; below the ground where there is none
     cover.rgba   forest, moisture, cold, sand      (half the resolution)
-    water.rgba   flow east, flow south, turbulence, waves   (half the resolution)
 """
 import json
 import os
 import subprocess
 import sys
-import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -75,31 +72,6 @@ def ramp(a, b, x):
     return t * t * (3 - 2 * t)
 
 
-def nearest(wet, reach):
-    """Index of the nearest wet cell and its distance in cells, up to `reach`."""
-    n = wet.shape[0]
-    index = np.where(wet, np.arange(n * n).reshape(n, n), -1)
-    yy, xx = np.mgrid[0:n, 0:n].astype(np.int32)
-    best = np.where(wet, 0, np.float32(1e9)).astype(np.float32)
-    step = 1
-    while step * 2 <= reach:
-        step *= 2
-    while step >= 1:
-        for dy in (-step, 0, step):
-            for dx in (-step, 0, step):
-                if dx == 0 and dy == 0:
-                    continue
-                ty, tx = slice(max(0, dy), n + min(0, dy)), slice(max(0, dx), n + min(0, dx))
-                fy, fx = slice(max(0, -dy), n + min(0, -dy)), slice(max(0, -dx), n + min(0, -dx))
-                other = index[fy, fx]
-                d = np.hypot(other // n - yy[ty, tx], other % n - xx[ty, tx]).astype(np.float32)
-                closer = (other >= 0) & (d < best[ty, tx])
-                best[ty, tx][closer] = d[closer]
-                index[ty, tx][closer] = other[closer]
-        step //= 2
-    return index, best
-
-
 rng = np.random.default_rng(5)
 
 
@@ -115,71 +87,37 @@ def patches(scale, n):
     return rows[:, i] * (1 - f) + rows[:, i + 1] * f
 
 
-land = read("height") * (white - black) + black
-if land.shape[0] % 2:  # some programs add one row and column
-    land = land[:-1, :-1]
-land = calm(land)
-n = land.shape[0]
+ground = read("height") * (white - black) + black
+if ground.shape[0] % 2:  # some programs add one row and column
+    ground = ground[:-1, :-1]
+ground = calm(ground)
+n = ground.shape[0]
 cell = size / n
-# Rain falls in broad regions and more of it where the air has to climb.
-moist = 0.25 + 0.35 * patches(9000, n) + 0.15 * patches(2500, n) + 0.25 * ramp(100, 900, land)
-here = os.path.dirname(os.path.abspath(__file__))
-with tempfile.TemporaryDirectory() as temp:
-    # Rivers, lakes and waterfalls come from where rain runs on this very ground.
-    subprocess.run(["odin", "build", here + "/../tools/rivers", "-out:" + temp + "/rivers", "-o:speed"], check=True)
-    land.tofile(temp + "/land.f32")
-    moist.tofile(temp + "/rain.f32")
-    subprocess.run([temp + "/rivers", temp + "/land.f32", temp + "/rain.f32", str(size), temp], check=True)
-    ground, level = (np.fromfile(temp + "/" + name, "<f4").reshape(n, n) for name in ("ground.f32", "level.f32"))
-    run = np.fromfile(temp + "/run.f32", "<f4").reshape(n, n, 4)
-    falls = json.load(open(temp + "/falls.json"))
-kind = run[..., 3]
-wet, sea, lake, river = kind > 0, kind == 1, kind == 2, kind == 3
-level = np.where(level > -1e5, level, ground - 30)
-
-# The sea wears a shelf into its coast: shallow at first, then ever steeper.
-away = nearest(~sea, 48)[1]
-shore = np.minimum(away, 60) * cell
-ground = np.where(sea, np.maximum(ground, -(0.4 + 0.018 * shore + (shore / 46) ** 2)), ground).astype(np.float32)
 
 # Half resolution from here.
 half = lambda a: (a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2]) / 4
 tall = half(ground)
 gy, gx = np.gradient(ground, cell)
-slope = np.hypot(gx, gy)
-steep = half(slope)
+steep = half(np.hypot(gx, gy))
 # Colder with height, a little warmer on slopes that face south.
 broad = blur(tall, 6)
 south = np.clip(-np.gradient(broad, cell * 2)[0], -1, 1)
 cold = np.clip(0.36 + 0.00034 * np.maximum(broad, 0) + 0.08 * (patches(1800, n // 2) - 0.5) + 0.04 * (patches(300, n // 2) - 0.5) - 0.06 * south, 0, 1)
 
-source, away_wet = nearest(wet, 16)
-near = half(ramp(120, 0, away_wet * cell).astype(np.float32))
+# Rain falls in broad regions and more of it where the air has to climb.
 flow, soil = read("flow", n // 2), read("sediment", n // 2)
-moist = np.clip(half(moist) + 0.25 * near + (0 if flow is None else 0.2 * flow), 0, 1)
+moist = 0.25 + 0.35 * patches(9000, n // 2) + 0.15 * patches(2500, n // 2) + 0.25 * ramp(100, 900, tall)
+moist = np.clip(moist + (0 if flow is None else 0.2 * flow), 0, 1)
 # Trees like damp ground that holds soil; storms and herds keep clearings open.
 clearings = 0.45 * patches(1300, n // 2) + 0.3 * patches(420, n // 2) + 0.15 * patches(170, n // 2) + 0.1 * patches(70, n // 2)
-growth = clearings + 0.35 * (moist - 0.5) - 0.3 * near + (0 if soil is None else 0.08 * soil)
-forest = ramp(0.42, 0.58, growth) * ramp(0.95, 0.55, steep) * ramp(0.76, 0.66, cold) * ramp(1.5, 6, tall) * half(ramp(1, 3, away_wet).astype(np.float32))
-# Beaches lie low, flat and close to the sea; banks of rivers are sandy in places.
-beach = ramp(7, 3, tall) * ramp(0.35, 0.12, steep) * half(ramp(160, 90, nearest(sea, 32)[1] * cell).astype(np.float32)) * ramp(0.25, 0.45, patches(900, n // 2))
-sand = np.maximum(beach, half(((away_wet < 3) & ~wet & (slope < 0.3)).astype(np.float32)) * 0.5)
-sand = np.maximum(sand, half(sea.astype(np.float32)))
+growth = clearings + 0.35 * (moist - 0.5) + (0 if soil is None else 0.08 * soil)
+forest = ramp(0.42, 0.58, growth) * ramp(0.95, 0.55, steep) * ramp(0.76, 0.66, cold) * ramp(1.5, 6, tall)
+# Low and flat ground is sandy in places, the plain below it everywhere.
+sand = np.maximum(ramp(7, 3, tall) * ramp(0.35, 0.12, steep) * ramp(0.25, 0.45, patches(900, n // 2)), half((ground <= 0).astype(np.float32)))
 write = lambda name, channels: np.stack([(np.clip(c, 0, 1) * 255 + 0.5).astype(np.uint8) for c in channels], -1).tofile(out + name)
 write("cover.rgba", [forest, moist, cold, sand])
 
-# How the water moves goes on beside it, or the banks would slow it down.
-moves = np.where((away_wet < 5)[..., None], run.reshape(-1, 4)[np.maximum(source, 0)], np.float32([0, 0, 0, 1]))
-waves = np.choose(moves[..., 3].astype(int), (0, 1, 0.22, 0.06)).astype(np.float32)
-write("water.rgba", [half(moves[..., 0]) * 0.5 + 0.5, half(moves[..., 1]) * 0.5 + 0.5, half(moves[..., 2]), half(waves)])
-
-low, high = float(min(ground.min(), level.min())), float(max(ground.max(), level.max()))
-for name, field in (("height", ground), ("level", level)):
-    np.round((field - low) / (high - low) * 65535).astype("<u2").tofile(out + name + ".r16")
-json.dump({"size": size, "low": low, "high": high, "height": "height.r16", "level": "level.r16", "cover": "cover.rgba", "water": "water.rgba", "falls": falls},
-          open(out + "world.json", "w"), indent=1)
-
-for f in sorted(falls, key=lambda f: -f["width"] * (f["top"] - f["bottom"]))[:8]:
-    print("waterfall %.4f %.4f  %.0f m high, %.0f m wide" % (f["x"], f["y"], f["top"] - f["bottom"], f["width"]))
-print("land %.1f km2, forest %.1f km2, lakes %.2f km2, rivers %.2f km2, top %.0f m" % (
-    (~sea).mean() * size**2 / 1e6, (forest > 0.5).mean() * size**2 / 1e6, lake.mean() * size**2 / 1e6, river.mean() * size**2 / 1e6, ground.max()))
+low, high = float(ground.min()), float(ground.max())
+np.round((ground - low) / (high - low) * 65535).astype("<u2").tofile(out + "height.r16")
+json.dump({"size": size, "low": low, "high": high, "height": "height.r16", "cover": "cover.rgba"}, open(out + "world.json", "w"), indent=1)
+print("land %.1f km2, forest %.1f km2, top %.0f m" % ((ground > 0).mean() * size**2 / 1e6, (forest > 0.5).mean() * size**2 / 1e6, high))

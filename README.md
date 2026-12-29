@@ -38,7 +38,7 @@ Reads PNG, TIFF and EXR, and square little-endian RAW/R16 (16-bit whole) and R32
 take both from the tool. For files that hold metres, use `--map-height=1`.
 
 The map blends into the procedural ground at its edges (`--map-fade`), and
-detail finer than its pixels is added (`--map-detail`). `--only-map` puts sea
+detail finer than its pixels is added (`--map-detail`). `--only-map` puts a plain
 around it instead. In code, `render.load_maps` takes up to 16 maps, anywhere on
 the planet; later ones lie on top.
 
@@ -63,33 +63,19 @@ repository. To make it again:
 `worlds/geogen.py` reads and writes GeoGen projects, so the project itself is code.
 Any other height map works too, from GeoGen, Gaea or elsewhere. Put it in a folder as
 `height.png` (16 bits) or `height.exr` and say how high black and white are, in
-metres above the sea:
+metres. Ground below zero is drawn as a plain:
 
     python3 worlds/convert.py FOLDER 16 worlds/mine/data -200 1800
 
 Masks `flow.png` and `sediment.png` beside it are used if they are there. Forest,
 moisture, cold and sand follow from the shape of the land.
 
-The converter finds the water itself, with `tools/rivers`: rain runs down the land
-at full resolution, large hollows become lakes, and rivers cut into the lowest
-ground, so no water stands above its banks. Steep places become waterfalls.
-
-## Water
-
-Seas have waves from a wind spectrum (`--wind`, in m/s); rivers follow the flow of
-the world. The surface bends what lies below it, mirrors the picture above it and
-gathers light on shallow ground. Around the camera a small simulation
-(`shaders/current.slang`) moves eddies and foam along: foam starts where standing
-waves break and where falls land, drifts off and dissolves. Waterfalls are sheets
-that fly off the edge and tear into strands, with falling clumps, splashes and mist.
-`--no-water` turns all of it off, and then it costs nothing.
-
 ## Landscape auto material
 
 `assets/ground/material.json` lists layers of ground and rules that place them.
 Rules are painted over each other from first to last. Each can look at `slope`
-(degrees), `height` (m), `shore` (m above the nearest water) and the masks
-`forest`, `moisture`, `cold` and `sand` (0 to 1). `"slope": [34, 43]` starts at
+(degrees), `height` (m) and the masks `forest`, `moisture`, `cold` and `sand`
+(0 to 1). `"slope": [34, 43]` starts at
 34 degrees and is full at 43; turn the numbers around for the opposite.
 
 A layer is a folder with `color`, `normal` (OpenGL), `arm` (occlusion, roughness,
@@ -100,7 +86,7 @@ multiplies the colour. Up to 8 layers and 16 rules.
 
 `assets/models/forest.json` lists models, and rules that say where they stand:
 share of the places, size, clumps, how far they follow the slope, and the same
-ramps as the auto material (slope, height, shore, forest, moisture, cold, sand).
+ramps as the auto material (slope, height, forest, moisture, cold, sand).
 The models themselves come from files and are not in the repository. For a Unity
 package:
 

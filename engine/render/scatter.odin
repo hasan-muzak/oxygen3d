@@ -55,7 +55,7 @@ Cell_Key :: struct {
 Cell :: struct {
 	key:    Cell_Key,
 	patch:  planet.Patch,
-	base:   [3]f64, // its middle at sea level, planet-centred
+	base:   [3]f64, // its middle at height zero, planet-centred
 	middle: [3]f64, // on the ground
 	radius: f64,
 	used:   u64,  // last search that wanted it; 0 is a free slot

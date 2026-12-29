@@ -67,7 +67,7 @@ load_models :: proc(path: string) -> (m: Models, problem: string) {
 			sink:        f32, // metres below the ground
 			tilt:        f32, // 0: upright, 1: follows the slope
 			clump:       i32, // percent
-			slope, height, shore, forest, moisture, cold, sand: Maybe([2]f32),
+			slope, height, forest, moisture, cold, sand: Maybe([2]f32),
 		},
 	}
 	Set :: struct {
@@ -138,7 +138,7 @@ load_models :: proc(path: string) -> (m: Models, problem: string) {
 		s.levels = {first_bucket[at], i32(len(model.levels)), rule.clump, 0}
 		for level, k in model.levels do s.steps[k] = level.height
 		inputs := [Input]Maybe([2]f32) {
-			.Slope = rule.slope, .Height = rule.height, .Shore = rule.shore,
+			.Slope = rule.slope, .Height = rule.height,
 			.Forest = rule.forest, .Moisture = rule.moisture, .Cold = rule.cold, .Sand = rule.sand,
 		}
 		for input, k in inputs {

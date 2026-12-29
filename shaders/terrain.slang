@@ -133,34 +133,31 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
 float4 fragment_main(Varyings i) : SV_Target {
     float3 uvw = float3(i.uv, i.slot);
     float3 packed = normals.Sample(linear_clamp, uvw).xyz;
-    float4 a = albedos.Sample(linear_clamp, uvw);
+    float3 a = albedos.Sample(linear_clamp, uvw).rgb;
     if (i.morph > 0 && i.parent >= 0) {
         // Fade to the parent's surface, or tiles of different detail meet in a line.
         float2 along = (i.uv * TEXELS - 0.5) / (TEXELS - 1);
         along = 0.5 * (along + float2(i.parent & 1, (i.parent >> 1) & 1));
         float3 above = float3((along * (TEXELS - 1) + 0.5) / TEXELS, i.parent >> 2);
         packed = lerp(packed, normals.SampleLevel(linear_clamp, above, 0).xyz, i.morph);
-        a = lerp(a, albedos.SampleLevel(linear_clamp, above, 0), i.morph);
+        a = lerp(a, albedos.SampleLevel(linear_clamp, above, 0).rgb, i.morph);
     }
     float3 n = normalize(packed * 2 - 1);
     float  roughness = 1, occlusion = 1;
-    float3 albedo = a.rgb * a.rgb;
-    float water = a.a;
+    float3 albedo = a * a;
     float3 up = normalize(i.up);
     float3 view = -normalize(i.world);
 #if LAYERS
-    [branch] if (water < 0.5) {
-        Weights w;
-        w.low = weights_low.Sample(linear_clamp, uvw);
-        w.high = weights_high.Sample(linear_clamp, uvw);
-        // The tiles know the light and dark of the land, the textures the rest.
-        float3 land = albedo / max(average_color(ground.layers, w), 1e-3);
-        Detail d = ground_detail(w, i.world, n, ddx(i.world), ddy(i.world), pixel_noise(i.position.xy, frame.size.z));
-        albedo = lerp(d.color * land, albedo, water);
-        n = d.normal;
-        roughness = d.roughness;
-        occlusion = d.occlusion;
-    }
+    Weights w;
+    w.low = weights_low.Sample(linear_clamp, uvw);
+    w.high = weights_high.Sample(linear_clamp, uvw);
+    // The tiles know the light and dark of the land, the textures the rest.
+    float3 land = albedo / max(average_color(ground.layers, w), 1e-3);
+    Detail d = ground_detail(w, i.world, n, ddx(i.world), ddy(i.world), pixel_noise(i.position.xy, frame.size.z));
+    albedo = d.color * land;
+    n = d.normal;
+    roughness = d.roughness;
+    occlusion = d.occlusion;
 #endif
     float3 sun = frame.sun_dir.xyz;
 
@@ -182,11 +179,5 @@ float4 fragment_main(Varyings i) : SV_Target {
 #if LAYERS
     if (nl > 0) color += sun_light * nl * ggx(n, view, sun, max(roughness, 0.25), 0.04);
 #endif
-
-    if (water > 0.01) {
-        float fresnel = 0.02 + 0.98 * pow(1 - saturate(dot(up, view)), 5);
-        float3 sea = sun_light * nl * ggx(up, view, sun, 0.28, 0.02) + sky_light / PI * fresnel;
-        color += sea * water;
-    }
     return float4(color, 1);
 }

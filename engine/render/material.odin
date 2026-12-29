@@ -29,8 +29,7 @@ LAYER_TEXTURE :: 1024
 @(private)
 Input :: enum {
 	Slope,    // degrees
-	Height,   // metres above the sea
-	Shore,    // metres above the nearest water
+	Height,   // metres above zero
 	Forest,   // the rest are masks from 0 to 1
 	Moisture,
 	Cold,
@@ -73,7 +72,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 		rules: []struct {
 			layer:   string,
 			breakup: f32,
-			slope, height, shore, forest, moisture, cold, sand: Maybe([2]f32),
+			slope, height, forest, moisture, cold, sand: Maybe([2]f32),
 		},
 	}
 	context.allocator = context.temp_allocator
@@ -91,7 +90,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 		if at < 0 do return {}, fmt.tprintf("%s: a rule names the unknown layer \"%s\"", path, rule.layer)
 		rules[i].info = {f32(at), rule.breakup, 0, 0}
 		inputs := [Input]Maybe([2]f32) {
-			.Slope = rule.slope, .Height = rule.height, .Shore = rule.shore,
+			.Slope = rule.slope, .Height = rule.height,
 			.Forest = rule.forest, .Moisture = rule.moisture, .Cold = rule.cold, .Sand = rule.sand,
 		}
 		for input, k in inputs {
@@ -215,7 +214,7 @@ Material_Frame :: struct {
 }
 
 // Where the camera is in the textures. They lie on a plane that touches the
-// planet near it, like the waves.
+// planet near it.
 @(private)
 material_frame :: proc(m: ^Material, plane: ^[3][3]f64, camera: [3]f64) -> gpu.Buffer_Slice {
 	up := linalg.normalize(camera)
@@ -231,4 +230,9 @@ material_frame :: proc(m: ^Material, plane: ^[3][3]f64, camera: [3]f64) -> gpu.B
 		for k in 0 ..< 3 do layer.offset[k] = f32(wrap(linalg.dot(camera, plane[k]) / m.sizes[i], 256))
 	}
 	return gpu.upload(&f)
+}
+
+@(private)
+wrap :: proc(a, size: f64) -> f64 {
+	return a - math.floor(a / size) * size
 }

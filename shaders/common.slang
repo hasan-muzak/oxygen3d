@@ -9,7 +9,7 @@ struct Frame {
     float4   ray_x;         // world ray = ray_z + ndc.x * ray_x + ndc.y * ray_y
     float4   ray_y;
     float4   ray_z;
-    float4   up;            // xyz: planet up at the camera, w: camera height above sea level (m)
+    float4   up;            // xyz: planet up at the camera, w: camera height above zero (m)
     float4   sun_dir;       // xyz: towards the sun, w: cos of the angular radius
     float4   sun_color;     // rgb: irradiance outside the atmosphere, w: exposure
     float4   planet;        // x: radius (m), y: atmosphere top height (m), z: froxel far (m), w: near plane (m)
