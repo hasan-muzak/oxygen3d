@@ -56,6 +56,11 @@ float2 disk(int i, int count, float angle) {
 // fits, and leaves the ones farther away to the next, coarser cascade. `range`
 // holds the lowest and highest depth within reach of the widest filter, which
 // settles most pixels with one read.
+//
+// The map only knows the blocker nearest to the sun. Where the edge of a far
+// mountain passes over a near one, some samples see the first and some the
+// second. So a cascade only looks at its own blockers to decide whether and how
+// far to blur, but then every blocked sample counts, whoever it belongs to.
 float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadows s,
                  float3 world, float3 normal, float3 sun, float noise) {
     float light = 1;
@@ -73,21 +78,23 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
         // the blockers around it here, and belongs to a wider cascade.
         if (uvz.z < 0.01 * c.info.z || uvz.z > 0.99 * c.info.z) continue;
 
+        // Metres towards the sun per texel, along the receiver's plane.
+        float2 slope = -float2(dot(normal, c.x.xyz), dot(normal, c.y.xyz)) * (SHADOW_SIZE * texel * texel / facing);
         float farthest = i == CASCADES - 1 ? 1e9 : 2 * MAX_BLUR * texel / PENUMBRA;
         float2 near_far = (range.Load(int4(int2(uvz.xy * TILES), i, 0)) - uvz.z) * c.info.y;
-        if (near_far.x > nearest && near_far.y < farthest) return 0;
+        if (near_far.x > 0 && near_far.y < farthest) return 0;
 
         if (first && near_far.y > 0) {
             // Close blockers: the penumbra is under a texel wide.
             const int TAPS = 4;
             float lit = 0;
-            // Metres towards the sun per texel, along the receiver's plane.
-            float2 slope = -float2(dot(normal, c.x.xyz), dot(normal, c.y.xyz)) * (SHADOW_SIZE * texel * texel / facing);
+            bool close = false;
             for (int k = 0; k < TAPS; k++) {
                 float d = close_blocker(map, c, i, uvz, disk(k, TAPS, angle), slope);
-                lit += d > 0 && d < SHARP * texel ? 0 : 1;
+                lit += d > 0 ? 0 : 1;
+                close = close || (d > 0 && d < SHARP * texel);
             }
-            light = lit / TAPS;
+            if (close) light = lit / TAPS;
             if (light <= 0) return 0;
         }
         nearest = max(nearest, OVERLAP * SHARP * texel);
@@ -108,8 +115,9 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
                 float radius = clamp(0.5 * PENUMBRA * sum / found / texel, 1.0, MAX_BLUR);
                 float lit = 0;
                 for (int k = 0; k < TAPS; k++) {
-                    float d = blocker_distance(map, c, i, uvz, disk(k, TAPS, angle) * radius);
-                    lit += d > nearest && d < farthest ? 0 : 1;
+                    float2 o = disk(k, TAPS, angle) * radius;
+                    // The ground around the receiver bends, so allow for more farther out.
+                    lit += close_blocker(map, c, i, uvz, o, slope) > (1 + length(o)) * texel ? 0 : 1;
                 }
                 light = min(light, lit / TAPS);
                 if (light <= 0) return 0;
