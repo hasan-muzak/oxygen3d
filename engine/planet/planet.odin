@@ -13,6 +13,8 @@ TILE_COUNT     :: 1536 // about 220 MB on the GPU
 TILES_PER_FRAME :: 16
 SPLIT          :: 2.2  // split when closer than this many patch widths; below 2.02 neighbours crack
 MAX_HEIGHT     :: 9000.0
+CASTER_SPLIT   :: 0.9  // coarser split for ground that is only seen as a shadow
+MAX_VOLUMES    :: 4
 
 // Must match Patch in shaders/planet.slang.
 Patch :: struct {
@@ -54,6 +56,7 @@ Planet :: struct {
 
 	// Results of update().
 	draws:    [dynamic]Patch, // patches to draw
+	casters:  [MAX_VOLUMES][dynamic]Patch, // patches to draw into each volume
 	new_tiles: [dynamic]Patch, // tiles the GPU must generate first
 	pending:  int,            // tiles still waiting after this frame
 	in_use:   int,            // tiles needed by this view
@@ -63,6 +66,16 @@ View :: struct {
 	position:      [3]f64, // planet-centred
 	ground_height: f64,    // under the camera, at least 0
 	planes:        [5][3]f64, // inward normals through the camera
+	volumes:       []Volume,  // at most MAX_VOLUMES
+}
+
+// A box along the light that holds everything able to shadow one cascade.
+Volume :: struct {
+	center: [3]f64, // relative to the camera
+	x, y:   [3]f64, // unit axes across the light
+	light:  [3]f64, // unit axis towards the light
+	half:   f64,    // half width
+	reach:  f64,    // extra length towards the light
 }
 
 init :: proc(p: ^Planet, radius: f64) {
@@ -76,6 +89,7 @@ destroy :: proc(p: ^Planet) {
 	delete(p.lookup)
 	delete(p.requests)
 	delete(p.draws)
+	for c in p.casters do delete(c)
 	delete(p.new_tiles)
 	p^ = {}
 }
@@ -177,15 +191,37 @@ visible :: proc(p: ^Planet, view: ^View, dir: [3]f64, half_diag, bound_height, b
 }
 
 @(private)
-visit :: proc(p: ^Planet, view: ^View, slot: int) {
+Volume_Set :: bit_set[0 ..< MAX_VOLUMES]
+
+// Which of the volumes in `candidates` a bounding sphere touches.
+@(private)
+touched :: proc(p: ^Planet, view: ^View, candidates: Volume_Set, dir: [3]f64, bound_height, bound_radius: f64) -> (set: Volume_Set) {
+	c := dir * (p.radius + bound_height) - view.position
+	for v, i in view.volumes {
+		if i not_in candidates do continue
+		d := c - v.center
+		along := linalg.dot(d, v.light)
+		if abs(linalg.dot(d, v.x)) < v.half + bound_radius &&
+		   abs(linalg.dot(d, v.y)) < v.half + bound_radius &&
+		   along > -v.half - bound_radius && along < v.half + v.reach + bound_radius {
+			set += {i}
+		}
+	}
+	return
+}
+
+@(private)
+visit :: proc(p: ^Planet, view: ^View, slot: int, candidates: Volume_Set) {
 	t := &p.tiles[slot]
-	if !visible(p, view, t.dir, t.half_diag, t.bound_height, t.bound_radius) do return
+	seen := visible(p, view, t.dir, t.half_diag, t.bound_height, t.bound_radius)
+	volumes := touched(p, view, candidates, t.dir, t.bound_height, t.bound_radius)
+	if !seen && volumes == {} do return
 	t.used = p.frame
 
 	level := t.node.level
 	distance := linalg.length(t.dir * (p.radius + view.ground_height) - view.position) - t.half_diag
 	width := patch_width(p.radius, level)
-	if level < MAX_LEVEL && distance < SPLIT * width {
+	if level < MAX_LEVEL && distance < (seen ? SPLIT : CASTER_SPLIT) * width {
 		slots := [4]int{-1, -1, -1, -1}
 		ready := true
 		for i in 0 ..< i32(4) {
@@ -198,13 +234,15 @@ visit :: proc(p: ^Planet, view: ^View, slot: int) {
 				// Children out of view are neither loaded nor waited for.
 				_, dir, half_diag := make_patch(p.radius, child, 0)
 				radius := t.bound_radius - t.half_diag + half_diag
-				if !visible(p, view, dir, half_diag, t.bound_height, radius) do continue
+				child_seen := seen && visible(p, view, dir, half_diag, t.bound_height, radius)
+				if !child_seen && touched(p, view, volumes, dir, t.bound_height, radius) == {} do continue
 				ready = false
-				append(&p.requests, Request{child, distance / width + f64(level) * 0.01})
+				// Visible ground first, ground that only casts shadows after it.
+				append(&p.requests, Request{child, distance / width + f64(level) * 0.01 + (child_seen ? 0 : 100)})
 			}
 		}
 		if ready {
-			for s in slots do if s >= 0 do visit(p, view, s)
+			for s in slots do if s >= 0 do visit(p, view, s, volumes)
 			return
 		}
 	}
@@ -212,21 +250,25 @@ visit :: proc(p: ^Planet, view: ^View, slot: int) {
 	patch := t.patch
 	c := t.dir * p.radius - view.position
 	patch.center.xyz = {f32(c.x), f32(c.y), f32(c.z)}
-	append(&p.draws, patch)
+	if seen do append(&p.draws, patch)
+	else do patch.center.w = 1e30 // its neighbours are not on screen, so no blending
+	for i in volumes do append(&p.casters[i], patch)
 }
 
 // Chooses what to draw and which tiles to generate. New tiles are generated on
 // the GPU before drawing, but only used from the next update on.
 update :: proc(p: ^Planet, view: ^View) {
 	p.frame += 1
+	assert(len(view.volumes) <= MAX_VOLUMES)
 	clear(&p.draws)
+	for &c in p.casters do clear(&c)
 	clear(&p.new_tiles)
 	clear(&p.requests)
 
 	for face in i32(0) ..< 6 {
 		root := Node{face = face}
 		if root not_in p.lookup do load_tile(p, root)
-		visit(p, view, p.lookup[root])
+		visit(p, view, p.lookup[root], ~Volume_Set{})
 	}
 
 	slice.sort_by(p.requests[:], proc(a, b: Request) -> bool { return a.priority < b.priority })

@@ -67,7 +67,7 @@ Cull :: enum {
 Render_Pipeline_Desc :: struct {
 	shader:       string, // file name in the shader directory, without extension
 	vertex:       string,
-	fragment:     string,
+	fragment:     string, // empty for depth only
 	color:        Format,
 	depth:        Format,
 	depth_write:  bool, // depth test is reversed-Z (greater or equal)

@@ -231,15 +231,18 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 	vs := load_function(desc.shader, desc.vertex)
 	if vs == nil do return
 	defer vs->release()
-	fs := load_function(desc.shader, desc.fragment)
-	if fs == nil do return
-	defer fs->release()
+	fs: ^MTL.Function
+	if desc.fragment != "" {
+		fs = load_function(desc.shader, desc.fragment)
+		if fs == nil do return
+	}
+	defer if fs != nil do fs->release()
 
 	d := MTL.RenderPipelineDescriptor.alloc()->init()
 	defer d->release()
 	d->setVertexFunction(vs)
-	d->setFragmentFunction(fs)
-	d->colorAttachments()->object(0)->setPixelFormat(native_format(desc.color))
+	if fs != nil do d->setFragmentFunction(fs)
+	if desc.color != .None do d->colorAttachments()->object(0)->setPixelFormat(native_format(desc.color))
 	d->setDepthAttachmentPixelFormat(native_format(desc.depth))
 	state, err := ctx.device->newRenderPipelineStateWithDescriptor(d)
 	if state == nil {
@@ -398,16 +401,20 @@ end_compute :: proc() {
 	ctx.compute = nil
 }
 
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, clear: bool = true) {
+// Leave `color` empty for a depth-only pass. `layer` picks the slice of a depth array.
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, clear := true, layer := 0) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
-	c := d->colorAttachments()->object(0)
-	c->setTexture((^MTL.Texture)(color.native))
-	c->setLoadAction(clear ? .Clear : .DontCare)
-	c->setStoreAction(.Store)
-	c->setClearColor({0, 0, 0, 0})
+	if color.native != nil {
+		c := d->colorAttachments()->object(0)
+		c->setTexture((^MTL.Texture)(color.native))
+		c->setLoadAction(clear ? .Clear : .DontCare)
+		c->setStoreAction(.Store)
+		c->setClearColor({0, 0, 0, 0})
+	}
 	if depth.native != nil {
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
+		z->setSlice(NS.UInteger(layer))
 		z->setLoadAction(.Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
