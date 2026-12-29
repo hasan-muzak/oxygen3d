@@ -136,7 +136,7 @@ map_values :: proc(maps: ^Maps) -> []u32 {
 // The ground these settings show, for collision and scripts. Valid as long as
 // the maps in the settings are.
 make_ground :: proc(settings: Settings) -> (g: planet.Ground) {
-	g = {radius = EARTH_RADIUS, procedural = settings.procedural}
+	g = {radius = EARTH_RADIUS, procedural = settings.procedural, water = settings.water}
 	if settings.maps != nil && len(settings.maps.list) > 0 {
 		g.maps = settings.maps.list[:]
 		g.values = map_values(settings.maps)

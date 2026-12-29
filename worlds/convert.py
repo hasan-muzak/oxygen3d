@@ -120,7 +120,7 @@ source, away = jobs[0].result()
 reached = (away < 4) & ~wet
 spread = level.ravel()[np.maximum(source, 0)]
 dry = ground - 30
-level = np.where(wet, level, np.where(reached & (ground > spread), np.maximum(spread, dry), np.where(reached, ground - 0.5, dry))).astype(np.float32)
+level = np.where(wet, level, np.where(reached & (ground > spread), np.maximum(spread, dry), np.where(reached, ground - 5, dry))).astype(np.float32)
 # Under the open sea everywhere below its level.
 level = np.where((ground < 0) & ~wet, 0, level)
 
@@ -161,7 +161,7 @@ gy, gx = np.gradient(run, cell)
 fall = np.hypot(gx, gy)
 speed = np.clip(0.25 + 1.6 * np.sqrt(fall), 0, 1) * (away < 6)
 east, south = -gx / np.maximum(fall, 1e-5) * speed, -gy / np.maximum(fall, 1e-5) * speed
-rough = np.maximum(ramp(0.03, 0.25, fall), blur(falls.astype(np.float32), 2) * 4) * (away < 6)
+rough = np.maximum(ramp(0.02, 0.30, fall) * 0.45, np.minimum(blur(falls.astype(np.float32), 1.5) * 1.6, 1)) * (away < 6)
 away_sea = jobs[3].result()[1]
 waves = np.where(away_sea < 8, 1.0, np.where(away < 6, 0.06, 0.22)).astype(np.float32)
 write("water.rgba", [half(blur(east, 1)) * 0.5 + 0.5, half(blur(south, 1)) * 0.5 + 0.5, half(rough), half(waves)])

@@ -46,6 +46,9 @@ Options :: struct {
 	only_map:      bool   `usage:"Sea around the height map instead of procedural ground."`,
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
+	no_water:      bool   `usage:"Turn water off: a flat sea and dry rivers."`,
+	wind:          f64    `usage:"Wind over the sea in m/s (default 9)."`,
+	time:          f64    `usage:"Seconds the water has moved for pictures and measurements."`,
 	no_shadows:    bool   `usage:"Turn sun shadows off."`,
 	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
 }
@@ -81,7 +84,7 @@ turn :: proc(c: ^Fly_Camera, angle: f64) {
 
 ground_radius :: proc(g: ^planet.Ground, direction: [3]f64, terrain: bool) -> f64 {
 	if !terrain do return render.EARTH_RADIUS
-	return render.EARTH_RADIUS + max(0, planet.ground_height(g, direction))
+	return render.EARTH_RADIUS + render.surface_height(g, direction)
 }
 
 // Looks for a low spot with high mountains a few kilometres ahead.
@@ -239,12 +242,14 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		format = .BGRA8, usage = {.Target}, cpu_read = true,
 	})
 	view := camera_basis(&camera)
+	r.time = o.time
 
 	// Let streaming settle first.
 	settled := 0
 	for ; settled < 600; settled += 1 {
 		gpu.autorelease_scope()
 		gpu.begin_frame()
+		r.time += 1.0 / 60
 		render.render(r, view, sun, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
@@ -269,6 +274,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 			camera.position = linalg.normalize(camera.position + camera.heading * (o.fly / 60)) * radius
 			view = camera_basis(&camera)
 		}
+		r.time += 1.0 / 60
 		render.render(r, view, sun, target)
 		overlay.draw(panel, target, {})
 		gpu.end_frame()
@@ -400,11 +406,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		gpu.begin_frame()
 		action: overlay.Action
 		if output, ok := gpu.acquire_surface(); ok {
+			r.time += dt
 			render.render(r, camera_basis(&camera), sun, output)
 			action = overlay.draw(panel, output, {
 				{"terrain", &settings.terrain},
 				{"atmosphere", &settings.atmosphere},
 				{"shadows", &settings.shadows},
+				{"water", &settings.water},
 				{"temporal AA", &temporal},
 			})
 		}
@@ -432,7 +440,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 }
 
 main :: proc() {
-	o := Options{aa = .Temporal, sun = 28, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1}
+	o := Options{aa = .Temporal, wind = 9, sun = 28, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1}
 	flags.parse_or_exit(&o, os.args, .Unix)
 
 	settings := render.DEFAULT_SETTINGS
@@ -440,6 +448,8 @@ main :: proc() {
 	settings.procedural = !o.only_map && o.world == ""
 	settings.atmosphere = !o.no_atmosphere
 	settings.shadows = !o.no_shadows
+	settings.water = !o.no_water
+	settings.wind = o.wind
 	settings.anti_aliasing = o.aa
 	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
 

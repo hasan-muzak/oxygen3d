@@ -8,11 +8,32 @@ RWStructuredBuffer<float>  scratch;  // BORDER * BORDER heights per tile in the 
 RWTexture2DArray<float2>   heights;  // x: this level, y: what the parent level shows
 RWTexture2DArray<float4>   normals;
 RWTexture2DArray<float4>   albedos;  // rgb: sqrt of the albedo, a: 1 for water
+#ifdef WATER
+RWTexture2DArray<float2>   levels;   // water level, like heights
+RWTexture2DArray<float4>   flows;    // what flow_at() returns, xy from 0 to 1
+
+float2 water_at(int3 origin, float3 local, int octaves) {
+#ifdef MAPS
+    return level_at(origin, local, octaves);
+#else
+    return 0;
+#endif
+}
+
+float2 vertex_level(Patch q, int2 v) {
+    float2 p = float2(v) / float(QUADS) * 2 - 1;
+    return water_at(q.origin.xyz, patch_offset(q, p) * q.angles.w + q.snap.xyz, q.origin.w);
+}
+#endif
 
 float2 vertex_height(Patch q, int2 v) {
     float2 p = float2(v) / float(QUADS) * 2 - 1;
     float3 local = patch_offset(q, p) * q.angles.w + q.snap.xyz;
-    return height_at(q.origin.xyz, local, q.origin.w);
+    float2 h = height_at(q.origin.xyz, local, q.origin.w);
+#ifndef WATER
+    h = max(h, 0); // the sea is a part of the ground
+#endif
+    return h;
 }
 
 [shader("compute")]
@@ -33,6 +54,23 @@ void gen_height(uint3 id : SV_DispatchThreadID) {
         parent = 0.5 * (vertex_height(q, v - step).y + vertex_height(q, v + step).y);
     }
     heights[uint3(id.xy, uint(q.info.y))] = float2(h, parent);
+
+#ifdef WATER
+    float level = vertex_level(q, v).x;
+    if (odd.x == 0 && odd.y == 0) {
+        parent = vertex_level(q, v).y;
+    } else {
+        int2 step = odd.x == 1 && odd.y == 1 ? int2(1, -1) : odd;
+        parent = 0.5 * (vertex_level(q, v - step).y + vertex_level(q, v + step).y);
+    }
+    levels[uint3(id.xy, uint(q.info.y))] = float2(level, parent);
+    float4 flow = float4(0, 0, 0, 1);
+#ifdef MAPS
+    float3 local = patch_offset(q, float2(v) / float(QUADS) * 2 - 1) * q.angles.w + q.snap.xyz;
+    flow = flow_at(q.origin.xyz, local, q.origin.w);
+#endif
+    flows[uint3(id.xy, uint(q.info.y))] = float4(flow.xy * 0.5 + 0.5, flow.zw);
+#endif
 }
 
 float2 texel_to_patch(int2 t) {
@@ -52,7 +90,12 @@ void gen_surface_height(uint3 id : SV_DispatchThreadID) {
 float3 surface_point(Patch q, uint tile, int2 t, out float h) {
     h = scratch[(tile * BORDER + uint(t.y + 1)) * BORDER + uint(t.x + 1)];
     float3 offset = patch_offset(q, texel_to_patch(t));
-    return offset * q.angles.w + normalize(q.dir.xyz + offset) * max(h, 0);
+#ifndef WATER
+    float raise = max(h, 0);
+#else
+    float raise = h;
+#endif
+    return offset * q.angles.w + normalize(q.dir.xyz + offset) * raise;
 }
 
 float3 land_color(float h, float slope, float latitude, float variation) {
@@ -114,11 +157,16 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
     if (dot(n, up) < 0) n = -n;
 
     float3 color;
+    float  water = 0;
+#ifndef WATER
     if (h <= 0) {
-        // Stand-in for the real water system: a flat sea that gets darker with depth.
+        // Without the water system: a flat sea that gets darker with depth.
         n = up;
         color = lerp(float3(0.012, 0.055, 0.062), float3(0.004, 0.013, 0.028), smoothstep(0, -160, h));
-    } else {
+        water = 1;
+    } else
+#endif
+    {
         float3 local = (here - up * h) + q.snap.xyz;
         float variation = octave(q.origin.xyz, local, min(q.origin.w, 12), 71u)
                         + 0.5 * octave(q.origin.xyz, local, min(q.origin.w + 1, 17), 73u);
@@ -129,7 +177,17 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
         float4 cover = cover_at(q.origin.xyz, local, q.origin.w + 2, weight);
         if (weight > 0) color = lerp(color, cover_color(h, slope, cover, variation), weight);
 #endif
+#ifdef WATER
+        float over = h - water_at(q.origin.xyz, local, q.origin.w + 2).x;
+        float3 bed = lerp(float3(0.20, 0.165, 0.11), float3(0.085, 0.080, 0.065), smoothstep(-3, -25, over)) * (1 + 0.3 * variation);
+        color = lerp(color, bed, smoothstep(0.3, -0.6, over));
+        color *= lerp(0.45, 1, smoothstep(0.0, 0.9, over + variation * 0.2)); // wet
+        // Seen from so far that the surface of a river has no triangle of its own.
+        water = smoothstep(16, 40, 2 * q.angles.z * q.angles.w / float(QUADS)) * smoothstep(0, -1, over);
+        color = lerp(color, float3(0.012, 0.034, 0.036), water);
+        n = normalize(lerp(n, up, water));
+#endif
     }
     normals[texel] = float4(n * 0.5 + 0.5, 0);
-    albedos[texel] = float4(sqrt(color), h <= 0 ? 1 : 0);
+    albedos[texel] = float4(sqrt(color), water);
 }

@@ -33,6 +33,7 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	with_maps := len(t.planet.ground.maps) > 0
 	if with_maps do t.map_values = settings.maps.values
 	generator := with_maps ? "terrain_gen_maps" : settings.procedural ? "terrain_gen" : "terrain_gen_sea"
+	if settings.water do generator = fmt.tprintf("%s_water", generator)
 
 	tiles :: proc(label: string, size: int, format: gpu.Format) -> gpu.Texture {
 		return gpu.create_texture({
@@ -122,7 +123,7 @@ terrain_destroy :: proc(t: ^Terrain) {
 }
 
 @(private)
-terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
+terrain_update :: proc(t: ^Terrain, w: ^Water, view: ^planet.View) {
 	planet.update(&t.planet, view)
 	count := len(t.planet.new_tiles)
 	if count == 0 do return
@@ -130,9 +131,10 @@ terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
 	buffers: [dynamic; 4]gpu.Buffer_Slice
 	if len(t.planet.ground.maps) > 0 do append(&buffers, upload_map_set(&t.planet.ground), gpu.Buffer_Slice{buffer = t.map_values})
 	append(&buffers, gpu.upload_slice(t.planet.new_tiles[:]), gpu.Buffer_Slice{buffer = t.scratch})
+	textures := [5]gpu.Texture{t.heights, t.normals, t.albedos, w.levels, w.flows}
 	b := gpu.Bindings {
 		buffers  = buffers[:],
-		textures = {t.heights, t.normals, t.albedos},
+		textures = textures[:w.levels.native != nil ? 5 : 3],
 	}
 	gpu.begin_compute("terrain tiles")
 	gpu.dispatch(t.gen_height, b, {3, 3, count})
@@ -157,7 +159,7 @@ terrain_draw_cascade :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, cascade: Casc
 terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	profile.zone("terrain draw")
 	t := &r.terrain
-	if len(t.planet.draws) == 0 do return
+	if len(t.planet.draws) == 0 do return // or only deep sea
 	// Same order as the declarations in shaders/terrain.slang.
 	buffers: [dynamic; 3]gpu.Buffer_Slice
 	textures: [dynamic; 7]gpu.Texture

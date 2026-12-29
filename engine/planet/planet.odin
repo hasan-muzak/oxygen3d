@@ -16,6 +16,7 @@ SPLIT          :: 2.2  // split when closer than this many patch widths; below 2
 MAX_HEIGHT     :: 9000.0
 SUN_SIZE       :: 0.00935 // width of a penumbra per metre between ground and shadow
 MAX_VOLUMES    :: 6
+DARK_DEPTH     :: 45.0 // metres of water that hide the ground below the sea
 
 // Must match Patch in shaders/planet.slang.
 Patch :: struct {
@@ -40,6 +41,8 @@ Tile :: struct {
 	half_diag:    f64,
 	bound_height: f64, // height of the bounding sphere centre above sea level
 	bound_radius: f64,
+	wet:          bool, // has water on it
+	drowned:      bool, // so deep that no light comes back from the ground
 	samples:      Samples,
 }
 
@@ -59,6 +62,7 @@ Planet :: struct {
 
 	// Results of update().
 	draws:    [dynamic]Patch, // patches to draw
+	waters:   [dynamic]Patch, // the ones with water on them, which is drawn after the ground
 	casters:  [MAX_VOLUMES][dynamic]Patch, // patches to draw into each volume
 	new_tiles: [dynamic]Patch, // tiles the GPU must generate first
 	pending:  int,            // tiles still waiting after this frame
@@ -94,6 +98,7 @@ destroy :: proc(p: ^Planet) {
 	delete(p.lookup)
 	delete(p.requests)
 	delete(p.draws)
+	delete(p.waters)
 	for c in p.casters do delete(c)
 	delete(p.new_tiles)
 	p^ = {}
@@ -204,6 +209,17 @@ load_tile :: proc(p: ^Planet, node: Node) -> bool {
 	if up, found := p.lookup[Node{node.face, node.level - 1, node.x >> 1, node.y >> 1}]; found do parent = &p.tiles[up].samples
 	low, high: f64
 	low, high, t.samples = tile_heights(&p.ground, node, t.half_diag, parent)
+	t.wet, t.drowned = false, false
+	if p.ground.water {
+		lowest := t.samples.valid ? slice.min(t.samples.heights[:]) - t.half_diag * 0.45 - 5 : -1
+		t.wet = lowest < 0 || maps_wet(&p.ground, t.dir, t.half_diag, int(t.patch.origin.w))
+		t.drowned = t.samples.valid && slice.max(t.samples.heights[:]) + t.half_diag * 0.45 + 5 < -DARK_DEPTH
+		if t.wet {
+			// The floor of shallow water, and the surface of lakes.
+			low = min(low, max(lowest, -80))
+			high = max(high, water_level(&p.ground, t.dir) + 5)
+		}
+	}
 	t.bound_height = (low + high) / 2
 	t.bound_radius = t.half_diag + (high - low) / 2
 	p.lookup[node] = slot
@@ -327,7 +343,11 @@ visit :: proc(p: ^Planet, view: ^View, slot: int, on_screen: bool, candidates, r
 	c := t.dir * p.radius - view.position
 	patch.center.xyz = {f32(c.x), f32(c.y), f32(c.z)}
 	patch.info.w = parent
-	if seen && !screen do append(&p.draws, patch)
+	if seen && !screen {
+		if !t.drowned do append(&p.draws, patch)
+		if t.wet do append(&p.waters, patch)
+	}
+	if t.drowned do return
 	for i in volumes - split {
 		q := patch
 		if i in refined do q.center.w = 1e30 // its parent is not drawn, so no blending
@@ -342,6 +362,7 @@ update :: proc(p: ^Planet, view: ^View) {
 	p.frame += 1
 	assert(len(view.volumes) <= MAX_VOLUMES)
 	clear(&p.draws)
+	clear(&p.waters)
 	for &c in p.casters do clear(&c)
 	clear(&p.new_tiles)
 	clear(&p.requests)

@@ -64,7 +64,7 @@ init :: proc(o: ^Overlay, scale: f32) -> bool {
 	})
 	gpu.write_texture(o.atlas, mu.default_atlas_alpha[:], 1)
 	o.pipeline = gpu.create_render_pipeline({
-		shader = "overlay", vertex = "vertex_main", fragment = "fragment_main", color = .BGRA8, blend = true,
+		shader = "overlay", vertex = "vertex_main", fragment = "fragment_main", color = .BGRA8, blend = .Alpha,
 	}) or_return
 	return true
 }

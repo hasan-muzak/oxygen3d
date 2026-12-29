@@ -44,7 +44,8 @@ Ground :: struct {
 	radius:     f64,
 	procedural: bool, // off leaves only the maps, in an endless sea
 	maps:       []Height_Map, // later ones lie on top
-	values:     []u32, // heights of all maps with their mips
+	values:     []u32, // heights and layers of all maps with their mips
+	water:      bool, // the sea floor is visible, under water
 }
 
 // Sea floor where nothing else is.
@@ -237,6 +238,46 @@ map_level :: proc "contextless" (g: ^Ground, m: ^Height_Map, p: Map_Point) -> f3
 	top := math.lerp(map_value(g, m, at, size, x, y), map_value(g, m, at, size, x + 1, y), rest.x)
 	low := math.lerp(map_value(g, m, at, size, x, y + 1), map_value(g, m, at, size, x + 1, y + 1), rest.x)
 	return m.scale.x + m.scale.y * math.lerp(top, low, rest.y)
+}
+
+// Whether a map puts water on ground within `reach` metres of a direction, as
+// far as ground with `octaves` octaves can show it.
+@(private)
+maps_wet :: proc(g: ^Ground, direction: [3]f64, reach: f64, octaves: int) -> bool {
+	STEPS :: 24
+	origin, rest := split_position(direction * g.radius)
+	for &m in g.maps {
+		if m.layers.x == 0 do continue
+		middle := map_point_unbounded(&m, origin, rest)
+		half := [2]f32{m.east.w, m.south.w} + f32(reach)
+		if abs(middle.x) > half.x || abs(middle.y) > half.y do continue
+		mip := clamp(i32(m.detail.y) - i32(octaves), 0, m.pixels.z - 1)
+		skip: i32
+		size := m.pixels.xy
+		for _ in 0 ..< mip {
+			skip += m.pixels.w == 16 ? (size.x * size.y + 1) / 2 : size.x * size.y
+			size = (size + 1) / 2
+		}
+		pixels := m.scale.z / f32(i32(1) << uint(mip))
+		for y in 0 ..= STEPS do for x in 0 ..= STEPS {
+			at := middle + (([2]f32{f32(x), f32(y)} / STEPS) * 2 - 1) * f32(reach) + {m.east.w, m.south.w}
+			px, py := i32(at.x * pixels), i32(at.y * pixels)
+			if px < 0 || py < 0 || px >= size.x || py >= size.y do continue
+			if map_value(g, &m, m.layers.x + skip, size, px, py) > map_value(g, &m, m.origin.w + skip, size, px, py) do return true
+		}
+	}
+	return false
+}
+
+// Metres east and south of the middle of the map.
+@(private)
+map_point_unbounded :: proc "contextless" (m: ^Height_Map, origin: [3]i32, local: [3]f32) -> [2]f32 {
+	about := [3]f32{f32(origin.x), f32(origin.y), f32(origin.z)}
+	center := [3]f32{f32(m.origin.x), f32(m.origin.y), f32(m.origin.z)}
+	if linalg.dot(about, center) < 0.8 * linalg.dot(center, center) do return 1e30
+	d := origin - m.origin.xyz
+	v := [3]f32{f32(d.x), f32(d.y), f32(d.z)} / UNITS + local
+	return {linalg.dot(v, m.east.xyz), linalg.dot(v, m.south.xyz)}
 }
 
 // Level of the water at a position, in metres above the sea. It is below the

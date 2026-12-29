@@ -156,6 +156,11 @@ create_texture :: proc(desc: Texture_Desc) -> Texture {
 	case:
 		d->setTextureType(._2D)
 	}
+	if desc.mips {
+		levels := 1
+		for size := max(desc.width, desc.height); size > 1; size /= 2 do levels += 1
+		d->setMipmapLevelCount(NS.UInteger(levels))
+	}
 	usage: MTL.TextureUsage
 	if .Sampled in desc.usage do usage += {.ShaderRead}
 	if .Storage in desc.usage do usage += {.ShaderWrite}
@@ -242,6 +247,19 @@ create_linear_sampler :: proc() -> Sampler {
 	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
 }
 
+// Repeats the texture, with mips and sharp at flat angles.
+create_tiling_sampler :: proc() -> Sampler {
+	d := MTL.SamplerDescriptor.alloc()->init()
+	defer d->release()
+	d->setMinFilter(.Linear)
+	d->setMagFilter(.Linear)
+	d->setMipFilter(.Linear)
+	d->setMaxAnisotropy(4)
+	d->setSAddressMode(.Repeat)
+	d->setTAddressMode(.Repeat)
+	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
+}
+
 // Only valid after wait_idle, on a texture created with cpu_read.
 read_texture :: proc(t: Texture, out: []byte, bytes_per_pixel: int) {
 	assert(t.desc.cpu_read && len(out) >= t.desc.width * t.desc.height * bytes_per_pixel)
@@ -308,7 +326,15 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 	if desc.color != .None {
 		c := d->colorAttachments()->object(0)
 		c->setPixelFormat(native_format(desc.color))
-		if desc.blend {
+		switch desc.blend {
+		case .None:
+		case .Filter:
+			c->setBlendingEnabled(true)
+			c->setSourceRGBBlendFactor(.One)
+			c->setDestinationRGBBlendFactor(.Source1Color)
+			c->setSourceAlphaBlendFactor(.Zero)
+			c->setDestinationAlphaBlendFactor(.One)
+		case .Alpha:
 			c->setBlendingEnabled(true)
 			c->setSourceRGBBlendFactor(.SourceAlpha)
 			c->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)
@@ -516,6 +542,13 @@ end_compute :: proc() {
 	ctx.compute = nil
 }
 
+// Fills the mips of textures from their full size.
+generate_mips :: proc(textures: ..Texture) {
+	e := frame().cmd->blitCommandEncoder()
+	for t in textures do e->generateMipmapsForTexture((^MTL.Texture)(t.native))
+	e->endEncoding()
+}
+
 // ---------------------------------------------------------------- upscaling
 
 // Depth is reversed-Z; motion is previous minus current position in screen sizes.
@@ -616,7 +649,10 @@ bind_render :: proc(p: Render_Pipeline, b: Bindings) {
 		e->setVertexTexture((^MTL.Texture)(t.native), NS.UInteger(i))
 		e->setFragmentTexture((^MTL.Texture)(t.native), NS.UInteger(i))
 	}
-	for s, i in b.samplers do e->setFragmentSamplerState((^MTL.SamplerState)(s.native), NS.UInteger(i))
+	for s, i in b.samplers {
+		e->setVertexSamplerState((^MTL.SamplerState)(s.native), NS.UInteger(i))
+		e->setFragmentSamplerState((^MTL.SamplerState)(s.native), NS.UInteger(i))
+	}
 }
 
 @(private)

@@ -12,7 +12,16 @@ struct Ground {
     float  morph;  // 0: this level of detail, 1: the parent's
 };
 
-Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint vertex) {
+// A vertex on the sphere, before it is raised to a height.
+struct Spot {
+    float3 offset; // from the patch centre on the unit sphere
+    float3 up;
+    int2   grid;
+    float  morph;
+    float  skirt;
+};
+
+Spot patch_vertex(Frame frame, Patch q, uint vertex) {
     int2 v;
     float skirt = 0;
     const uint GRID = (QUADS + 1) * (QUADS + 1);
@@ -26,7 +35,6 @@ Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint 
         // Ground drawn only as a shadow has bigger steps to its neighbours.
         skirt = q.center.w > 1e29 ? 0.1 : 0.01;
     }
-    float2 h = heights.Load(int4(v, q.info.y, 0)).xy;
 
     // LOD distance is measured to the bare sphere raised to the ground under the
     // camera. It does not depend on the patch, so neighbours always agree.
@@ -45,13 +53,20 @@ Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint 
         float3 b = patch_offset(q, float2(v + step) / float(QUADS) * 2 - 1);
         offset = lerp(offset, 0.5 * (a + b), morph);
     }
-    float height = max(0, lerp(h.x, h.y, morph)) - skirt * q.angles.z * q.angles.w;
+    Spot s = {offset, up, v, morph, skirt};
+    return s;
+}
+
+Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint vertex) {
+    Spot s = patch_vertex(frame, q, vertex);
+    float2 h = heights.Load(int4(s.grid, q.info.y, 0)).xy;
+    float height = lerp(h.x, h.y, s.morph) - s.skirt * q.angles.z * q.angles.w;
 
     Ground g;
-    g.world = q.center.xyz + offset * q.angles.w + up * height;
-    g.up = up;
-    g.grid = v;
-    g.morph = morph;
+    g.world = q.center.xyz + s.offset * q.angles.w + s.up * height;
+    g.up = s.up;
+    g.grid = s.grid;
+    g.morph = s.morph;
     return g;
 }
 

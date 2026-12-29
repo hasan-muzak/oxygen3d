@@ -20,6 +20,8 @@ Settings :: struct {
 	maps:         ^Maps, // height maps on the terrain; may be nil
 	atmosphere:   bool,
 	shadows:      bool,
+	water:        bool,  // needs the terrain; without it the sea is flat and rivers are dry
+	wind:         f64,   // m/s, raises the waves
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
 	exposure:     f32,
@@ -30,6 +32,8 @@ DEFAULT_SETTINGS :: Settings {
 	procedural   = true,
 	atmosphere   = true,
 	shadows      = true,
+	water        = true,
+	wind         = 9,
 	anti_aliasing = .Temporal,
 	render_scale = 0.67,
 	exposure     = 9,
@@ -67,11 +71,15 @@ Renderer :: struct {
 	atmosphere: Atmosphere, // empty when off
 	terrain:    Terrain,    // empty when off
 	shadows:    Shadows,    // empty when off
+	water:      Water,      // empty when off
 	temporal:   Temporal,   // empty when off
+	time:       f64,        // seconds, set by the caller; moves the water
 	frame:      u32,
 }
 
 init :: proc(r: ^Renderer, settings: Settings) -> bool {
+	settings := settings
+	settings.water &&= settings.terrain
 	r.settings = settings
 	// Shares of a 60 FPS frame on an M1 Pro; the overlay marks what goes over.
 	profile.set_budget("scene", 4)
@@ -82,11 +90,13 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	profile.set_budget("atmosphere view", 0.5)
 	profile.set_budget("terrain tiles", 1)
 	profile.set_budget("shadow range", 0.5)
+	profile.set_budget("waves", 0.7)
 	for name in CASCADE_NAMES do profile.set_budget(name, 1)
 
 	r.sampler = gpu.create_linear_sampler()
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
+	if settings.water do water_init(&r.water, settings) or_return
 	if settings.shadows do shadows_init(&r.shadows) or_return
 	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.atmosphere) or_return
 	shader: string
@@ -109,6 +119,7 @@ destroy :: proc(r: ^Renderer) {
 	atmosphere_destroy(&r.atmosphere)
 	terrain_destroy(&r.terrain)
 	shadows_destroy(&r.shadows)
+	water_destroy(&r.water)
 	temporal_destroy(&r.temporal)
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
@@ -140,6 +151,12 @@ vec4 :: proc(v: [3]f64, w: f64) -> [4]f32 {
 	return {f32(v.x), f32(v.y), f32(v.z), f32(w)}
 }
 
+// Height of the ground or of the water on it, whichever is higher.
+surface_height :: proc(g: ^planet.Ground, position: [3]f64) -> f64 {
+	height := max(0, planet.ground_height(g, position))
+	return g.water ? max(height, planet.water_level(g, position)) : height
+}
+
 // Records a whole frame into `output`. `sun` points towards the sun.
 render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	profile.zone("render")
@@ -150,7 +167,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	altitude := distance - EARTH_RADIUS
 	up := camera.position / distance
 	ground := 0.0
-	if r.settings.terrain do ground = max(0, planet.ground_height(&r.terrain.planet.ground, camera.position))
+	if r.settings.terrain do ground = surface_height(&r.terrain.planet.ground, camera.position)
 
 	aspect := f64(r.scene.desc.width) / f64(r.scene.desc.height)
 	ty := math.tan(camera.fov_y / 2)
@@ -227,12 +244,16 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 			shadows_update(&r.shadows, camera.position, sun, max(0, altitude - ground))
 			if r.shadows.on do view.volumes = r.shadows.volumes[:]
 		}
-		terrain_update(&r.terrain, &view)
+		terrain_update(&r.terrain, &r.water, &view)
 		if r.settings.shadows do shadows_draw(r, frame, camera.position)
 	}
 
+	surface: gpu.Buffer_Slice
+	if r.settings.water do surface = water_update(&r.water, camera.position, r.time)
+
 	gpu.begin_render("scene", r.scene, r.depth)
 	if r.settings.terrain do terrain_draw(r, frame)
+	if r.settings.water do water_draw(r, frame, surface)
 	gpu.end_render()
 
 	// Scene, then everything the atmosphere needs; see shaders/post.slang.

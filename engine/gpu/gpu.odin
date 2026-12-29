@@ -34,6 +34,7 @@ Texture_Desc :: struct {
 	format:   Format,
 	usage:    bit_set[Usage],
 	cpu_read: bool, // readable and writable by the CPU
+	mips:     bool, // smaller copies down to one texel; see generate_mips
 }
 
 Texture :: struct {
@@ -66,6 +67,12 @@ Cull :: enum {
 	Back,
 }
 
+Blend :: enum {
+	None,
+	Alpha,
+	Filter, // first color output plus the target times the second one
+}
+
 Render_Pipeline_Desc :: struct {
 	shader:       string, // file name in the shader directory, without extension
 	vertex:       string,
@@ -74,7 +81,7 @@ Render_Pipeline_Desc :: struct {
 	depth:        Format,
 	depth_write:  bool, // depth test is reversed-Z (greater or equal)
 	cull:         Cull,
-	blend:        bool, // alpha blending
+	blend:        Blend,
 }
 
 // What happens to the old content of a color target.
