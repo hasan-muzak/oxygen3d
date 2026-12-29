@@ -123,6 +123,16 @@ place :: proc(f: Fit, position: [3]f64) -> Cascade {
 	}
 }
 
+// Which ground is drawn at which detail, wherever the camera is.
+@(private)
+content_hash :: proc(casters: []planet.Patch) -> (h: u64) {
+	for &c in casters {
+		key := [6]i32{c.origin.x, c.origin.y, c.origin.z, c.info.x, c.info.z, c.center.w > 1e29 ? 1 : 0}
+		h += xxhash.XXH3_64_default(mem.ptr_to_bytes(&key))
+	}
+	return
+}
+
 // Redraws cascades whose content changed: one per frame, nearer ones more
 // often, plus any that no longer cover the view. Nothing when nothing moved.
 @(private)
@@ -141,11 +151,13 @@ shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
 			s.wanted[i] = {half = 1, range = 1}
 			continue
 		}
-		signature[i] = xxhash.XXH3_64_default(mem.slice_to_bytes(r.terrain.planet.casters[i][:])) ~
-		               xxhash.XXH3_64_default(mem.ptr_to_bytes(&s.wanted[i]))
-		if signature[i] == s.signature[i] do continue
+		signature[i] = content_hash(r.terrain.planet.casters[i][:])
 		d := s.drawn[i]
 		moved := linalg.length(d.center - position)
+		// The map stays fixed in the world, so small steps do not change it. Larger
+		// ones do, because the detail of the ground follows the camera.
+		if signature[i] == s.signature[i] && d.light == s.wanted[i].light && d.range == s.wanted[i].range &&
+		   moved < s.drawn[i].range * 0.015 { continue }
 		if s.age[i] == 0 || d.light != s.wanted[i].light && s.age[i] > 8 || moved + d.range > d.half || d.range != s.wanted[i].range {
 			redraw += {i}
 		} else if score := s.age[i] << uint(CASCADES - i); score > best_score {
