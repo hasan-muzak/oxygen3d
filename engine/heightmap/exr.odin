@@ -113,6 +113,12 @@ when EXR {
 		return
 	}
 } else {
+	// Imports cannot be conditional.
+	_ :: c
+	_ :: fmt
+	_ :: strings
+	_ :: exr
+
 	@(private)
 	load_exr :: proc(path: string, allocator := context.allocator) -> (m: Image, problem: string) {
 		return {}, "this build cannot read EXR (built with -define:EXR=false)"
