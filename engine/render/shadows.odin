@@ -153,7 +153,7 @@ content_hash :: proc(casters: []planet.Patch) -> (h: u64) {
 // Redraws cascades whose content changed: one per frame, nearer ones more
 // often, plus any that no longer cover the view. Nothing when nothing moved.
 @(private)
-shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
+shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64, size: f64) {
 	profile.zone("shadows")
 	s := &r.shadows
 	redraw: bit_set[0 ..< CASCADES]
@@ -169,6 +169,7 @@ shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
 			continue
 		}
 		signature[i] = content_hash(r.terrain.planet.casters[i][:])
+		if r.settings.scatter && s.first + order(s, i) < SCATTER_CASCADES do signature[i] += r.scatter.version[s.first + order(s, i)] * 0x9e3779b97f4a7c15
 		d := s.drawn[i]
 		moved := linalg.length(d.center - position)
 		// The map stays fixed in the world, so small steps do not change it. Larger
@@ -188,8 +189,12 @@ shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
 		s.drawn[i] = s.wanted[i]
 		s.signature[i] = signature[i]
 		s.age[i] = 1
+		level := s.first + order(s, i)
+		models := s.on && r.settings.scatter && level < SCATTER_CASCADES
+		if models do scatter_look_cascade(&r.scatter, s.drawn[i], position, level, size)
 		gpu.begin_render(CASCADE_NAMES[order(s, i)], {}, s.map_, layer = i)
 		if s.on do terrain_draw_cascade(&r.terrain, frame, place(s.drawn[i], position, i), i)
+		if models do scatter_draw_cascade(&r.scatter, frame, place(s.drawn[i], position, i))
 		gpu.end_render()
 	}
 	if redraw != {} {

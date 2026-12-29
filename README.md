@@ -96,6 +96,27 @@ A layer is a folder with `color`, `normal` (OpenGL), `arm` (occlusion, roughness
 metal) and `height` as JPG or PNG. `size` is its width in metres, `tint`
 multiplies the colour. Up to 8 layers and 16 rules.
 
+## Models on the ground
+
+`assets/models/forest.json` lists models, and rules that say where they stand:
+share of the places, size, clumps, how far they follow the slope, and the same
+ramps as the auto material (slope, height, shore, forest, moisture, cold, sand).
+The models themselves come from files and are not in the repository. For a Unity
+package:
+
+    tools/unitypackage.py FOREST.unitypackage UNPACKED prefab mat asset fbx tga png
+    tools/models.py assets/models/forest.json UNPACKED assets/models/forest
+
+The second step takes the levels of detail, materials and pictures of the
+prefabs, compresses the pictures and writes one set. Mind the licence of a
+package before giving anything away that was made from it.
+
+The GPU plants cells of ground around the camera with the function that shapes the
+terrain, then chooses what is in view and at which level of detail, and writes its
+own draws. Levels fade into each other. Trees reach 1.5 km and cast shadows up to
+about 1 km; farther away the ground shows the colour of the forest. They do not
+move in the wind yet. `--no-models` turns everything off.
+
 ## Profiling
 
 F1 shows the profiler, F2 freezes it, F3 saves a trace to `captures/` for

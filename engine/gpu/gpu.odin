@@ -18,6 +18,7 @@ Format :: enum {
 	RG32F,
 	RGBA16F,
 	D32F,
+	BC3, // compressed, 16 bytes for 4 x 4 pixels; only for sampling
 }
 
 Usage :: enum {
@@ -80,6 +81,7 @@ Render_Pipeline_Desc :: struct {
 	color:        Format,
 	depth:        Format,
 	depth_write:  bool, // depth test is reversed-Z (greater or equal)
+	depth_equal:  bool, // only what an earlier draw left as the nearest
 	cull:         Cull,
 	blend:        Blend,
 }

@@ -48,6 +48,8 @@ Options :: struct {
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
 	material:      string `usage:"Auto material of the ground (default assets/ground/material.json)."`,
 	no_material:   bool   `usage:"Plain colours instead of ground textures."`,
+	models:        string `usage:"What stands on the ground (default assets/models/forest.json)."`,
+	no_models:     bool   `usage:"Nothing on the ground: no trees, no stones."`,
 	no_water:      bool   `usage:"Turn water off: a flat sea and dry rivers."`,
 	wind:          f64    `usage:"Wind over the sea in m/s (default 9)."`,
 	time:          f64    `usage:"Seconds the water has moved for pictures and measurements."`,
@@ -255,7 +257,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		render.render(r, view, sun, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
-		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0)) do break
+		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0)) do break
 	}
 	if !o.no_terrain {
 		fmt.printfln("streaming: %d frames, %d tiles in use, %d waiting, %d patches, %d triangles", settled,
@@ -415,6 +417,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				{"atmosphere", &settings.atmosphere},
 				{"shadows", &settings.shadows},
 				{"water", &settings.water},
+				{"models", &settings.scatter},
 				{"temporal AA", &temporal},
 			})
 		}
@@ -507,6 +510,17 @@ main :: proc() {
 			fmt.eprintln(problem)
 			os.exit(1)
 		} else do fmt.eprintfln("%s; run assets/ground/fetch.py for ground textures", problem)
+	}
+	models: render.Models
+	if settings.terrain && !o.no_models {
+		path := o.models != "" ? o.models : "assets/models/forest.json"
+		problem: string
+		models, problem = render.load_models(path)
+		if problem == "" do settings.models = &models
+		else if o.models != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		} else do fmt.eprintfln("%s; run tools/models.py for trees and stones", problem)
 	}
 	if !render.init(r, settings) do os.exit(1)
 	if headless {

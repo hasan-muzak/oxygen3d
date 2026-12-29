@@ -19,6 +19,8 @@ Settings :: struct {
 	procedural:   bool,  // off leaves the height maps alone in an endless sea
 	maps:         ^Maps, // height maps on the terrain; may be nil
 	material:     ^Material, // textures of the ground; nil for plain colours
+	models:       ^Models, // what stands on the ground; nil for nothing
+	scatter:      bool,  // draw the models; needs the terrain
 	atmosphere:   bool,
 	shadows:      bool,
 	water:        bool,  // needs the terrain; without it the sea is flat and rivers are dry
@@ -34,6 +36,7 @@ DEFAULT_SETTINGS :: Settings {
 	atmosphere   = true,
 	shadows      = true,
 	water        = true,
+	scatter      = true,
 	wind         = 9,
 	anti_aliasing = .Temporal,
 	render_scale = 0.67,
@@ -73,6 +76,7 @@ Renderer :: struct {
 	terrain:    Terrain,    // empty when off
 	shadows:    Shadows,    // empty when off
 	water:      Water,      // empty when off
+	scatter:    Scatter,    // empty when off
 	temporal:   Temporal,   // empty when off
 	time:       f64,        // seconds, set by the caller; moves the water
 	frame:      u32,
@@ -81,6 +85,7 @@ Renderer :: struct {
 init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	settings := settings
 	settings.water &&= settings.terrain
+	settings.scatter &&= settings.terrain && settings.models != nil
 	r.settings = settings
 	// Shares of a 60 FPS frame on an M1 Pro; the overlay marks what goes over.
 	profile.set_budget("scene", 4)
@@ -99,6 +104,7 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.water do water_init(&r.water, settings) or_return
 	if settings.shadows do shadows_init(&r.shadows) or_return
+	if settings.scatter do scatter_init(&r.scatter, settings) or_return
 	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.atmosphere) or_return
 	shader: string
 	switch settings.anti_aliasing {
@@ -121,6 +127,7 @@ destroy :: proc(r: ^Renderer) {
 	terrain_destroy(&r.terrain)
 	shadows_destroy(&r.shadows)
 	water_destroy(&r.water)
+	scatter_destroy(&r.scatter)
 	temporal_destroy(&r.temporal)
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
@@ -251,14 +258,20 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 			r.terrain.layers = material_frame(m, &r.terrain.plane, camera.position)
 		}
 		terrain_update(&r.terrain, &r.water, &view)
-		if r.settings.shadows do shadows_draw(r, frame, camera.position)
+		size := screen_size(camera.fov_y)
+		if r.settings.scatter do scatter_update(&r.scatter, &r.terrain, camera.position, ground)
+		if r.settings.shadows do shadows_draw(r, frame, camera.position, size)
+		if r.settings.scatter do scatter_look(&r.scatter, view.planes, camera.position, size)
 	}
 
 	surface: gpu.Buffer_Slice
 	if r.settings.water do surface = water_update(r, camera)
 
 	gpu.begin_render("scene", r.scene, r.depth)
+	// What the models hide of the ground need not be lit.
+	if r.settings.scatter do scatter_draw(r, frame, holes = true)
 	if r.settings.terrain do terrain_draw(r, frame)
+	if r.settings.scatter do scatter_draw(r, frame, holes = false)
 	gpu.end_render()
 	if r.settings.water do water_draw(r, frame, surface, camera)
 

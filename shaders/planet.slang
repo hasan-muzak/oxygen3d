@@ -349,4 +349,14 @@ float2 height_at(int3 origin, float3 local, int octaves) {
 #endif
 }
 
+// Masks where no world says anything.
+float4 natural_cover(Patch q, float3 local, float h) {
+    float3 up = normalize(q.dir.xyz);
+    float a = octave(q.origin.xyz, local, min(q.origin.w, 11), 81u) + 0.5 * octave(q.origin.xyz, local, min(q.origin.w, 14), 83u);
+    float cold = 0.25 + 0.60 * smoothstep(0.1, 0.95, abs(up.z)) + h / 6000;
+    float arid = smoothstep(0.35, 0.1, abs(abs(up.z) - 0.38) * 2 + a * 0.35);
+    float forest = smoothstep(-0.05, 0.25, a) * smoothstep(6, 25, h) * smoothstep(0.80, 0.70, cold) * (1 - arid);
+    return float4(forest, 1 - arid, saturate(cold), smoothstep(12, 4, h));
+}
+
 #endif

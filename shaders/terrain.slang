@@ -21,6 +21,7 @@ SamplerState              linear_clamp;
 Texture2D<float4>         transmittance;
 Texture2D<float4>         multi;
 #endif
+#include "surface_light.slang"
 #if LAYERS
 #include "material.slang"
 ConstantBuffer<Ground_Layers> ground;
@@ -54,16 +55,6 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     o.parent = q.info.w;
     o.morph = g.morph;
     return o;
-}
-
-float ggx(float3 n, float3 v, float3 l, float roughness, float f0) {
-    float3 h = normalize(v + l);
-    float a = roughness * roughness, a2 = a * a;
-    float nh = saturate(dot(n, h)), nl = saturate(dot(n, l)), nv = max(1e-3, dot(n, v));
-    float d = a2 / (PI * pow(nh * nh * (a2 - 1) + 1, 2));
-    float vis = 0.5 / max(1e-4, nl * sqrt(nv * nv * (1 - a2) + a2) + nv * sqrt(nl * nl * (1 - a2) + a2));
-    float f = f0 + (1 - f0) * pow(1 - saturate(dot(v, h)), 5);
-    return d * vis * f;
 }
 
 #if LAYERS
@@ -173,17 +164,8 @@ float4 fragment_main(Varyings i) : SV_Target {
 #endif
     float3 sun = frame.sun_dir.xyz;
 
-    float3 sun_light = frame.sun_color.rgb, sky_light = frame.sun_color.rgb * 0.05;
-#if ATMOSPHERE
-    {
-        float bottom = frame.planet.x * 1e-3, top = bottom + frame.planet.y * 1e-3;
-        float3 p = up * (bottom + 0.01 + max(0, length(i.world - frame.ground_center.xyz) * 1e-3 - bottom));
-        sun_light *= sun_transmittance(transmittance, linear_clamp, p, sun, bottom, top);
-        // Rough sky irradiance until real global illumination arrives.
-        float3 ms = multi_scatter(multi, linear_clamp, p, sun, bottom, top);
-        sky_light = frame.sun_color.rgb * ms * PI * float3(1.0, 1.0, 1.05) * 2.6;
-    }
-#endif
+    Light light = light_near_ground(frame, i.world, up);
+    float3 sun_light = light.sun, sky_light = light.sky;
 
     float nl = saturate(dot(n, sun));
 #if SHADOWS

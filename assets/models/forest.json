@@ -1,0 +1,42 @@
+{
+	"models": [
+		{"name": "beech_03", "prefab": "prefab_beech_tree_03"},
+		{"name": "beech_05", "prefab": "prefab_beech_tree_05"},
+		{"name": "beech_06", "prefab": "prefab_beech_tree_06"},
+		{"name": "beech_08", "prefab": "prefab_beech_tree_08"},
+		{"name": "young_beech_a", "prefab": "prefab_beech_tree_00_A"},
+		{"name": "young_beech_c", "prefab": "prefab_beech_tree_00_C"},
+		{"name": "cherry_01", "prefab": "Prefab_Forest_black_cherry_01"},
+		{"name": "cherry_03", "prefab": "Prefab_Forest_black_cherry_03"},
+		{"name": "fern_1", "prefab": "prefab_fern_01_1"},
+		{"name": "fern_3", "prefab": "prefab_fern_01_3"},
+		{"name": "stone_1", "prefab": "prefab_beech_forest_stones_01_1"},
+		{"name": "stone_3", "prefab": "prefab_beech_forest_stones_01_3"},
+		{"name": "stone_6", "prefab": "prefab_beech_forest_stones_01_6"},
+		{"name": "stone_9", "prefab": "prefab_beech_forest_stones_01_9"},
+		{"name": "log_01", "prefab": "prefab_dead_log_01_Moss"},
+		{"name": "log_04", "prefab": "prefab_dead_log_04_Moss"}
+	],
+	"spread": [
+		{"model": "beech_03", "grid": "trees", "share": 0.10, "scale": [0.75, 1.15], "sink": 0.1, "slope": [40, 30], "shore": [0.4, 1.2], "forest": [0.3, 0.65], "cold": [0.68, 0.62]},
+		{"model": "beech_05", "grid": "trees", "share": 0.13, "scale": [0.75, 1.15], "sink": 0.1, "slope": [40, 30], "shore": [0.4, 1.2], "forest": [0.3, 0.65], "cold": [0.68, 0.62]},
+		{"model": "beech_06", "grid": "trees", "share": 0.16, "scale": [0.75, 1.15], "sink": 0.1, "slope": [40, 30], "shore": [0.4, 1.2], "forest": [0.3, 0.65], "cold": [0.68, 0.62]},
+		{"model": "beech_08", "grid": "trees", "share": 0.16, "scale": [0.75, 1.15], "sink": 0.1, "slope": [40, 30], "shore": [0.4, 1.2], "forest": [0.3, 0.65], "cold": [0.68, 0.62]},
+		{"model": "young_beech_a", "grid": "shrubs", "share": 0.05, "scale": [0.6, 1.3], "clump": 60, "slope": [42, 34], "shore": [0.3, 0.8], "forest": [0.2, 0.5], "cold": [0.68, 0.62]},
+		{"model": "young_beech_c", "grid": "shrubs", "share": 0.03, "scale": [0.6, 1.2], "clump": 60, "slope": [42, 34], "shore": [0.3, 0.8], "forest": [0.2, 0.5], "cold": [0.68, 0.62]},
+		{"model": "cherry_01", "grid": "shrubs", "share": 0.05, "scale": [0.7, 1.4], "clump": 90, "slope": [42, 34], "shore": [0.2, 0.6], "moisture": [0.3, 0.6], "cold": [0.68, 0.6]},
+		{"model": "cherry_03", "grid": "shrubs", "share": 0.05, "scale": [0.7, 1.4], "clump": 90, "slope": [42, 34], "shore": [0.2, 0.6], "moisture": [0.3, 0.6], "cold": [0.68, 0.6]},
+		{"model": "fern_1", "grid": "herbs", "share": 0.22, "scale": [0.8, 1.6], "clump": 90, "tilt": 0.7, "slope": [42, 34], "shore": [0.15, 0.4], "forest": [0.25, 0.6], "cold": [0.72, 0.64]},
+		{"model": "fern_3", "grid": "herbs", "share": 0.22, "scale": [0.8, 1.6], "clump": 90, "tilt": 0.7, "slope": [42, 34], "shore": [0.15, 0.4], "forest": [0.25, 0.6], "cold": [0.72, 0.64]},
+		{"model": "stone_1", "grid": "shrubs", "share": 0.012, "scale": [0.6, 2.6], "tilt": 0.8, "sink": 0.12, "clump": 80, "slope": [50, 42], "cold": [0.86, 0.8]},
+		{"model": "stone_3", "grid": "shrubs", "share": 0.012, "scale": [0.6, 2.6], "tilt": 0.8, "sink": 0.12, "clump": 80, "slope": [50, 42], "cold": [0.86, 0.8]},
+		{"model": "stone_6", "grid": "shrubs", "share": 0.012, "scale": [0.6, 2.6], "tilt": 0.8, "sink": 0.12, "clump": 80, "slope": [50, 42], "cold": [0.86, 0.8]},
+		{"model": "stone_9", "grid": "shrubs", "share": 0.012, "scale": [0.6, 2.6], "tilt": 0.8, "sink": 0.12, "clump": 80, "slope": [50, 42], "cold": [0.86, 0.8]},
+		{"model": "stone_1", "grid": "shrubs", "share": 0.07, "scale": [0.5, 2.0], "tilt": 0.8, "sink": 0.12, "clump": 60, "slope": [50, 42], "shore": [2.5, 0.5], "height": [1.5, 3]},
+		{"model": "stone_3", "grid": "shrubs", "share": 0.07, "scale": [0.5, 2.0], "tilt": 0.8, "sink": 0.12, "clump": 60, "slope": [50, 42], "shore": [2.5, 0.5], "height": [1.5, 3]},
+		{"model": "stone_6", "grid": "shrubs", "share": 0.07, "scale": [0.5, 2.0], "tilt": 0.8, "sink": 0.12, "clump": 60, "slope": [50, 42], "shore": [2.5, 0.5], "height": [1.5, 3]},
+		{"model": "stone_9", "grid": "shrubs", "share": 0.07, "scale": [0.5, 2.0], "tilt": 0.8, "sink": 0.12, "clump": 60, "slope": [50, 42], "shore": [2.5, 0.5], "height": [1.5, 3]},
+		{"model": "log_01", "grid": "shrubs", "share": 0.006, "scale": [0.8, 1.3], "tilt": 1, "sink": 0.03, "slope": [30, 20], "shore": [0.4, 1], "forest": [0.4, 0.7], "cold": [0.68, 0.62]},
+		{"model": "log_04", "grid": "shrubs", "share": 0.006, "scale": [0.8, 1.3], "tilt": 1, "sink": 0.03, "slope": [30, 20], "shore": [0.4, 1], "forest": [0.4, 0.7], "cold": [0.68, 0.62]}
+	]
+}

@@ -8,3 +8,4 @@ worlds/*/data/
 assets/ground/*/
 worlds/*/geogen/
 __pycache__/
+assets/models/*/

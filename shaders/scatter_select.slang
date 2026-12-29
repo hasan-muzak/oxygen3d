@@ -1,0 +1,99 @@
+// Finds what a view can see, picks levels of detail and writes the draws.
+#include "scatter_common.slang"
+
+struct Look {
+    float4 planes[6]; // inside where dot(xyz, camera-relative position) + w > 0
+    float4 info;      // x: height on the screen of 1 m at 1 m, y: number of cells, z: first level to use, w: 1 to change levels softly
+};
+
+ConstantBuffer<Look>           look;
+ConstantBuffer<Grid_Set>       grids;
+StructuredBuffer<uint>         slots;      // cells to look through
+StructuredBuffer<float4>       centers;    // of every slot, relative to the camera
+StructuredBuffer<Instance>     instances;
+StructuredBuffer<Spread>       spreads;
+StructuredBuffer<Draw>         draws;
+RWStructuredBuffer<Atomic<uint>> state;
+RWStructuredBuffer<uint2>      found;      // instance, then bucket and fade
+RWStructuredBuffer<uint2>      list;       // the same sorted by bucket: instance and fade
+RWStructuredBuffer<uint>       arguments;  // five per draw
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void start(uint3 id : SV_DispatchThreadID) {
+    if (id.x < STATE) state[id.x].store(0);
+}
+
+void emit(uint instance, int bucket, uint fade) {
+    uint at = state[TOTAL].add(1);
+    if (at >= MAX_FOUND) return;
+    found[at] = uint2(instance, uint(bucket) | fade << 16);
+    state[COUNTS + uint(bucket)].add(1);
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void select_visible(uint3 id : SV_DispatchThreadID) {
+    uint cell = id.x / CELL_SPOTS;
+    if (cell >= uint(look.info.y)) return;
+    uint slot = slots[cell];
+    uint at = slot * CELL_SPOTS + id.x % CELL_SPOTS;
+    Instance o = instances[at];
+    if (o.place.w <= 0) return;
+    Spread s = spreads[o.info & 255u];
+
+    float  tall = s.size.x * o.place.w;
+    float3 middle = centers[slot].xyz + o.place.xyz + rotate(unpack_turn(o.turn), float3(0, tall * 0.5, 0));
+    float  radius = length(float2(tall * 0.5, s.size.y * o.place.w));
+    for (int i = 0; i < 6; i++) if (dot(look.planes[i].xyz, middle) + look.planes[i].w < -radius) return;
+
+    // Fewer with distance, until none are left where the grid ends.
+    float d = max(length(middle) - radius * 0.5, 0.1);
+    float2 reach = grids.reach[int(s.chance.y)].xy;
+    float keep = min(1, pow(reach.y / d, 1.2)) * saturate((reach.x - d) / (0.2 * reach.x));
+    float shown = saturate((keep - random_of(o.info)) * 12);
+    if (shown <= 0) return;
+
+    float screen = tall / d * look.info.x;
+    int   level = 0;
+    while (level < s.levels.y - 1 && screen < s.steps[level]) level++;
+    level = min(max(level, int(look.info.z)), s.levels.y - 1);
+    if (look.info.w > 0 && level > 0 && screen < s.steps[level - 1] && screen > s.steps[level - 1] * 0.88) {
+        float finer = (screen / s.steps[level - 1] - 0.88) / 0.12;
+        emit(at, s.levels.x + level - 1, pack_fade(finer * shown, false));
+        emit(at, s.levels.x + level, pack_fade((1 - finer) * shown, true));
+        return;
+    }
+    emit(at, s.levels.x + level, pack_fade(look.info.w > 0 ? shown : 1, false));
+}
+
+[shader("compute")]
+[numthreads(1, 1, 1)]
+void arrange() {
+    uint sum = 0;
+    for (uint b = 0; b < MAX_BUCKETS; b++) {
+        state[OFFSETS + b].store(sum);
+        sum += state[COUNTS + b].load();
+    }
+    state[GROUPS].store((sum + 63) / 64);
+    state[GROUPS + 1].store(1);
+    state[GROUPS + 2].store(1);
+    uint count = draws[0].unused.x;
+    for (uint i = 0; i < count; i++) {
+        Draw d = draws[i];
+        arguments[i * 5] = d.index_count;
+        arguments[i * 5 + 1] = state[COUNTS + d.bucket].load();
+        arguments[i * 5 + 2] = d.first_index;
+        arguments[i * 5 + 3] = 0;
+        arguments[i * 5 + 4] = 0;
+    }
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void sort(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= min(state[TOTAL].load(), MAX_FOUND)) return;
+    uint2 f = found[id.x];
+    uint  bucket = f.y & 0xffffu;
+    list[state[OFFSETS + bucket].load() + state[FILLED + bucket].add(1)] = uint2(f.x, f.y >> 16);
+}

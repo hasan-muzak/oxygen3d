@@ -120,6 +120,7 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .RG32F:   return .RG32Float
 	case .RGBA16F: return .RGBA16Float
 	case .D32F:    return .Depth32Float
+	case .BC3:     return .BC3_RGBA
 	}
 	return .Invalid
 }
@@ -238,6 +239,16 @@ write_texture :: proc(t: Texture, data: []byte, bytes_per_pixel: int, layer := 0
 	(^MTL.Texture)(t.native)->replaceRegion(region, 0, NS.UInteger(layer), raw_data(data), row, 0)
 }
 
+// One size of one layer of a compressed texture created with cpu_read and mips.
+write_compressed :: proc(t: Texture, data: []byte, layer, mip: int) {
+	assert(t.desc.cpu_read && t.desc.format == .BC3)
+	w, h := max(1, t.desc.width >> uint(mip)), max(1, t.desc.height >> uint(mip))
+	row := (w + 3) / 4 * 16
+	assert(len(data) >= row * ((h + 3) / 4))
+	region := MTL.Region{size = {NS.UInteger(w), NS.UInteger(h), 1}}
+	(^MTL.Texture)(t.native)->replaceRegion(region, NS.UInteger(mip), NS.UInteger(layer), raw_data(data), NS.UInteger(row), 0)
+}
+
 create_linear_sampler :: proc() -> Sampler {
 	d := MTL.SamplerDescriptor.alloc()->init()
 	defer d->release()
@@ -349,7 +360,7 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 	if desc.depth != .None {
 		ds := MTL.DepthStencilDescriptor.alloc()->init()
 		defer ds->release()
-		ds->setDepthCompareFunction(.GreaterEqual)
+		ds->setDepthCompareFunction(desc.depth_equal ? .Equal : .GreaterEqual)
 		ds->setDepthWriteEnabled(desc.depth_write)
 		p.depth_state = ctx.device->newDepthStencilStateWithDescriptor(ds)
 	}
@@ -521,16 +532,29 @@ begin_compute :: proc(name: string) {
 }
 
 dispatch :: proc(p: Compute_Pipeline, b: Bindings, groups: [3]int) {
+	bind_compute(p, b)
+	ctx.compute->dispatchThreadgroups(native_size(groups), native_size(p.group))
+}
+
+// The number of groups is three u32 that the GPU wrote before.
+dispatch_indirect :: proc(p: Compute_Pipeline, b: Bindings, groups: Buffer_Slice) {
+	bind_compute(p, b)
+	ctx.compute->dispatchThreadgroupsWithIndirectBuffer((^MTL.Buffer)(groups.buffer.native), NS.UInteger(groups.offset), native_size(p.group))
+}
+
+@(private)
+native_size :: proc(v: [3]int) -> MTL.Size {
+	return {NS.UInteger(v.x), NS.UInteger(v.y), NS.UInteger(v.z)}
+}
+
+@(private)
+bind_compute :: proc(p: Compute_Pipeline, b: Bindings) {
 	e := ctx.compute
 	profile.counter("dispatches", 1)
 	e->setComputePipelineState((^MTL.ComputePipelineState)(p.native))
 	for s, i in b.buffers  do e->setBuffer((^MTL.Buffer)(s.buffer.native), NS.UInteger(s.offset), NS.UInteger(i))
 	for t, i in b.textures do e->setTexture((^MTL.Texture)(t.native), NS.UInteger(i))
 	for s, i in b.samplers do e->setSamplerState((^MTL.SamplerState)(s.native), NS.UInteger(i))
-	size :: proc(v: [3]int) -> MTL.Size {
-		return {NS.UInteger(v.x), NS.UInteger(v.y), NS.UInteger(v.z)}
-	}
-	e->dispatchThreadgroups(size(groups), size(p.group))
 }
 
 end_compute :: proc() {
@@ -675,6 +699,28 @@ draw_indexed_u16 :: proc(p: Render_Pipeline, b: Bindings, indices: Buffer, count
 	bind_render(p, b)
 	count_draw(count / 3 * instances)
 	ctx.render->drawIndexedPrimitives(.Triangle, NS.UInteger(count), .UInt16, (^MTL.Buffer)(indices.native), 0, NS.UInteger(instances))
+}
+
+// What the GPU writes for each draw of draw_indirect.
+Draw_Arguments :: struct {
+	indices, instances, first_index: u32,
+	first_vertex:                    i32,
+	first_instance:                  u32,
+}
+
+// Many draws with 32-bit indices whose Draw_Arguments the GPU wrote. They share
+// all bindings but the last buffer, which moves on by `stride` bytes per draw.
+draw_indirect :: proc(p: Render_Pipeline, b: Bindings, indices, arguments: Buffer, first, count, stride: int) {
+	bind_render(p, b)
+	profile.counter("draw calls", f64(count))
+	last := len(b.buffers) - 1
+	for i in first ..< first + count {
+		offset := NS.UInteger(b.buffers[last].offset + i * stride)
+		ctx.render->setVertexBufferOffset_atIndex(offset, NS.UInteger(last))
+		ctx.render->setFragmentBufferOffset(offset, NS.UInteger(last))
+		ctx.render->drawIndexedPrimitives_indexType_indexBuffer_indexBufferOffset_indirectBuffer_indirectBufferOffset(.Triangle, .UInt32,
+			(^MTL.Buffer)(indices.native), 0, (^MTL.Buffer)(arguments.native), NS.UInteger(i * size_of(Draw_Arguments)))
+	}
 }
 
 end_render :: proc() {
