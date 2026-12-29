@@ -9,7 +9,7 @@ import "core:math/linalg"
 import "core:mem"
 
 // These match shaders/shadow_common.slang.
-CASCADES     :: 4
+CASCADES     :: 6
 SHADOW_SIZE  :: 2048
 SHADOW_TILES :: 256
 
@@ -18,7 +18,7 @@ SHADOW_TILES :: 256
 MARGIN :: 0.12
 
 @(private)
-CASCADE_NAMES := [CASCADES]string{"shadow 0", "shadow 1", "shadow 2", "shadow 3"}
+CASCADE_NAMES := [CASCADES]string{"shadow 0", "shadow 1", "shadow 2", "shadow 3", "shadow 4", "shadow 5"}
 
 @(private)
 Cascade :: struct {

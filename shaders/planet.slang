@@ -7,6 +7,7 @@ static const uint  QUADS       = 32;   // quads along a patch edge
 static const uint  TEXELS      = 128;  // surface texels along a patch edge; 129 would more than double the memory
 static const float UNITS       = 256;  // fixed-point units per metre
 static const int   MAX_OCTAVES = 23;   // the last octave is 1 m wide
+static const float RIDGE_REST  = 0.6;  // see engine/planet/height.odin
 
 // Must match Patch in engine/planet/planet.odin.
 struct Patch {
@@ -97,6 +98,7 @@ struct Height_Sum {
     float mountain;  // ridged ranges
     float hill;      // rolling detail
     float mask;      // where the ranges are
+    float rest;      // what the missing ridge octaves add on average
 };
 
 float finish_height(Height_Sum s) {
@@ -104,13 +106,13 @@ float finish_height(Height_Sum s) {
     float inland = smoothstep(-100, 900, base);
     float ranges = smoothstep(0.02, 0.42, s.mask) * inland;
     float ground = base < 0 ? base : base * 0.35;
-    return ground + ranges * s.mountain * 5200 + s.hill * lerp(60, 260, ranges) * inland;
+    return ground + ranges * (s.mountain + s.rest) * 5200 + s.hill * lerp(60, 260, ranges) * inland;
 }
 
 // x: height with `octaves` octaves, y: height with one octave less (what the
 // parent patch shows), both in metres above sea level.
 float2 height_at(int3 origin, float3 local, int octaves) {
-    Height_Sum s = {0, 0, 0, 0};
+    Height_Sum s = {0, 0, 0, 0, RIDGE_REST};
     float amp = 0.5, ridge_amp = 0.5, hill_amp = 0.5, mask_amp = 0.6, weight = 1;
     float previous = 0;
     for (int i = 0; i < min(octaves, MAX_OCTAVES); i++) {
@@ -129,6 +131,7 @@ float2 height_at(int3 origin, float3 local, int octaves) {
             s.mountain += ridge_amp * r * weight;
             weight = saturate(r * weight * 1.6);
             ridge_amp *= 0.5;
+            s.rest = RIDGE_REST * 2 * ridge_amp * weight;
         }
         if (i >= 9) {
             s.hill += hill_amp * octave(origin, local, i, 53u);

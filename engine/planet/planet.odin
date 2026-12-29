@@ -15,7 +15,7 @@ TILES_PER_FRAME :: 16
 SPLIT          :: 2.2  // split when closer than this many patch widths; below 2.02 neighbours crack
 MAX_HEIGHT     :: 9000.0
 SUN_SIZE       :: 0.00935 // width of a penumbra per metre between ground and shadow
-MAX_VOLUMES    :: 4
+MAX_VOLUMES    :: 6
 
 // Must match Patch in shaders/planet.slang.
 Patch :: struct {

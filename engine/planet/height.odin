@@ -5,6 +5,10 @@ import "core:math/linalg"
 
 UNITS       :: 256.0 // fixed-point units per metre
 MAX_OCTAVES :: 23
+// Ridge octaves only ever add height. Without this share of the missing ones,
+// mountains would be metres lower from afar and their shadows would grow as the
+// camera comes closer. Measured as the best fit at every level of detail.
+RIDGE_REST  :: 0.6
 
 @(private)
 hash3 :: #force_inline proc "contextless" (c: [3]i32, seed: u32) -> u32 {
@@ -79,6 +83,7 @@ height_at :: proc "contextless" (origin: [3]i32, local: [3]f32, octaves: int) ->
 			hill_amp *= 0.48
 		}
 	}
+	mountain += RIDGE_REST * 2 * ridge_amp * weight
 	base := land * 5200 + 150
 	inland := smoothstep(-100, 900, base)
 	ranges := smoothstep(0.02, 0.42, mask) * inland

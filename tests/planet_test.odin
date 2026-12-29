@@ -86,3 +86,26 @@ children_cover_parent :: proc(t: ^testing.T) {
 	distance := linalg.length(linalg.normalize(sum) - parent_dir) * RADIUS
 	testing.expectf(t, distance < 10, "children are centred %.2f m away from the parent", distance)
 }
+
+// Coarse ground must be as high as fine ground on average. If mountains rise as
+// detail comes in, their shadows creep over the slopes when the camera moves.
+@(test)
+coarse_ground_is_not_lower :: proc(t: ^testing.T) {
+	center := linalg.normalize([3]f64{2385498.566, 5578449.505, 1950640.514}) // among mountains
+	east := linalg.normalize(linalg.cross([3]f64{0, 0, 1}, center))
+	north := linalg.cross(center, east)
+	COUNT :: 4000
+	for octaves in ([?]int{14, 16, 18}) {
+		sum := 0.0
+		for i in 0 ..< COUNT {
+			r := 6000 * math.sqrt((f64(i) + 0.5) / COUNT) / RADIUS
+			s, c := math.sincos(f64(i) * 2.39996323)
+			d := linalg.normalize(center + (east * c + north * s) * r)
+			sum += planet.ground_height(RADIUS, d) - planet.ground_height(RADIUS, d, octaves)
+		}
+		// The last octave drawn is about this wide; without the correction the
+		// error is several times the limit.
+		wide := 4_194_304.0 / f64(int(1) << uint(octaves - 1))
+		testing.expectf(t, abs(sum / COUNT) < wide * 0.015, "%d octaves: %.2f m too low on average", octaves, sum / COUNT)
+	}
+}

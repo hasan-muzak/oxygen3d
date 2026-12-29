@@ -3,7 +3,7 @@
 #define OXYGEN_SHADOW
 #include "common.slang"
 
-static const int   CASCADES = 4;
+static const int   CASCADES = 6;
 static const float SHADOW_SIZE = 2048;
 static const float PENUMBRA = 0.00935;    // penumbra width per metre between blocker and receiver
 static const float MAX_BLUR = 20;         // widest filter radius in texels
@@ -36,6 +36,15 @@ float blocker_distance(Texture2DArray<float> map, Cascade c, int slice, float3 u
     return (map.Load(int4(texel, slice, 0)) - uvz.z) * c.info.y;
 }
 
+// The same for blockers close by, measured from the receiver's own slope. The map
+// stores one depth per texel, so without this a slope would shadow itself, or
+// need a bias so large that light leaks onto slopes the sun only grazes.
+float close_blocker(Texture2DArray<float> map, Cascade c, int slice, float3 uvz, float2 offset, float2 slope) {
+    float2 at = uvz.xy * SHADOW_SIZE;
+    int2 texel = int2(clamp(at + offset, 0.0, SHADOW_SIZE - 1));
+    return (map.Load(int4(texel, slice, 0)) - uvz.z) * c.info.y - dot(slope, float2(texel) + 0.5 - at);
+}
+
 float2 disk(int i, int count, float angle) {
     float r = sqrt((i + 0.5) / count), a = i * 2.39996323 + angle;
     return r * float2(cos(a), sin(a));
@@ -53,13 +62,13 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
     float nearest = 0;
     bool  first = true;
     float angle = noise * 2 * PI;
-    float slope = 1 - saturate(dot(normal, sun));
+    float facing = max(dot(normal, sun), 0.1);
     for (int i = 0; i < CASCADES; i++) {
         Cascade c = s.cascade[i];
         float texel = c.info.x;
-        float3 uvz = to_cascade(c, world + (normal * (0.6 + 1.6 * slope) + sun * 0.6) * texel);
+        float3 uvz = to_cascade(c, world + (normal * 0.4 + sun * 0.4) * texel);
         float edge = max(abs(uvz.x - 0.5), abs(uvz.y - 0.5));
-        if (edge > 0.485 - 0.02 * noise) continue; // noise hides the seam between cascades
+        if (edge > 0.485 - 0.04 * noise) continue; // noise hides the seam between cascades
         // Along the light it only reaches so far as well. Ground beyond that lacks
         // the blockers around it here, and belongs to a wider cascade.
         if (uvz.z < 0.01 * c.info.z || uvz.z > 0.99 * c.info.z) continue;
@@ -72,8 +81,10 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
             // Close blockers: the penumbra is under a texel wide.
             const int TAPS = 4;
             float lit = 0;
+            // Metres towards the sun per texel, along the receiver's plane.
+            float2 slope = -float2(dot(normal, c.x.xyz), dot(normal, c.y.xyz)) * (SHADOW_SIZE * texel * texel / facing);
             for (int k = 0; k < TAPS; k++) {
-                float d = blocker_distance(map, c, i, uvz, disk(k, TAPS, angle));
+                float d = close_blocker(map, c, i, uvz, disk(k, TAPS, angle), slope);
                 lit += d > 0 && d < SHARP * texel ? 0 : 1;
             }
             light = lit / TAPS;
