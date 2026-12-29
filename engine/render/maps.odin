@@ -3,14 +3,18 @@ package render
 import "../gpu"
 import "../heightmap"
 import "../planet"
+import "core:encoding/json"
 import "core:fmt"
 import "core:mem"
+import "core:os"
+import "core:path/filepath"
 import "core:slice"
 
 // A height map file and where to put it.
 Map_File :: struct {
 	path:      string,
 	placement: planet.Placement,
+	layers:    [planet.Layer]string, // files, see planet.Layer; empty for none
 }
 
 // Height maps in memory that the CPU and the GPU share. Outlives the renderer,
@@ -20,13 +24,45 @@ Maps :: struct {
 	values: gpu.Buffer,
 }
 
+// Reads the description of a world: how large and high it is, and the files that
+// lie next to it. See worlds/convert.py. Lives in the temporary allocator.
+load_world :: proc(path: string, center: [3]f64) -> (file: Map_File, problem: string) {
+	World :: struct {
+		size, low, high:            f64,
+		height, level, cover, water: string,
+	}
+	text, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return {}, fmt.tprintf("cannot read %s (%v)", path, err)
+	w: World
+	if wrong := json.unmarshal(text, &w, allocator = context.temp_allocator); wrong != nil {
+		return {}, fmt.tprintf("%s: %v", path, wrong)
+	}
+	if w.height == "" do return {}, fmt.tprintf("%s names no height map", path)
+	beside :: proc(path, name: string) -> string {
+		if name == "" do return ""
+		joined, _ := filepath.join({filepath.dir(path), name}, context.temp_allocator)
+		return joined
+	}
+	return {
+		path = beside(path, w.height),
+		placement = {center = center, size = w.size, low = w.low, high = w.high, fade = 0.05, detail = 1},
+		layers = {.Level = beside(path, w.level), .Cover = beside(path, w.cover), .Flow = beside(path, w.water)},
+	}, ""
+}
+
 // `problem` is empty on success and lives in the temporary allocator.
 load_maps :: proc(files: []Map_File) -> (maps: Maps, problem: string) {
 	if len(files) > planet.MAX_MAPS do return {}, fmt.tprintf("at most %d height maps fit", planet.MAX_MAPS)
 	images := make([]heightmap.Image, len(files))
+	levels := make([]heightmap.Image, len(files))
+	bytes := make([][2][]byte, len(files)) // cover and flow
 	defer {
 		for &image in images do heightmap.destroy(&image)
+		for &image in levels do heightmap.destroy(&image)
+		for pair in bytes do for b in pair do delete(b)
 		delete(images)
+		delete(levels)
+		delete(bytes)
 	}
 	words := 0
 	for file, i in files {
@@ -44,18 +80,43 @@ load_maps :: proc(files: []Map_File) -> (maps: Maps, problem: string) {
 				return {}, fmt.tprintf("%s: reaches from %.0f m to %.0f m; its values run from %g to %g", file.path, min(a, b), max(a, b), low, high)
 			}
 		}
-		append(&maps.list, m)
 		size, _ := planet.map_words(image.width, image.height, bits)
 		words += size
+		if name := file.layers[.Level]; name != "" {
+			levels[i], problem = heightmap.load(name)
+			if problem != "" do return {}, problem
+			if levels[i].width != image.width || levels[i].height != image.height || (levels[i].whole == nil) != (image.whole == nil) {
+				return {}, fmt.tprintf("%s must have the size and the type of %s", name, file.path)
+			}
+			m.layers.x = i32(words)
+			words += size
+		}
+		for layer, k in ([2]planet.Layer{.Cover, .Flow}) {
+			name := file.layers[layer]
+			if name == "" do continue
+			err: os.Error
+			bytes[i][k], err = os.read_entire_file(name, context.allocator)
+			if err != nil do return {}, fmt.tprintf("cannot read %s (%v)", name, err)
+			w, h := image.width / 2, image.height / 2
+			if len(bytes[i][k]) != w * h * 4 do return {}, fmt.tprintf("%s must hold %d x %d values of 4 bytes", name, w, h)
+			m.layers[1 + k] = i32(words)
+			size, _ = planet.map_words(w, h, 8)
+			words += size
+		}
+		append(&maps.list, m)
 		if words > int(max(i32)) do return {}, "the height maps are too large together"
 	}
 	if len(files) == 0 do return
 	maps.values = gpu.create_buffer("height maps", words * 4, true)
 	values := map_values(&maps)
 	for m, i in maps.list {
-		target := raw_data(values[m.origin.w:])
-		if images[i].whole != nil do mem.copy(target, raw_data(images[i].whole), slice.size(images[i].whole))
-		else do mem.copy(target, raw_data(images[i].real), slice.size(images[i].real))
+		put :: proc(target: []u32, image: heightmap.Image) {
+			if image.whole != nil do mem.copy(raw_data(target), raw_data(image.whole), slice.size(image.whole))
+			else do mem.copy(raw_data(target), raw_data(image.real), slice.size(image.real))
+		}
+		put(values[m.origin.w:], images[i])
+		if m.layers.x > 0 do put(values[m.layers.x:], levels[i])
+		for b, k in bytes[i] do if b != nil do mem.copy(&values[m.layers[1 + k]], raw_data(b), len(b))
 		planet.build_map_mips(m, values)
 	}
 	return

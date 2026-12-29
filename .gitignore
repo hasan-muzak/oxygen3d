@@ -4,3 +4,4 @@ tools/dl/
 .DS_Store
 *.dSYM/
 captures/
+worlds/*/data/

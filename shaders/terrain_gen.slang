@@ -72,6 +72,31 @@ float3 land_color(float h, float slope, float latitude, float variation) {
     return c;
 }
 
+#ifdef MAPS
+// The same from what a world says about its ground. `cover` is forest, moisture,
+// cold and sand.
+float3 cover_color(float h, float slope, float4 cover, float variation) {
+    float3 sand   = float3(0.42, 0.34, 0.22);
+    float3 dry    = float3(0.165, 0.140, 0.060);
+    float3 meadow = float3(0.062, 0.095, 0.022);
+    float3 leaves = float3(0.026, 0.046, 0.011);
+    float3 needle = float3(0.018, 0.033, 0.014);
+    float3 heath  = float3(0.120, 0.105, 0.062);
+    float3 rock   = float3(0.170, 0.150, 0.128);
+    float3 snow   = float3(0.80, 0.83, 0.87);
+
+    float cold = cover.z + variation * 0.035;
+    float3 c = lerp(dry, meadow, smoothstep(0.15, 0.55, cover.y + variation * 0.12));
+    c = lerp(c, heath, smoothstep(0.58, 0.74, cold));
+    c = lerp(c, lerp(leaves, needle, smoothstep(0.50, 0.62, cold)), smoothstep(0.25, 0.65, cover.x + variation * 0.15));
+    c *= 1 + 0.25 * variation;
+    c = lerp(c, sand, smoothstep(0.25, 0.6, cover.w + variation * 0.1));
+    c = lerp(c, rock * (1 + 0.3 * variation), smoothstep(0.30, 0.55, slope + variation * 0.10));
+    c = lerp(c, snow, smoothstep(0.80, 0.88, cold) * smoothstep(0.62, 0.38, slope + variation * 0.08));
+    return c;
+}
+#endif
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void gen_surface(uint3 id : SV_DispatchThreadID) {
@@ -97,7 +122,13 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
         float3 local = (here - up * h) + q.snap.xyz;
         float variation = octave(q.origin.xyz, local, min(q.origin.w, 12), 71u)
                         + 0.5 * octave(q.origin.xyz, local, min(q.origin.w + 1, 17), 73u);
-        color = land_color(h, 1 - dot(n, up) * dot(n, up), up.z, variation);
+        float slope = 1 - dot(n, up) * dot(n, up);
+        color = land_color(h, slope, up.z, variation);
+#ifdef MAPS
+        float weight;
+        float4 cover = cover_at(q.origin.xyz, local, q.origin.w + 2, weight);
+        if (weight > 0) color = lerp(color, cover_color(h, slope, cover, variation), weight);
+#endif
     }
     normals[texel] = float4(n * 0.5 + 0.5, 0);
     albedos[texel] = float4(sqrt(color), h <= 0 ? 1 : 0);

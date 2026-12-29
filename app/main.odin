@@ -41,6 +41,8 @@ Options :: struct {
 	map_low:       f64    `usage:"Height of the lowest value above the sea in metres (default: that of the ground there)."`,
 	map_fade:      f64    `usage:"Share of the map that blends into the ground around it (default 0.15)."`,
 	map_detail:    f64    `usage:"Roughness added below the size of a map pixel (default 1, 0 for none)."`,
+	world:         string `usage:"Folder of a world made with worlds/convert.py; the sea is around it."`,
+	place:         string `usage:"Where to start in the world: how far east and south, from 0 to 1, such as 0.4,0.6."`,
 	only_map:      bool   `usage:"Sea around the height map instead of procedural ground."`,
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
@@ -111,6 +113,9 @@ find_start :: proc() -> (direction, heading: [3]f64) {
 	return
 }
 
+// Where --world lies: 41 degrees north, 29 degrees east.
+WORLD_CENTER := linalg.normalize([3]f64{0.660087, 0.365894, 0.656059})
+
 // Default for --map-low.
 GROUND_LEVEL :: -1e9
 
@@ -150,6 +155,25 @@ make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera, sun: 
 		heading = linalg.normalize([3]f64{0, 0, 1} - center * center.z)
 		direction = linalg.normalize(center - heading * (o.map_size * 1000 * 0.4 / render.EARTH_RADIUS))
 		heading = linalg.normalize(heading - direction * linalg.dot(heading, direction))
+	}
+	if o.world != "" {
+		// Spots are given on the map; the height map lies flat on the ground there.
+		spot := [2]f64{0.47, 0.80}
+		if o.place != "" {
+			east, _, south := strings.partition(o.place, ",")
+			a, a_ok := strconv.parse_f64(strings.trim_space(east))
+			b, b_ok := strconv.parse_f64(strings.trim_space(south))
+			if !a_ok || !b_ok {
+				fmt.eprintln("--place needs two numbers, such as 0.4,0.6")
+				os.exit(1)
+			}
+			spot = {a, b}
+		}
+		size := len(g.maps) > 0 ? f64(g.maps[0].east.w) * 2 : 0
+		north := linalg.normalize([3]f64{0, 0, 1} - WORLD_CENTER * WORLD_CENTER.z)
+		east := linalg.cross(north, WORLD_CENTER)
+		direction = linalg.normalize(WORLD_CENTER + (east * (spot.x - 0.5) + north * (0.5 - spot.y)) * (size / render.EARTH_RADIUS))
+		heading = linalg.normalize(north - direction * linalg.dot(north, direction))
 	}
 	switch o.view {
 	case "high":  altitude, pitch = 12_000, -12
@@ -413,7 +437,7 @@ main :: proc() {
 
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
-	settings.procedural = !o.only_map
+	settings.procedural = !o.only_map && o.world == ""
 	settings.atmosphere = !o.no_atmosphere
 	settings.shadows = !o.no_shadows
 	settings.anti_aliasing = o.aa
@@ -439,11 +463,19 @@ main :: proc() {
 	r := new(render.Renderer)
 	if !gpu.init(layer, "build/shaders") do os.exit(1)
 	maps: render.Maps
-	if o.map_file != "" && settings.terrain {
+	if o.world != "" && settings.terrain {
+		file, problem := render.load_world(fmt.tprintf("%s/world.json", o.world), WORLD_CENTER)
+		if problem == "" do maps, problem = render.load_maps({file})
+		if problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		settings.maps = &maps
+	} else if o.map_file != "" && settings.terrain {
 		center, level := find_plain(o.map_size * 1000)
 		low := o.map_low == GROUND_LEVEL ? (o.only_map ? 0 : level) : o.map_low
 		problem: string
-		maps, problem = render.load_maps({{o.map_file, {
+		maps, problem = render.load_maps({{path = o.map_file, placement = {
 			center = center, size = o.map_size * 1000, low = low, high = low + o.map_height,
 			fade = o.map_fade, detail = o.map_detail,
 		}}})

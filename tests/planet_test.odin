@@ -60,8 +60,8 @@ gpu_and_cpu_agree_on_height_maps :: proc(t: ^testing.T) {
 	center := linalg.normalize([3]f64{2385498.566, 5578449.505, 1950640.514})
 	north := linalg.normalize([3]f64{0.3, -0.2, 1})
 	maps, problem := render.load_maps({
-		{"tests/maps/small.r16", {center = center, size = 90_000, high = 2600, fade = 0.3, detail = 1}},
-		{"tests/maps/small.r32", {center = center + {0.002, 0, 0}, north = north, size = 7_000, low = -200, high = 1500, fade = 0.2, detail = 0.5}},
+		{path = "tests/maps/small.r16", placement = {center = center, size = 90_000, high = 2600, fade = 0.3, detail = 1}},
+		{path = "tests/maps/small.r32", placement = {center = center + {0.002, 0, 0}, north = north, size = 7_000, low = -200, high = 1500, fade = 0.2, detail = 0.5}},
 	})
 	if !testing.expect(t, problem == "", problem) do return
 	defer render.destroy_maps(&maps)
