@@ -20,13 +20,31 @@ saves it to `captures/view.txt`, to show the same picture again;
     ./build/oxygen --view=orbit                # ground, high or orbit
     ./build/oxygen --bench=300                 # GPU times, no window
     ./build/oxygen --shot=out.png              # picture, no window
+    ./build/oxygen --shot=out.png --frames=60  # a row of pictures, to look for flicker
 
 The picture is drawn at 67% resolution and upscaled over several frames.
 `--scale` changes that, `--aa=Off` turns it off, and `--aa=Vendor` uses MetalFX,
 which is sharper when nothing moves but costs over twice as much.
 
-There is no sky, sun, light, shadow or water at the moment. The ground and the models
-show their plain colours before a black background.
+## Sun, sky and light
+
+The sun stands where it does on the Earth at the date, time and place that are set. Sky,
+haze, dusk and the light in the shade follow from the air it shines through. Light is in
+real units and the exposure adapts by itself.
+
+    ./build/oxygen --time=18:50 --date=2026-06-21      # local time
+    ./build/oxygen --time=6:00 --time-speed=600        # ten minutes per second
+    ./build/oxygen --haze=5000                         # see 5 km through morning mist
+    ./build/oxygen --quality=Ultra                     # Low, Medium, High, Ultra, Cinematic
+
+F5 opens the settings: time, place, sun, air, exposure, shadow distance and quality, all of
+which change the picture at once. Save writes them to `captures/environment.json`, or to the file given
+with `--environment=`. "Look inside", or `--show=` followed by a name, shows one part
+alone, such as `Sunlight`, `Skylight`, `Transmittance`, `Rayleigh`, `Mie`, `Multiple`, `Air`, `Cascades`,
+`Shadow_Map`, `Exposure` or `Tables`. `--no-shadows` and `--no-outdoors` turn things off.
+
+Nights are black: there is no moon and there are no stars yet. Clouds and water are missing as well.
+[docs/outdoor-lighting.md](docs/outdoor-lighting.md) explains how it works and what it costs.
 
 ## Height maps
 
@@ -125,11 +143,12 @@ GPU's work; passes overlap, so they can add up to more. Build with
 | Path             | Contents                                                    |
 |------------------|-------------------------------------------------------------|
 | `engine/gpu`     | GPU layer; the only place that knows Metal                  |
+| `engine/environment` | Date, place, sun and air; knows nothing about the GPU  |
 | `engine/planet`  | Planet quadtree, tile streaming, ground height on the CPU   |
 | `engine/heightmap` | Height map file readers                                   |
-| `engine/render`  | Frame, terrain, models and temporal modules                 |
+| `engine/render`  | Frame, terrain, models, air, light, shadows, exposure       |
 | `engine/profile` | Timings, counters, hitches, traces and reports              |
-| `engine/overlay` | The profiler on screen                                      |
+| `engine/overlay` | The profiler and the settings on screen                     |
 | `shaders`        | Slang shaders, compiled to `build/shaders`                  |
 | `app`            | Viewer                                                      |
 
