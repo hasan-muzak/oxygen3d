@@ -41,7 +41,7 @@ terrain_init :: proc(t: ^Terrain, radius: f64, atmosphere: bool) -> bool {
 	t.scratch = gpu.create_buffer("terrain scratch", BORDER * BORDER * size_of(f32) * MAX_BATCH, false)
 
 	Q :: planet.QUADS
-	t.index_count = Q * Q * 6
+	t.index_count = Q * Q * 6 + 4 * Q * 6
 	t.indices = gpu.create_buffer("terrain indices", t.index_count * size_of(u16), true)
 	out := ([^]u16)(t.indices.mapped)
 	n := 0
@@ -56,6 +56,26 @@ terrain_init :: proc(t: ^Terrain, radius: f64, atmosphere: bool) -> bool {
 			}
 		}
 	}
+
+	// Skirts: walk the edge counter-clockwise, facing outwards.
+	for k in 0 ..< 4 * Q {
+		edge :: proc(k: int) -> u16 {
+			along := k % Q
+			switch (k / Q) % 4 {
+			case 0: return u16(along)
+			case 1: return u16(along * (Q + 1) + Q)
+			case 2: return u16(Q * (Q + 1) + Q - along)
+			}
+			return u16((Q - along) * (Q + 1))
+		}
+		a, b := edge(k), edge(k + 1)
+		sa, sb := u16((Q + 1) * (Q + 1) + k), u16((Q + 1) * (Q + 1) + (k + 1) % (4 * Q))
+		for i in ([6]u16{b, a, sa, b, sa, sb}) {
+			out[n] = i
+			n += 1
+		}
+	}
+	assert(n == t.index_count)
 
 	t.gen_height = gpu.create_compute_pipeline("terrain_gen", "gen_height", {11, 11, 1}) or_return
 	t.gen_surface_height = gpu.create_compute_pipeline("terrain_gen", "gen_surface_height", {8, 8, 1}) or_return

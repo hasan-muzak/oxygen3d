@@ -23,7 +23,18 @@ struct Varyings {
 [shader("vertex")]
 Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Patch q = patches[instance];
-    int2 v = int2(vertex % (QUADS + 1), vertex / (QUADS + 1));
+    int2 v;
+    float skirt = 0;
+    const uint GRID = (QUADS + 1) * (QUADS + 1);
+    if (vertex < GRID) {
+        v = int2(vertex % (QUADS + 1), vertex / (QUADS + 1));
+    } else {
+        // Skirts hang below the patch edge, counter-clockwise from the corner,
+        // and cover hairline gaps between neighbouring patches.
+        int side = int(vertex - GRID) / int(QUADS), along = int(vertex - GRID) % int(QUADS), q = int(QUADS);
+        v = side == 0 ? int2(along, 0) : side == 1 ? int2(q, along) : side == 2 ? int2(q - along, q) : int2(0, q - along);
+        skirt = 0.01;
+    }
     float2 h = heights.Load(int4(v, q.info.y, 0)).xy;
 
     // LOD distance is measured to the bare sphere raised to the ground under the
@@ -41,7 +52,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float3 a = patch_offset(q, float2(v - step) / float(QUADS) * 2 - 1);
     float3 b = patch_offset(q, float2(v + step) / float(QUADS) * 2 - 1);
     float3 parent_offset = 0.5 * (a + b);
-    float height = max(0, lerp(h.x, h.y, morph));
+    float height = max(0, lerp(h.x, h.y, morph)) - skirt * q.angles.z * q.angles.w;
     float3 world = q.center.xyz + lerp(offset, parent_offset, morph) * q.angles.w + up * height;
 
     Varyings o;
