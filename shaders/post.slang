@@ -84,8 +84,16 @@ float4 fragment_main(Screen i) : SV_Target {
     int3 pixel = int3(int2(i.uv * float2(frame.size.xy)), 0);
     color = apply_atmosphere(color, depth.Load(pixel), i.uv);
 #endif
-    color = agx(color * frame.sun_color.w);
+#if !PREEXPOSED
+    color *= frame.sun_color.w;
+#endif
+#if !TONEMAP
+    // Bounded, so the sun cannot flicker through the temporal filter.
+    return float4(min(color, 64), 1);
+#else
+    color = agx(color);
     // Sub-LSB noise hides banding in smooth skies.
     float n = frac(52.9829189 * frac(dot(i.position.xy, float2(0.06711056, 0.00583715))));
     return float4(color + (n - 0.5) / 255, 1);
+#endif
 }

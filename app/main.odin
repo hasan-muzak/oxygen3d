@@ -18,7 +18,7 @@ import mu "vendor:microui"
 import "vendor:sdl3"
 
 Options :: struct {
-	shot:          string `usage:"Render without a window and save a PNG here."`,
+	shot:          string `usage:"Render without a window and save a PNG or BMP here."`,
 	bench:         int    `usage:"Render this many frames without a window and print GPU times."`,
 	report:        string `usage:"Save the --bench results here as JSON."`,
 	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,
@@ -32,10 +32,11 @@ Options :: struct {
 	sun:           f64    `usage:"Sun height above the horizon in degrees (default 28)."`,
 	width:         int    `usage:"Output width in pixels without a window (default 2560)."`,
 	height:        int    `usage:"Output height in pixels without a window (default 1440)."`,
-	scale:         f64    `usage:"Internal resolution scale (default 1)."`,
+	scale:         f64    `usage:"Internal resolution scale (default 0.67, or 1 without temporal filtering)."`,
 	no_terrain:    bool   `usage:"Turn the planet surface off."`,
 	no_atmosphere: bool   `usage:"Turn sky and aerial perspective off."`,
 	no_shadows:    bool   `usage:"Turn sun shadows off."`,
+	no_temporal:   bool   `usage:"Turn temporal anti-aliasing and upscaling off."`,
 }
 
 // A camera that walks around a sphere: heading stays tangent to the ground.
@@ -139,7 +140,8 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		gpu.begin_frame()
 		render.render(r, view, sun, target)
 		gpu.end_frame()
-		if settled > 4 && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0)) do break
+		// Temporal filtering needs a while to converge on a still picture.
+		if settled > (o.no_temporal ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0)) do break
 	}
 	if !o.no_terrain {
 		fmt.printfln("streaming: %d frames, %d tiles in use, %d waiting, %d patches, %d triangles", settled,
@@ -188,7 +190,8 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		path := strings.clone_to_cstring(o.shot, context.temp_allocator)
 		surface := sdl3.CreateSurfaceFrom(c.int(o.width), c.int(o.height), .BGRX32, raw_data(pixels), c.int(o.width * 4))
 		defer sdl3.DestroySurface(surface)
-		if !sdl3.SavePNG(surface, path) {
+		saved := strings.has_suffix(o.shot, ".bmp") ? sdl3.SaveBMP(surface, path) : sdl3.SavePNG(surface, path)
+		if !saved {
 			fmt.eprintln("could not write", o.shot)
 			return false
 		}
@@ -290,6 +293,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				{"terrain", &settings.terrain},
 				{"atmosphere", &settings.atmosphere},
 				{"shadows", &settings.shadows},
+				{"temporal AA", &settings.temporal},
 			})
 		}
 		gpu.end_frame()
@@ -315,14 +319,15 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 }
 
 main :: proc() {
-	o := Options{sun = 28, width = 2560, height = 1440, scale = 1, view = "ground"}
+	o := Options{sun = 28, width = 2560, height = 1440, view = "ground"}
 	flags.parse_or_exit(&o, os.args, .Unix)
 
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
 	settings.atmosphere = !o.no_atmosphere
 	settings.shadows = !o.no_shadows
-	settings.render_scale = f32(o.scale)
+	settings.temporal = !o.no_temporal
+	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.no_temporal ? 1 : settings.render_scale
 
 	headless := o.shot != "" || o.bench > 0
 	window: ^sdl3.Window

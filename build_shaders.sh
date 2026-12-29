@@ -21,6 +21,11 @@ compile shadow_range shadow_range
 for a in 0 1; do for s in 0 1; do
 	compile terrain "terrain_a${a}_s$s" -DATMOSPHERE=$a -DSHADOWS=$s
 done; done
-compile post post -DATMOSPHERE=1
-compile post post_plain -DATMOSPHERE=0
+compile motion motion
+# Without temporal filtering one pass does everything; with it, it is split in two.
+compile post post -DATMOSPHERE=1 -DTONEMAP=1 -DPREEXPOSED=0
+compile post post_plain -DATMOSPHERE=0 -DTONEMAP=1 -DPREEXPOSED=0
+compile post composite -DATMOSPHERE=1 -DTONEMAP=0 -DPREEXPOSED=0
+compile post composite_plain -DATMOSPHERE=0 -DTONEMAP=0 -DPREEXPOSED=0
+compile post tonemap -DATMOSPHERE=0 -DTONEMAP=1 -DPREEXPOSED=1
 for p in $pids; do wait "$p"; done

@@ -13,6 +13,7 @@ Format :: enum {
 	RGBA8,
 	BGRA8,
 	RGB10A2,
+	RG16F,
 	RG32F,
 	RGBA16F,
 	D32F,
@@ -87,6 +88,11 @@ Render_Pipeline :: struct {
 	native:      rawptr,
 	depth_state: rawptr,
 	cull:        Cull,
+}
+
+// Rebuilds a sharp image from jittered frames. A backend may not have one.
+Upscaler :: struct {
+	native: rawptr,
 }
 
 Bindings :: struct {

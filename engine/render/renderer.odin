@@ -18,6 +18,7 @@ Settings :: struct {
 	terrain:      bool,
 	atmosphere:   bool,
 	shadows:      bool,
+	temporal:     bool, // anti-aliasing, and upscaling when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
 	exposure:     f32,
 }
@@ -26,7 +27,8 @@ DEFAULT_SETTINGS :: Settings {
 	terrain      = true,
 	atmosphere   = true,
 	shadows      = true,
-	render_scale = 1,
+	temporal     = true,
+	render_scale = 0.67,
 	exposure     = 9,
 }
 
@@ -48,6 +50,9 @@ Frame_Constants :: struct {
 	planet:        [4]f32,
 	ground_center: [4]f32,
 	size:          [4]u32,
+	previous:      matrix[4, 4]f32,
+	camera_step:   [4]f32,
+	jitter:        [4]f32,
 }
 
 Renderer :: struct {
@@ -59,6 +64,7 @@ Renderer :: struct {
 	atmosphere: Atmosphere, // empty when off
 	terrain:    Terrain,    // empty when off
 	shadows:    Shadows,    // empty when off
+	temporal:   Temporal,   // empty when off
 	frame:      u32,
 }
 
@@ -67,6 +73,8 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	// Shares of a 60 FPS frame on an M1 Pro; the overlay marks what goes over.
 	profile.set_budget("scene", 4)
 	profile.set_budget("post", 1.5)
+	profile.set_budget("composite", 1.5)
+	profile.set_budget("upscale", 3.5)
 	profile.set_budget("atmosphere view", 0.5)
 	profile.set_budget("terrain tiles", 1)
 	profile.set_budget("shadow range", 0.5)
@@ -76,8 +84,9 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
 	if settings.terrain do terrain_init(&r.terrain, EARTH_RADIUS, settings) or_return
 	if settings.shadows do shadows_init(&r.shadows) or_return
+	if settings.temporal do temporal_init(&r.temporal, settings.atmosphere) or_return
 	r.post = gpu.create_render_pipeline({
-		shader   = settings.atmosphere ? "post" : "post_plain",
+		shader   = settings.temporal ? "tonemap" : settings.atmosphere ? "post" : "post_plain",
 		vertex   = "vertex_main",
 		fragment = "fragment_main",
 		color    = .BGRA8,
@@ -90,6 +99,7 @@ destroy :: proc(r: ^Renderer) {
 	atmosphere_destroy(&r.atmosphere)
 	terrain_destroy(&r.terrain)
 	shadows_destroy(&r.shadows)
+	temporal_destroy(&r.temporal)
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
 	gpu.destroy_render_pipeline(&r.post)
@@ -101,7 +111,14 @@ destroy :: proc(r: ^Renderer) {
 resize_targets :: proc(r: ^Renderer, output: gpu.Texture) {
 	w := max(1, int(f32(output.desc.width) * r.settings.render_scale + 0.5))
 	h := max(1, int(f32(output.desc.height) * r.settings.render_scale + 0.5))
-	if r.scene.native != nil && r.scene.desc.width == w && r.scene.desc.height == h do return
+	fits := r.scene.native != nil && r.scene.desc.width == w && r.scene.desc.height == h
+	if r.settings.temporal {
+		out := r.temporal.resolved.desc
+		if !fits || out.width != output.desc.width || out.height != output.desc.height {
+			if !temporal_resize(&r.temporal, w, h, output.desc.width, output.desc.height) do panic("cannot create the upscaler")
+		}
+	}
+	if fits do return
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
 	r.scene = gpu.create_texture({label = "scene", width = w, height = h, format = .RGBA16F, usage = {.Sampled, .Target}})
@@ -130,15 +147,26 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	tx := ty * aspect
 	x, y, f := camera.right / tx, camera.up / ty, camera.forward
 
+	// Shift the image by part of a pixel, a different part every frame.
+	shift, clip_shift: [2]f32
+	if r.settings.temporal {
+		shift = jitter(r.frame, r.settings.render_scale)
+		clip_shift = {2 * shift.x / f32(r.scene.desc.width), -2 * shift.y / f32(r.scene.desc.height)}
+	}
+	t := &r.temporal
+	moved := camera.position - t.previous_eye
+	if linalg.length(moved) > max(100, (altitude - ground) * 0.5) do t.restart = true
+
 	horizon := math.sqrt(max(0, altitude * (2 * EARTH_RADIUS + altitude)))
+	still := matrix[4, 4]f32{
+		f32(x.x), f32(x.y), f32(x.z), 0,
+		f32(y.x), f32(y.y), f32(y.z), 0,
+		0, 0, 0, NEAR,
+		f32(f.x), f32(f.y), f32(f.z), 0,
+	}
 	constants := Frame_Constants {
 		// Reversed infinite projection; the camera sits at the origin.
-		view_proj = {
-			f32(x.x), f32(x.y), f32(x.z), 0,
-			f32(y.x), f32(y.y), f32(y.z), 0,
-			0, 0, 0, NEAR,
-			f32(f.x), f32(f.y), f32(f.z), 0,
-		},
+		view_proj = still,
 		ray_x         = vec4(camera.right * tx, 0),
 		ray_y         = vec4(camera.up * ty, 0),
 		ray_z         = vec4(camera.forward, 0),
@@ -147,7 +175,22 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 		sun_color     = {1, 0.98, 0.95, r.settings.exposure},
 		planet        = {EARTH_RADIUS, ATMOSPHERE_TOP, f32(max(60_000, horizon * 1.4)), NEAR},
 		ground_center = vec4(-camera.position, EARTH_RADIUS + ground),
-		size          = {u32(r.scene.desc.width), u32(r.scene.desc.height), 0, r.frame},
+		size          = {u32(r.scene.desc.width), u32(r.scene.desc.height), r.settings.temporal ? r.frame : 0, r.frame},
+		previous      = t.previous,
+		camera_step   = vec4(moved, 0),
+		jitter        = {clip_shift.x, clip_shift.y, 0, 0},
+	}
+	if r.settings.temporal {
+		for column in 0 ..< 3 {
+			constants.view_proj[0, column] += clip_shift.x * still[3, column]
+			constants.view_proj[1, column] += clip_shift.y * still[3, column]
+		}
+		constants.ray_z.xyz -= clip_shift.x * constants.ray_x.xyz + clip_shift.y * constants.ray_y.xyz
+		if t.restart {
+			constants.previous = still
+			constants.camera_step = 0
+		}
+		t.previous, t.previous_eye = still, camera.position
 	}
 	frame := gpu.upload(&constants)
 
@@ -182,12 +225,29 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	if r.settings.terrain do terrain_draw(r, frame)
 	gpu.end_render()
 
-	gpu.begin_render("post", output, load = .Discard)
+	// Scene, then everything the atmosphere needs; see shaders/post.slang.
 	textures := [6]gpu.Texture{r.scene, r.depth, r.atmosphere.transmittance, r.atmosphere.multi, r.atmosphere.sky, r.atmosphere.froxels}
-	gpu.draw(r.post, {
+	compose := gpu.Bindings {
 		buffers  = {frame},
 		textures = textures[:r.settings.atmosphere ? 6 : 1],
 		samplers = {r.sampler},
-	}, 3)
+	}
+	if r.settings.temporal {
+		gpu.begin_render("composite", t.lit, load = .Discard)
+		gpu.draw(t.composite, compose, 3)
+		gpu.end_render()
+
+		gpu.begin_compute("motion")
+		gpu.dispatch(t.build_motion, {{frame}, {r.depth, t.motion}, {}},
+			{(r.scene.desc.width + 7) / 8, (r.scene.desc.height + 7) / 8, 1})
+		gpu.end_compute()
+
+		gpu.upscale(t.upscaler, t.lit, r.depth, t.motion, t.resolved, shift, t.restart)
+		t.restart = false
+		textures[0] = t.resolved
+		compose.textures = textures[:1]
+	}
+	gpu.begin_render("post", output, load = .Discard)
+	gpu.draw(r.post, compose, 3)
 	gpu.end_render()
 }

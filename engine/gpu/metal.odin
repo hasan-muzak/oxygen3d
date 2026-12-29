@@ -5,6 +5,7 @@ import "../profile"
 import NS "core:sys/darwin/Foundation"
 import CA "vendor:darwin/QuartzCore"
 import MTL "vendor:darwin/Metal"
+import MTLFX "vendor:darwin/MetalFX"
 import "core:fmt"
 import "core:mem"
 import "core:os"
@@ -25,6 +26,7 @@ Frame :: struct {
 	counters:   ^MTL.CounterSampleBuffer,
 	pass_names: [MAX_PASSES]string,
 	pass_render: [MAX_PASSES]bool,
+	pass_external: [MAX_PASSES]bool, // not ours to time
 	pass_count: int,
 	profile_index: u64,
 }
@@ -113,6 +115,7 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .RGBA8:   return .RGBA8Unorm
 	case .BGRA8:   return .BGRA8Unorm
 	case .RGB10A2: return .RGB10A2Unorm
+	case .RG16F:   return .RG16Float
 	case .RG32F:   return .RG32Float
 	case .RGBA16F: return .RGBA16Float
 	case .D32F:    return .Depth32Float
@@ -418,12 +421,26 @@ collect_stats :: proc(f: ^Frame) {
 		data := f.counters->resolveCounterRange({location = 0, length = NS.UInteger(f.pass_count * SAMPLES)})
 		if data != nil {
 			ticks := ([^]u64)(data->bytes())
+			latest: i64 // end of everything encoded so far
+			external := -1
 			for i in 0 ..< f.pass_count {
+				if f.pass_external[i] {
+					external = n
+					spans[n] = {f.pass_names[i], .Compute, latest, latest}
+					n += 1
+					continue
+				}
 				for stage in 0 ..< (f.pass_render[i] ? 2 : 1) {
 					a, b := ticks[i * SAMPLES + stage * 2], ticks[i * SAMPLES + stage * 2 + 1]
 					if b <= a || b == max(u64) do continue
 					kind: profile.Stage = !f.pass_render[i] ? .Compute : stage == 0 ? .Vertex : .Fragment
 					spans[n] = {f.pass_names[i], kind, i64(a) + to_cpu, i64(b) + to_cpu}
+					latest = max(latest, spans[n].end)
+					if external >= 0 && kind != .Vertex {
+						// Shading after the external pass has to wait for its result.
+						spans[external].end = max(spans[external].begin, spans[n].begin)
+						external = -1
+					}
 					n += 1
 				}
 			}
@@ -464,6 +481,7 @@ register_pass :: proc(name: string, render: bool) -> (index: int, timed: bool) {
 	index = f.pass_count
 	f.pass_names[index] = name
 	f.pass_render[index] = render
+	f.pass_external[index] = false
 	f.pass_count += 1
 	return index, true
 }
@@ -496,6 +514,58 @@ dispatch :: proc(p: Compute_Pipeline, b: Bindings, groups: [3]int) {
 end_compute :: proc() {
 	ctx.compute->endEncoding()
 	ctx.compute = nil
+}
+
+// ---------------------------------------------------------------- upscaling
+
+// Depth is reversed-Z; motion is previous minus current position in screen sizes.
+create_upscaler :: proc(color: Texture, depth: Format, motion, output: Texture) -> (u: Upscaler, ok: bool) {
+	if !MTLFX.TemporalScalerDescriptor.supportsDevice(ctx.device) {
+		fmt.eprintln("gpu: this device has no temporal upscaler")
+		return
+	}
+	d := MTLFX.TemporalScalerDescriptor.alloc()->init()
+	defer d->release()
+	d->setColorTextureFormat(native_format(color.desc.format))
+	d->setDepthTextureFormat(native_format(depth))
+	d->setMotionTextureFormat(native_format(motion.desc.format))
+	d->setOutputTextureFormat(native_format(output.desc.format))
+	d->setInputWidth(NS.UInteger(color.desc.width))
+	d->setInputHeight(NS.UInteger(color.desc.height))
+	d->setOutputWidth(NS.UInteger(output.desc.width))
+	d->setOutputHeight(NS.UInteger(output.desc.height))
+	d->setAutoExposureEnabled(false)
+	s := d->newTemporalScalerWithDevice(ctx.device)
+	if s == nil {
+		fmt.eprintfln("gpu: cannot upscale %dx%d to %dx%d", color.desc.width, color.desc.height, output.desc.width, output.desc.height)
+		return
+	}
+	s->setDepthReversed(true)
+	s->setMotionVectorScaleX(f32(color.desc.width))
+	s->setMotionVectorScaleY(f32(color.desc.height))
+	return {native = s}, true
+}
+
+destroy_upscaler :: proc(u: ^Upscaler) {
+	if u.native != nil do (^NS.Object)(u.native)->release()
+	u^ = {}
+}
+
+// `jitter` is how far the image was shifted this frame, in pixels right and down.
+upscale :: proc(u: Upscaler, color, depth, motion, output: Texture, jitter: [2]f32, restart: bool) {
+	s := (^MTLFX.TemporalScaler)(u.native)
+	s->setColorTexture((^MTL.Texture)(color.native))
+	s->setDepthTexture((^MTL.Texture)(depth.native))
+	s->setMotionTexture((^MTL.Texture)(motion.native))
+	s->setOutputTexture((^MTL.Texture)(output.native))
+	s->setJitterOffsetX(jitter.x)
+	s->setJitterOffsetY(jitter.y)
+	s->setReset(restart)
+
+	// The upscaler brings its own passes, so its time is worked out from the
+	// passes around it; see collect_stats.
+	if i, timed := register_pass("upscale", false); timed do frame().pass_external[i] = true
+	s->encodeToCommandBuffer(frame().cmd)
 }
 
 // Leave `color` empty for a depth-only pass. `layer` picks the slice of a depth array.

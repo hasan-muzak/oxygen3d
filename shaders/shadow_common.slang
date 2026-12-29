@@ -9,6 +9,9 @@ static const float PENUMBRA = 0.00935;    // penumbra width per metre between bl
 static const float MAX_BLUR = 20;         // widest filter radius in texels
 static const int   TILE = 8;              // texels per tile of the range map
 static const int   TILES = 256;
+// Distance bands overlap: the same blocker is a little nearer in one cascade
+// than in the next, and would otherwise fall between the two.
+static const float OVERLAP = 0.8;
 static const float SHARP = 2 / PENUMBRA;  // blockers closer than this many texels cast a sharp edge
 
 // Must match Cascade in engine/render/shadows.odin.
@@ -73,7 +76,7 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
             light = lit / TAPS;
             if (light <= 0) return 0;
         }
-        nearest = max(nearest, SHARP * texel);
+        nearest = max(nearest, OVERLAP * SHARP * texel);
 
         if (near_far.y > nearest) {
             const int SEARCH = 8, TAPS = 12;
@@ -98,7 +101,7 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
                 if (light <= 0) return 0;
             }
         }
-        nearest = farthest;
+        nearest = OVERLAP * farthest;
         first = false;
     }
     return light;

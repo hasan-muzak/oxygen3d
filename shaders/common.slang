@@ -15,6 +15,9 @@ struct Frame {
     float4   planet;        // x: radius (m), y: atmosphere top height (m), z: froxel far (m), w: near plane (m)
     float4   ground_center; // xyz: planet center relative to the camera (m), w: LOD reference radius (m)
     uint4    size;          // xy: render size, z: noise step, w: frame number
+    float4x4 previous_view_proj; // last frame's view_proj without jitter
+    float4   camera_step;   // xyz: camera movement since the last frame (m)
+    float4   jitter;        // xy: shift of this frame in clip space
 };
 
 float3 view_ray(Frame f, float2 uv) {
