@@ -1,6 +1,7 @@
 package render
 
 import "../gpu"
+import "core:fmt"
 
 // The G-buffer, and the pass that lights it. Everything that decides how bright a pixel
 // is comes together here, once per pixel.
@@ -24,6 +25,7 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	Roughness,
 	Occlusion,
 	Sun_Visible,   // after all shadows
+	Bounced,       // indirect light on surfaces: right what the surroundings add, left what they take away
 }
 
 // These are shown as they are, without exposure and tone mapping.
@@ -46,10 +48,17 @@ GBUFFER_COLORS  :: gpu.Format.RGBA8
 GBUFFER_NORMALS :: gpu.Format.RGB10A2
 
 @(private)
-lighting_init :: proc(l: ^Lighting, outdoors, weather: bool) -> bool {
-	l.light = gpu.create_compute_pipeline(!outdoors ? "lighting_unlit" : weather ? "lighting_weather" : "lighting", "light", {8, 8, 1}) or_return
-	if outdoors do l.find_sun = gpu.create_compute_pipeline(weather ? "sun_shadows_weather" : "sun_shadows", "find_sun", {8, 8, 1}) or_return
+lighting_init :: proc(l: ^Lighting, s: Settings) -> bool {
+	l.light = gpu.create_compute_pipeline(lighting_shader(s, false), "light", {8, 8, 1}) or_return
+	if s.outdoors do l.find_sun = gpu.create_compute_pipeline(s.weather ? "sun_shadows_weather" : "sun_shadows", "find_sun", {8, 8, 1}) or_return
 	return true
+}
+
+// The variant that knows of the features that are on.
+@(private)
+lighting_shader :: proc(s: Settings, debug: bool) -> string {
+	if !s.outdoors do return "lighting_unlit"
+	return fmt.tprintf("lighting%s%s%s", debug ? "_debug" : "", s.weather ? "_weather" : "", s.indirect ? "_indirect" : "")
 }
 
 @(private)
@@ -98,13 +107,13 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 
 	p := l.light
 	if r.debug != .None {
-		if l.debug.native == nil do l.debug, _ = gpu.create_compute_pipeline(r.settings.weather ? "lighting_debug_weather" : "lighting_debug", "light", {8, 8, 1})
+		if l.debug.native == nil do l.debug, _ = gpu.create_compute_pipeline(lighting_shader(r.settings, true), "light", {8, 8, 1})
 		if l.debug.native != nil do p = l.debug
 	}
 	a, s := &r.atmosphere, &r.sky_light
 	// Same order as the declarations in shaders/lighting.slang; the last ones are for debug views.
 	buffers: [dynamic; 8]gpu.Buffer_Slice
-	textures: [dynamic; 20]gpu.Texture
+	textures: [dynamic; 24]gpu.Texture
 	append(&buffers, frame, air, gpu.Buffer_Slice{buffer = r.exposure.state}, gpu.Buffer_Slice{buffer = s.harmonics})
 	append(&textures, r.depth, l.colors, l.normals, r.scene, l.sun_visible, a.transmittance, a.multiple, a.irradiance, a.sky_view,
 		s.mirror, a.light, a.through)
@@ -112,11 +121,18 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 		append(&buffers, w.constants)
 		append(&textures, c.history[c.current][0], c.history[c.current][1])
 	}
+	samplers_of_light := samplers[:1]
+	if r.settings.indirect {
+		n := &r.indirect
+		append(&buffers, n.constants)
+		append(&textures, n.heights, n.probes[0], n.probes[1], n.probes[2])
+		samplers_of_light = samplers[:2]
+	}
 	if p.native != l.light.native {
 		append(&buffers, shadows, gpu.Buffer_Slice{buffer = r.exposure.histogram})
 		append(&textures, maps)
 	}
 	gpu.begin_compute("lighting")
-	gpu.dispatch(p, {buffers[:], textures[:], {r.sampler}}, size)
+	gpu.dispatch(p, {buffers[:], textures[:], samplers_of_light}, size)
 	gpu.end_compute()
 }

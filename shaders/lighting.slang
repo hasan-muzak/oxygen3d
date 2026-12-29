@@ -5,6 +5,9 @@
 #if WEATHER
 #include "clouds_common.slang"
 #endif
+#if INDIRECT
+#include "indirect_common.slang"
+#endif
 #if DEBUG
 #include "shadow_common.slang"
 #endif
@@ -16,6 +19,9 @@ StructuredBuffer<Exposure> exposure;
 StructuredBuffer<float4>   harmonics;
 #if WEATHER
 ConstantBuffer<Weather>    weather;
+#endif
+#if INDIRECT
+ConstantBuffer<Relief>     relief;
 #endif
 #if DEBUG
 ConstantBuffer<Shadows>    shadows;
@@ -39,11 +45,18 @@ Texture3D<float4>       air_through;
 Texture2D<float4>       clouds;
 Texture2D<float2>       cloud_places;
 #endif
+#if INDIRECT
+Texture2DArray<float>   relief_heights;
+Texture3D<float4>       probes[3];
+#endif
 #if DEBUG
 Texture2DArray<float>   shadow_maps;
 #endif
 #endif
 SamplerState            linear_clamp;
+#if INDIRECT
+SamplerState            tiling;
+#endif
 
 #if !UNLIT
 static const float BRIGHTEST = 2000;  // times the exposure; more would drown the temporal filter
@@ -105,6 +118,7 @@ struct Lit {
     float3 sun;    // illuminance on a plane that faces it, after shadows (lux)
     float3 sky;    // on the surface (lux)
     float3 color;  // luminance that leaves the surface
+    float3 bounced; // what the surroundings add to `sky`, or take away (lux)
     float  height;
 };
 
@@ -115,6 +129,7 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
     // The sun stands lower or higher over the horizon of far-away places.
     float there = clamp(((R + h) * mu_s + distance * dot(d, l)) / (R + at), -1, 1);
     Lit o;
+    o.bounced = 0;
     o.height = at;
     o.sun = frame.sun_color.rgb * transmittance_to_sun(air, transmittance, linear_clamp, at, there) * visible;
 
@@ -132,6 +147,15 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
         plane = sky_on_plane(harmonics, s.normal) * scale;
         back = sky_on_plane(harmonics, -s.normal) * scale;
         seen = sky_in_mirror(mirror, linear_clamp, r, s.roughness) * scale;
+#if INDIRECT
+        Bounced around = bounced_at(relief, relief_heights, probes, linear_clamp, tiling, world, s.normal);
+        float3 more = bounced_on_plane(relief, around, s.normal);
+        o.bounced = more * frame.sun_color.rgb * s.occlusion;
+        plane = max(plane + more, 0);
+        if (s.kind == LEAF) back = max(back + bounced_on_plane(relief, around, -s.normal), 0);
+        // What a rough surface mirrors is blurred so much that the probes can tell.
+        seen = max(seen + bounced_on_plane(relief, around, r) / PI, 0);
+#endif
     }
     o.sky = plane * frame.sun_color.rgb * s.occlusion;
     o.color = reflect_light(s, -d, l, frame.sun.w) * o.sun
@@ -143,7 +167,7 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
 #if DEBUG
 // Must match Debug_View in engine/render/lighting.odin.
 static const uint SHOW_SUN = 1, SHOW_SKY = 2, SHOW_TRANSMITTANCE = 3, SHOW_AIR = 7, SHOW_CASCADES = 8, SHOW_MAP = 9,
-                  SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16;
+                  SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16, SHOW_BOUNCED = 17;
 
 // Black, blue, green, yellow, red, white.
 float3 heat(float x) {
@@ -228,6 +252,7 @@ float3 debug_color(uint2 id, float3 usual, Surface s, Lit lit, float3 world, flo
     case SHOW_NORMAL:    return solid ? s.normal * 0.5 + 0.5 : float3(0);
     case SHOW_ROUGHNESS: return solid ? float3(s.roughness) : float3(0);
     case SHOW_OCCLUSION: return solid ? float3(s.occlusion) : float3(0);
+    case SHOW_BOUNCED:   return solid ? max(uv.x < 0.5 ? -lit.bounced : lit.bounced, 0) / PI * e : float3(0);
     case SHOW_VISIBLE:   return solid ? float3(sun_visible.Load(int3(int2(id), 0))) : float3(0);
     }
     return usual;
@@ -246,7 +271,7 @@ void light(uint3 id : SV_DispatchThreadID) {
 #else
     float3 ray = view_ray(frame, uv), color;
     Surface s = unpack_surface(colors.Load(p), normals.Load(p));
-    Lit lit = {float3(0), float3(0), float3(0), 0};
+    Lit lit = {float3(0), float3(0), float3(0), float3(0), 0};
     float3 world = ray * (frame.view.y / max(z, 1e-12));
     float distance = length(world);
     if (z > 0) {

@@ -25,6 +25,7 @@ Settings :: struct {
 	outdoors:     bool,  // sun, sky and air; off shows plain colours before black
 	shadows:      bool,  // of the sun; needs outdoors and the terrain
 	glare:        bool,  // around bright things; needs outdoors
+	indirect:     bool,  // light that bounces off the ground; needs outdoors and the terrain
 	weather:      bool,  // clouds and what comes with them; needs outdoors
 	quality:      Quality, // of light, air and shadows
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
@@ -38,6 +39,7 @@ DEFAULT_SETTINGS :: Settings {
 	outdoors     = true,
 	shadows      = true,
 	glare        = true,
+	indirect     = true,
 	weather      = true,
 	quality      = .High,
 	anti_aliasing = .Temporal,
@@ -92,6 +94,7 @@ Renderer :: struct {
 	temporal:   Temporal,
 	lighting:   Lighting,
 	exposure:   Exposure,
+	indirect:   Indirect,
 	weather:    Weather_Field,
 	clouds:     Clouds,
 	look_scale: f64, // share of the screen's height that 1 m covers at 1 m
@@ -104,13 +107,14 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	settings.shadows &&= settings.terrain && settings.outdoors
 	settings.glare &&= settings.outdoors
 	settings.weather &&= settings.outdoors
+	settings.indirect &&= settings.outdoors && settings.terrain
 	r.settings = settings
 	r.env = env
 	r.anchor = anchor != {} ? anchor : environment.place_direction(env.latitude, env.longitude)
 	set_budgets()
 
 	r.sampler = gpu.create_linear_sampler()
-	r.tiling = gpu.create_tiling_sampler()
+	r.tiling = gpu.create_repeating_sampler()
 	if settings.weather do weather_init(&r.weather) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
@@ -145,12 +149,13 @@ destroy :: proc(r: ^Renderer) {
 light_init :: proc(r: ^Renderer) -> bool {
 	s := r.settings
 	q := QUALITY[s.quality]
-	lighting_init(&r.lighting, s.outdoors, s.weather) or_return
+	lighting_init(&r.lighting, s) or_return
 	exposure_init(&r.exposure, s.outdoors) or_return
 	if !s.outdoors do return true
 	atmosphere_init(&r.atmosphere, q, s.weather) or_return
 	sky_light_init(&r.sky_light, q, s.weather) or_return
 	if s.weather do clouds_init(&r.clouds, q) or_return
+	if s.indirect do indirect_init(&r.indirect, q, s.weather) or_return
 	if s.shadows do shadows_init(&r.shadows, s, q) or_return
 	if s.glare do glare_init(&r.glare) or_return
 	return true
@@ -165,6 +170,7 @@ light_destroy :: proc(r: ^Renderer) {
 	lighting_destroy(&r.lighting)
 	exposure_destroy(&r.exposure)
 	clouds_destroy(&r.clouds)
+	indirect_destroy(&r.indirect)
 }
 
 // Changes the quality of light, air and shadows. The world stays loaded.
@@ -320,6 +326,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		planet.select(&r.terrain.planet, &view)
 		if with_shadows do shadows_plan(&r.shadows, &r.terrain, &view, sun.direction, altitude - ground, r.env.shadow_distance)
+		if r.settings.indirect && altitude < SPACE_HEIGHT do indirect_plan(&r.indirect, &r.terrain, &view)
 		planet.load(&r.terrain.planet)
 		terrain_update(&r.terrain)
 		if r.settings.scatter {
@@ -347,6 +354,10 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		if with_shadows do shadows_draw(&r.shadows, r, frame, camera.position)
 		constants_of_shadows := with_shadows ? shadow_constants(&r.shadows, camera.position, sun.angular_radius) : Shadow_Constants{}
 		shadows = gpu.upload(&constants_of_shadows)
+		if r.settings.indirect {
+			if altitude < SPACE_HEIGHT do indirect_update(&r.indirect, r, frame, air, shadows, camera.position)
+			else do r.indirect.constants = relief_constants(&r.indirect, camera.position, 0)
+		}
 		air_update(&r.atmosphere, r, frame, air, shadows, with_shadows ? r.shadows.maps : {})
 		exposure_start(&r.exposure, &r.env.exposure, elevation, r.scene)
 	}

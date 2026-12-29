@@ -38,11 +38,17 @@ for weather in "" _weather; do
 	compile air_volume "air_volume$weather" -DSHAFTS=0 -DWEATHER="$w"
 	compile air_volume "air_volume_shafts$weather" -DSHAFTS=1 -DWEATHER="$w"
 	compile sun_shadows "sun_shadows$weather" -DWEATHER="$w"
-	compile lighting "lighting$weather" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w"
-	compile lighting "lighting_debug$weather" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w"
+	for indirect in "" _indirect; do
+		i=$([ -n "$indirect" ] && echo 1 || echo 0)
+		compile lighting "lighting$weather$indirect" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i"
+		compile lighting "lighting_debug$weather$indirect" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i"
+	done
+	compile indirect "indirect_light$weather" -DPROBES=0 -DWEATHER="$w"
 	compile motion "motion$weather" -DWEATHER="$w"
 done
-compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0 -DWEATHER=0
+compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0 -DWEATHER=0 -DINDIRECT=0
+compile relief relief
+compile indirect indirect_probes -DPROBES=1 -DWEATHER=0
 # Weather and clouds.
 compile weather_map weather_map
 compile cloud_noise cloud_noise

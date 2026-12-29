@@ -180,3 +180,42 @@ all_presets_agree :: proc(t: ^testing.T) {
 		testing.expect_value(t, used(), before)
 	}
 }
+
+// On an endless plain, no surface sees another: indirect light must not add to that of the sky,
+// or something would count twice.
+@(test)
+a_plain_has_no_indirect_light :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	target := gpu.create_texture({label = "test output", width = 320, height = 180, format = .BGRA8, usage = {.Target}, cpu_read = true})
+	defer gpu.destroy_texture(&target)
+	place := [3]f64{1, 0, 0}
+	camera := render.Camera{position = place * (render.EARTH_RADIUS + 30), forward = linalg.normalize([3]f64{-1, 1, 0.1}), fov_y = 1}
+	camera.right = linalg.normalize(linalg.cross(camera.forward, place))
+	camera.up = linalg.cross(camera.right, camera.forward)
+	for hours in ([?]f64{12, 17.7}) {
+		metered: [2]f64
+		for &m, i in metered {
+			settings := render.DEFAULT_SETTINGS
+			settings.procedural = false // flat at sea level
+			settings.indirect = i == 1
+			env := environment.DEFAULT
+			env.latitude, env.longitude, env.clock.utc_offset, env.clock.hours = 0, 0, 0, hours
+			env.weather.mode, env.weather.chosen = .Chosen, environment.PRESETS[.Clear]
+			env.exposure.brighten, env.exposure.darken = 1000, 1000
+			r := new(render.Renderer)
+			defer free(r)
+			if !testing.expect(t, render.init(r, settings, env, place)) do return
+			for _ in 0 ..< 60 {
+				gpu.autorelease_scope()
+				gpu.begin_frame()
+				render.render(r, camera, target, 0.1)
+				gpu.end_frame()
+			}
+			gpu.wait_idle()
+			m = f64(render.exposure_state(r).metered)
+			render.destroy(r)
+		}
+		testing.expectf(t, abs(metered[1] / metered[0] - 1) < 0.02, "at %v: %v without, %v with indirect light", hours, metered[0], metered[1])
+	}
+}

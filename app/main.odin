@@ -66,6 +66,7 @@ Options :: struct {
 	settings:      bool   `usage:"Show the settings of the outdoors (F5)."`,
 	no_outdoors:   bool   `usage:"Plain colours before black: no sun, sky, air or light."`,
 	no_shadows:    bool   `usage:"Turn the sun's shadows off."`,
+	no_indirect:   bool   `usage:"No light that bounces off the ground."`,
 	no_weather:    bool   `usage:"No clouds, rain, fog or snow."`,
 	weather:       string `usage:"Fixed weather: Clear, Fair, Broken, Overcast, Drizzle, Heavy_Rain, Thunderstorm, Mist, Dense_Fog, Snow or Dusty. Without it, the weather follows from place and date."`,
 	seed:          int    `usage:"Another number gives other natural weather (default 1)."`,
@@ -492,6 +493,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				{"outdoors", &settings.outdoors},
 				{"shadows", &settings.shadows},
 				{"glare", &settings.glare},
+				{"indirect", &settings.indirect},
 				{"weather", &settings.weather},
 				{"temporal AA", &temporal},
 			})
@@ -537,6 +539,7 @@ main :: proc() {
 	settings.shadows = !o.no_shadows
 	settings.quality = o.quality
 	settings.weather = !o.no_weather
+	settings.indirect = !o.no_indirect
 	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
 
 	headless := o.shot != "" || o.bench > 0

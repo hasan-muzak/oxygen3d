@@ -260,6 +260,19 @@ create_linear_sampler :: proc() -> Sampler {
 	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
 }
 
+// Repeats the texture, with mips; for volumes and noise.
+create_repeating_sampler :: proc() -> Sampler {
+	d := MTL.SamplerDescriptor.alloc()->init()
+	defer d->release()
+	d->setMinFilter(.Linear)
+	d->setMagFilter(.Linear)
+	d->setMipFilter(.Linear)
+	d->setSAddressMode(.Repeat)
+	d->setTAddressMode(.Repeat)
+	d->setRAddressMode(.Repeat)
+	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
+}
+
 // Repeats the texture, with mips and sharp at flat angles.
 create_tiling_sampler :: proc() -> Sampler {
 	d := MTL.SamplerDescriptor.alloc()->init()
@@ -270,7 +283,6 @@ create_tiling_sampler :: proc() -> Sampler {
 	d->setMaxAnisotropy(4)
 	d->setSAddressMode(.Repeat)
 	d->setTAddressMode(.Repeat)
-	d->setRAddressMode(.Repeat)
 	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
 }
 
@@ -624,8 +636,8 @@ upscale :: proc(u: Upscaler, color, depth, motion, output: Texture, jitter: [2]f
 	s->encodeToCommandBuffer(frame().cmd)
 }
 
-// `more_colors` are drawn to together with `color`. `layer` is the one of an array
-// used as depth.
+// `more_colors` are drawn to together with `color`. `layer` is the one to draw to in
+// every target that is an array.
 begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	for i in 0 ..= len(more_colors) {
@@ -633,6 +645,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 		if texture.native == nil do continue
 		c := d->colorAttachments()->object(NS.UInteger(i))
 		c->setTexture((^MTL.Texture)(texture.native))
+		if texture.desc.layers > 0 do c->setSlice(NS.UInteger(layer))
 		switch load {
 		case .Clear:   c->setLoadAction(.Clear)
 		case .Discard: c->setLoadAction(.DontCare)
