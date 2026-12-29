@@ -9,6 +9,7 @@ MAX_PASSES       :: 32
 
 Format :: enum {
 	None,
+	R8,
 	RGBA8,
 	BGRA8,
 	RGB10A2,
@@ -31,7 +32,7 @@ Texture_Desc :: struct {
 	layers:   int, // > 0 makes a 2D array
 	format:   Format,
 	usage:    bit_set[Usage],
-	cpu_read: bool,
+	cpu_read: bool, // readable and writable by the CPU
 }
 
 Texture :: struct {
@@ -72,6 +73,14 @@ Render_Pipeline_Desc :: struct {
 	depth:        Format,
 	depth_write:  bool, // depth test is reversed-Z (greater or equal)
 	cull:         Cull,
+	blend:        bool, // alpha blending
+}
+
+// What happens to the old content of a color target.
+Load :: enum {
+	Clear,
+	Discard,
+	Keep,
 }
 
 Render_Pipeline :: struct {
@@ -86,13 +95,9 @@ Bindings :: struct {
 	samplers: []Sampler,
 }
 
-Pass_Timing :: struct {
-	name: string,
-	ms:   f64,
-}
-
-Frame_Stats :: struct {
-	gpu_ms: f64, // start to end of the whole frame on the GPU
-	passes: [MAX_PASSES]Pass_Timing,
-	count:  int,
+// GPU memory held under one label.
+Memory :: struct {
+	label: string,
+	bytes: int,
+	count: int,
 }

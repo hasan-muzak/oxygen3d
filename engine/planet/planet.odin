@@ -3,6 +3,7 @@
 // the camera or from a patch centre.
 package planet
 
+import "../profile"
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
@@ -258,6 +259,7 @@ visit :: proc(p: ^Planet, view: ^View, slot: int, candidates: Volume_Set) {
 // Chooses what to draw and which tiles to generate. New tiles are generated on
 // the GPU before drawing, but only used from the next update on.
 update :: proc(p: ^Planet, view: ^View) {
+	profile.zone("terrain selection")
 	p.frame += 1
 	assert(len(view.volumes) <= MAX_VOLUMES)
 	clear(&p.draws)
@@ -280,4 +282,8 @@ update :: proc(p: ^Planet, view: ^View) {
 	p.pending = len(p.requests) - count
 	p.in_use = 0
 	for t in p.tiles do p.in_use += int(t.used == p.frame)
+	profile.counter("terrain patches", f64(len(p.draws)))
+	profile.counter("terrain tiles in use", f64(p.in_use))
+	profile.counter("terrain tiles waiting", f64(p.pending))
+	profile.counter("terrain tiles generated", f64(len(p.new_tiles)))
 }

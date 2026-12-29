@@ -13,6 +13,7 @@ compile() {
 }
 compile terrain_gen terrain_gen
 compile atmosphere_static atmosphere_static
+compile overlay overlay
 compile atmosphere_view atmosphere_view
 # Features that can be off get their own variant, so they cost nothing when off.
 compile terrain_shadow terrain_shadow

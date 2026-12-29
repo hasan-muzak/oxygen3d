@@ -2,6 +2,7 @@ package render
 
 import "../gpu"
 import "../planet"
+import "../profile"
 import "core:hash/xxhash"
 import "core:math"
 import "core:math/linalg"
@@ -68,6 +69,16 @@ shadows_init :: proc(s: ^Shadows) -> bool {
 	return true
 }
 
+@(private)
+shadows_destroy :: proc(s: ^Shadows) {
+	gpu.destroy_texture(&s.map_)
+	gpu.destroy_texture(&s.range)
+	gpu.destroy_texture(&s.tiles)
+	gpu.destroy_compute_pipeline(&s.reduce)
+	gpu.destroy_compute_pipeline(&s.widen)
+	s^ = {}
+}
+
 // Places the cascades around the camera. `clearance` is the height above ground.
 @(private)
 shadows_update :: proc(s: ^Shadows, position, sun: [3]f64, clearance: f64) {
@@ -116,6 +127,7 @@ place :: proc(f: Fit, position: [3]f64) -> Cascade {
 // often, plus any that no longer cover the view. Nothing when nothing moved.
 @(private)
 shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
+	profile.zone("shadows")
 	s := &r.shadows
 	redraw: bit_set[0 ..< CASCADES]
 	signature: [CASCADES]u64
@@ -142,6 +154,7 @@ shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
 	}
 	if redraw == {} && best >= 0 do redraw += {best}
 
+	profile.counter("shadow cascades drawn", f64(card(redraw)))
 	for i in redraw {
 		s.drawn[i] = s.wanted[i]
 		s.signature[i] = signature[i]

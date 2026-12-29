@@ -2,7 +2,9 @@
 package main
 
 import "../engine/gpu"
+import "../engine/overlay"
 import "../engine/planet"
+import "../engine/profile"
 import "../engine/render"
 import "core:c"
 import "core:flags"
@@ -10,14 +12,18 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:time"
+import mu "vendor:microui"
 import "vendor:sdl3"
 
 Options :: struct {
 	shot:          string `usage:"Render without a window and save a PNG here."`,
 	bench:         int    `usage:"Render this many frames without a window and print GPU times."`,
+	report:        string `usage:"Save the --bench results here as JSON."`,
+	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,
+	trace:         string `usage:"Save a Perfetto trace of the --bench frames here."`,
+	profiler:      bool   `usage:"Show the profiler."`,
 	fly:           f64    `usage:"Move forward at this speed (m/s, at 60 FPS steps) during --bench."`,
 	view:          string `usage:"Start view: ground, high or orbit."`,
 	altitude:      f64    `usage:"Height above the ground in metres; overrides the view."`,
@@ -118,14 +124,6 @@ make_camera :: proc(o: Options) -> (camera: Fly_Camera, sun: [3]f64) {
 	return
 }
 
-print_stats :: proc(totals: map[string]f64, gpu_ms: []f64, frames: int) {
-	sorted := slice.clone(gpu_ms, context.temp_allocator)
-	slice.sort(sorted)
-	median := sorted[len(sorted) / 2]
-	fmt.printfln("GPU frame: median %.2f ms (%.0f FPS), 95th percentile %.2f ms", median, 1000 / median, sorted[len(sorted) * 95 / 100])
-	for name, ms in totals do fmt.printfln("  %-20s %.2f ms", name, ms / f64(frames))
-}
-
 run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 	camera, sun := make_camera(o)
 	target := gpu.create_texture({
@@ -149,34 +147,40 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 			len(r.terrain.planet.draws), len(r.terrain.planet.draws) * planet.QUADS * planet.QUADS * 2)
 	}
 
-	if o.bench > 0 {
-		totals := make(map[string]f64, context.temp_allocator)
-		times := make([dynamic]f64, context.temp_allocator)
-		cpu: time.Duration
-		for i in 0 ..< o.bench + gpu.FRAMES_IN_FLIGHT {
-			gpu.autorelease_scope()
-			gpu.begin_frame()
-			if i >= gpu.FRAMES_IN_FLIGHT {
-				s := gpu.stats()
-				append(&times, s.gpu_ms)
-				for pass in s.passes[:s.count] do totals[pass.name] += pass.ms
-			}
-			if o.fly != 0 {
-				flat := camera.heading * (o.fly / 60)
-				radius := linalg.length(camera.position)
-				camera.position = linalg.normalize(camera.position + flat) * radius
-				view = camera_basis(&camera)
-			}
-			start := time.tick_now()
-			render.render(r, view, sun, target)
-			cpu += time.tick_since(start)
-			gpu.end_frame()
+	profile.reset(gpu.FRAMES_IN_FLIGHT)
+	panel := new(overlay.Overlay)
+	if o.profiler && !overlay.init(panel, 1) do return false
+	panel.visible = o.profiler
+	for _ in 0 ..< max(o.bench, o.profiler ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
+		gpu.autorelease_scope()
+		profile.begin_frame()
+		gpu.begin_frame()
+		if o.fly != 0 {
+			radius := linalg.length(camera.position)
+			camera.position = linalg.normalize(camera.position + camera.heading * (o.fly / 60)) * radius
+			view = camera_basis(&camera)
 		}
-		print_stats(totals, times[:], o.bench)
-		fmt.printfln("CPU per frame: %.2f ms", time.duration_milliseconds(cpu) / f64(o.bench + gpu.FRAMES_IN_FLIGHT))
+		render.render(r, view, sun, target)
+		overlay.draw(panel, target, {})
+		gpu.end_frame()
 	}
-
 	gpu.wait_idle()
+	profile.toggle_pause()
+
+	ok := true
+	if o.bench > 0 {
+		report := profile.make_report()
+		profile.print_report(report)
+		total := 0
+		for m in gpu.memory() {
+			total += m.bytes
+			if m.bytes > 2_000_000 do fmt.printfln("memory %-27s %6.1f MB", m.label, f64(m.bytes) / 1e6)
+		}
+		fmt.printfln("memory %-27s %6.1f MB", "total", f64(total) / 1e6)
+		if o.report != "" do ok &= profile.write_report(o.report, report)
+		if o.trace != "" do ok &= profile.write_trace(o.trace)
+		if o.compare != "" do ok &= profile.compare_report(o.compare, report)
+	}
 	if o.shot != "" {
 		pixels := make([]byte, o.width * o.height * 4)
 		defer delete(pixels)
@@ -189,11 +193,22 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 			return false
 		}
 	}
-	return true
+	return ok
+}
+
+save_trace :: proc(panel: ^overlay.Overlay) {
+	_ = os.make_directory("captures")
+	name := fmt.tprintf("captures/trace-%d.json", time.to_unix_seconds(time.now()))
+	overlay.set_message(panel, profile.write_trace(name) ? fmt.tprintf("saved %s", name) : "could not save the trace")
 }
 
 run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	camera, sun := make_camera(o)
+	settings := r.settings
+	panel := new(overlay.Overlay)
+	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
+	panel.visible = o.profiler
+	terrain := settings.terrain
 	captured, running := false, true
 	previous := time.tick_now()
 	title_time: f64
@@ -202,29 +217,47 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	for running {
 		gpu.autorelease_scope()
 		free_all(context.temp_allocator)
+		profile.begin_frame()
+		events := profile.zone("events")
 		event: sdl3.Event
 		for sdl3.PollEvent(&event) {
 			#partial switch event.type {
 			case .QUIT:
 				running = false
 			case .MOUSE_BUTTON_DOWN:
-				captured = true
-				_ = sdl3.SetWindowRelativeMouseMode(window, true)
+				if !captured && overlay.wants_mouse(panel) {
+					mu.input_mouse_down(&panel.ui, i32(event.button.x), i32(event.button.y), .LEFT)
+				} else {
+					captured = true
+					_ = sdl3.SetWindowRelativeMouseMode(window, true)
+				}
+			case .MOUSE_BUTTON_UP:
+				mu.input_mouse_up(&panel.ui, i32(event.button.x), i32(event.button.y), .LEFT)
 			case .MOUSE_MOTION:
 				if captured {
 					turn(&camera, -f64(event.motion.xrel) * 0.002)
 					camera.pitch = clamp(camera.pitch - f64(event.motion.yrel) * 0.002, -1.55, 1.55)
+				} else {
+					mu.input_mouse_move(&panel.ui, i32(event.motion.x), i32(event.motion.y))
 				}
 			case .MOUSE_WHEEL:
-				camera.speed = clamp(camera.speed * math.pow(1.15, f64(event.wheel.y)), 0.01, 50)
+				if !captured && overlay.wants_mouse(panel) {
+					mu.input_scroll(&panel.ui, 0, i32(event.wheel.y * -30))
+				} else do camera.speed = clamp(camera.speed * math.pow(1.15, f64(event.wheel.y)), 0.01, 50)
 			case .KEY_DOWN:
-				if event.key.scancode == .ESCAPE {
+				#partial switch event.key.scancode {
+				case .ESCAPE:
 					if !captured do running = false
 					captured = false
 					_ = sdl3.SetWindowRelativeMouseMode(window, false)
+				case .F1: panel.visible = !panel.visible
+				case .F2: profile.toggle_pause()
+				case .F3: save_trace(panel)
 				}
 			}
 		}
+
+		profile.end_zone(events)
 
 		dt := min(time.duration_seconds(time.tick_lap_time(&previous)), 0.1)
 		view := camera_basis(&camera)
@@ -234,13 +267,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		}
 		up := linalg.normalize(camera.position)
 		// Speed follows height, so one control works from walking pace to orbit.
-		ground := ground_radius(up, !o.no_terrain)
+		ground := ground_radius(up, terrain)
 		speed := max(5, (linalg.length(camera.position) - ground) * 0.8) * camera.speed
 		if keys[sdl3.Scancode.LSHIFT] do speed *= 5
 		move := view.forward * axis(keys, .W, .S) + view.right * axis(keys, .D, .A) + up * axis(keys, .SPACE, .LCTRL)
 		camera.position += move * speed * dt
 		up = linalg.normalize(camera.position)
-		camera.position = up * max(linalg.length(camera.position), ground_radius(up, !o.no_terrain) + 1.8)
+		camera.position = up * max(linalg.length(camera.position), ground_radius(up, terrain) + 1.8)
 		if spin := axis(keys, .E, .Q) * dt * 0.25; spin != 0 {
 			s, co := math.sincos(spin)
 			sun = {sun.x * co - sun.y * s, sun.x * s + sun.y * co, sun.z}
@@ -250,16 +283,30 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		_ = sdl3.GetWindowSizeInPixels(window, &w, &h)
 		gpu.resize_surface(int(w), int(h))
 		gpu.begin_frame()
+		action: overlay.Action
 		if output, ok := gpu.acquire_surface(); ok {
 			render.render(r, camera_basis(&camera), sun, output)
+			action = overlay.draw(panel, output, {
+				{"terrain", &settings.terrain},
+				{"atmosphere", &settings.atmosphere},
+				{"shadows", &settings.shadows},
+			})
 		}
 		gpu.end_frame()
+		#partial switch action {
+		case .Save_Trace: save_trace(panel)
+		case .Switches_Changed:
+			terrain = settings.terrain
+			render.destroy(r)
+			if !render.init(r, settings) do return
+			profile.reset(60)
+		}
 
 		title_time += dt
 		title_frames += 1
 		if title_time >= 0.5 {
 			title := fmt.ctprintf("Oxygen3D | %.0f FPS | GPU %.2f ms | %.0f m above ground", f64(title_frames) / title_time,
-				gpu.stats().gpu_ms, linalg.length(camera.position) - ground)
+				gpu.gpu_ms(), linalg.length(camera.position) - ground)
 			_ = sdl3.SetWindowTitle(window, title)
 			title_time, title_frames = 0, 0
 		}
@@ -293,6 +340,7 @@ main :: proc() {
 		layer = sdl3.Metal_GetLayer(sdl3.Metal_CreateView(window))
 	}
 
+	profile.init()
 	r := new(render.Renderer)
 	if !gpu.init(layer, "build/shaders") || !render.init(r, settings) do os.exit(1)
 	if headless {

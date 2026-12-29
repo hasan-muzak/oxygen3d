@@ -3,3 +3,4 @@ tools/slang/
 tools/dl/
 .DS_Store
 *.dSYM/
+captures/

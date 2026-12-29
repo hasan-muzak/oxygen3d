@@ -1,6 +1,7 @@
 #+build darwin
 package gpu
 
+import "../profile"
 import NS "core:sys/darwin/Foundation"
 import CA "vendor:darwin/QuartzCore"
 import MTL "vendor:darwin/Metal"
@@ -25,6 +26,7 @@ Frame :: struct {
 	pass_names: [MAX_PASSES]string,
 	pass_render: [MAX_PASSES]bool,
 	pass_count: int,
+	profile_index: u64,
 }
 
 @(private)
@@ -36,7 +38,9 @@ ctx: struct {
 	shader_dir: string,
 	frames:     [FRAMES_IN_FLIGHT]Frame,
 	index:      int,
-	stats:      Frame_Stats,
+	memory:     [dynamic]Memory,
+	gpu_ms:     f64,
+	gpu_end:    f64, // when the last finished frame ended, seconds
 	compute:    ^MTL.ComputeCommandEncoder,
 	render:     ^MTL.RenderCommandEncoder,
 }
@@ -105,6 +109,7 @@ make_counters :: proc() -> ^MTL.CounterSampleBuffer {
 native_format :: proc(f: Format) -> MTL.PixelFormat {
 	switch f {
 	case .None:    return .Invalid
+	case .R8:      return .R8Unorm
 	case .RGBA8:   return .RGBA8Unorm
 	case .BGRA8:   return .BGRA8Unorm
 	case .RGB10A2: return .RGB10A2Unorm
@@ -128,6 +133,7 @@ create_buffer :: proc(label: string, size: int, cpu_visible: bool) -> Buffer {
 	name := ns_string(label)
 	defer name->release()
 	b->setLabel(name)
+	track(label, int(b->allocatedSize()), 1)
 	return {native = b, mapped = cpu_visible ? ([^]byte)(b->contents()) : nil, size = size}
 }
 
@@ -159,13 +165,67 @@ create_texture :: proc(desc: Texture_Desc) -> Texture {
 	name := ns_string(desc.label)
 	defer name->release()
 	t->setLabel(name)
+	track(desc.label, int(t->allocatedSize()), 1)
 	return {native = t, desc = desc}
+}
+
+@(private)
+track :: proc(label: string, bytes, count: int) {
+	for &m in ctx.memory {
+		if m.label == label {
+			m.bytes += bytes
+			m.count += count
+			return
+		}
+	}
+	append(&ctx.memory, Memory{label, bytes, count})
+}
+
+// What the engine allocated, by label.
+memory :: proc() -> []Memory {
+	return ctx.memory[:]
 }
 
 // Safe while frames are in flight: command buffers retain what they use.
 destroy_texture :: proc(t: ^Texture) {
-	if t.native != nil do (^MTL.Texture)(t.native)->release()
+	if t.native != nil {
+		native := (^MTL.Texture)(t.native)
+		track(t.desc.label, -int(native->allocatedSize()), -1)
+		native->release()
+	}
 	t^ = {}
+}
+
+destroy_buffer :: proc(b: ^Buffer) {
+	if b.native != nil {
+		native := (^MTL.Buffer)(b.native)
+		track(native->label()->odinString(), -int(native->allocatedSize()), -1)
+		native->release()
+	}
+	b^ = {}
+}
+
+destroy_compute_pipeline :: proc(p: ^Compute_Pipeline) {
+	if p.native != nil do (^MTL.ComputePipelineState)(p.native)->release()
+	p^ = {}
+}
+
+destroy_render_pipeline :: proc(p: ^Render_Pipeline) {
+	if p.native != nil do (^MTL.RenderPipelineState)(p.native)->release()
+	if p.depth_state != nil do (^MTL.DepthStencilState)(p.depth_state)->release()
+	p^ = {}
+}
+
+destroy_sampler :: proc(s: ^Sampler) {
+	if s.native != nil do (^MTL.SamplerState)(s.native)->release()
+	s^ = {}
+}
+
+// Replaces the whole content of a texture created with cpu_read.
+write_texture :: proc(t: Texture, data: []byte, bytes_per_pixel: int) {
+	assert(t.desc.cpu_read && len(data) >= t.desc.width * t.desc.height * bytes_per_pixel)
+	region := MTL.Region{size = {NS.UInteger(t.desc.width), NS.UInteger(t.desc.height), 1}}
+	(^MTL.Texture)(t.native)->replaceRegion(region, 0, raw_data(data), NS.UInteger(t.desc.width * bytes_per_pixel))
 }
 
 create_linear_sampler :: proc() -> Sampler {
@@ -242,7 +302,17 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 	defer d->release()
 	d->setVertexFunction(vs)
 	if fs != nil do d->setFragmentFunction(fs)
-	if desc.color != .None do d->colorAttachments()->object(0)->setPixelFormat(native_format(desc.color))
+	if desc.color != .None {
+		c := d->colorAttachments()->object(0)
+		c->setPixelFormat(native_format(desc.color))
+		if desc.blend {
+			c->setBlendingEnabled(true)
+			c->setSourceRGBBlendFactor(.SourceAlpha)
+			c->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)
+			c->setSourceAlphaBlendFactor(.One)
+			c->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
+		}
+	}
 	d->setDepthAttachmentPixelFormat(native_format(desc.depth))
 	state, err := ctx.device->newRenderPipelineStateWithDescriptor(d)
 	if state == nil {
@@ -271,12 +341,16 @@ frame :: #force_inline proc() -> ^Frame {
 begin_frame :: proc() {
 	f := frame()
 	if f.cmd != nil {
-		f.cmd->waitUntilCompleted()
+		{
+			profile.zone("wait for GPU", wait = true)
+			f.cmd->waitUntilCompleted()
+		}
 		collect_stats(f)
 		f.cmd->release()
 	}
 	f.used = 0
 	f.pass_count = 0
+	f.profile_index = profile.current_index()
 	f.cmd = ctx.queue->commandBuffer()
 	f.cmd->retain()
 }
@@ -284,7 +358,10 @@ begin_frame :: proc() {
 // Returns false when no drawable is available, for example a hidden window.
 acquire_surface :: proc() -> (t: Texture, ok: bool) {
 	if ctx.layer == nil do return
-	ctx.drawable = ctx.layer->nextDrawable()
+	{
+		profile.zone("wait for display", wait = true)
+		ctx.drawable = ctx.layer->nextDrawable()
+	}
 	if ctx.drawable == nil do return
 	native := ctx.drawable->texture()
 	t.native = native
@@ -298,7 +375,9 @@ acquire_surface :: proc() -> (t: Texture, ok: bool) {
 }
 
 end_frame :: proc() {
+	profile.zone("submit")
 	f := frame()
+	profile.counter("upload", f64(f.used), .Bytes)
 	if ctx.drawable != nil {
 		f.cmd->presentDrawable((^MTL.Drawable)(ctx.drawable))
 		ctx.drawable = nil
@@ -313,32 +392,49 @@ wait_idle :: proc() {
 	}
 }
 
-// Timings of the most recently finished frame.
-stats :: proc() -> ^Frame_Stats {
-	return &ctx.stats
+// GPU time of the most recently finished frame, in milliseconds.
+gpu_ms :: proc() -> f64 {
+	return ctx.gpu_ms
 }
 
+// Hands the finished frame's timings to the profiler, on the CPU's clock.
 @(private)
 collect_stats :: proc(f: ^Frame) {
 	if err := f.cmd->error(); err != nil {
 		fmt.eprintfln("gpu: command buffer failed: %s", err->localizedDescription()->odinString())
 	}
-	s := &ctx.stats
-	s.gpu_ms = (f64(f.cmd->GPUEndTime()) - f64(f.cmd->GPUStartTime())) * 1000
-	s.count = 0
-	if f.counters == nil || f.pass_count == 0 do return
-	data := f.counters->resolveCounterRange({location = 0, length = NS.UInteger(f.pass_count * SAMPLES)})
-	if data == nil do return
-	ticks := ([^]u64)(data->bytes())
-	for i in 0 ..< f.pass_count {
-		ms: f64
-		for stage in 0 ..< (f.pass_render[i] ? 2 : 1) {
-			a, b := ticks[i * SAMPLES + stage * 2], ticks[i * SAMPLES + stage * 2 + 1]
-			if b > a && b != max(u64) do ms += f64(b - a) / 1e6
+	begin, end := f64(f.cmd->GPUStartTime()), f64(f.cmd->GPUEndTime())
+	ctx.gpu_ms = (end - clamp(ctx.gpu_end, begin, end)) * 1000 // see profile.gpu_ms
+	ctx.gpu_end = end
+
+	cpu, ticks_now: MTL.Timestamp
+	ctx.device->sampleTimestamps(&cpu, &ticks_now)
+	clock := profile.now()
+	to_cpu := clock - i64(ticks_now)
+
+	spans: [MAX_PASSES * 2]profile.Span
+	n := 0
+	if f.counters != nil && f.pass_count > 0 {
+		data := f.counters->resolveCounterRange({location = 0, length = NS.UInteger(f.pass_count * SAMPLES)})
+		if data != nil {
+			ticks := ([^]u64)(data->bytes())
+			for i in 0 ..< f.pass_count {
+				for stage in 0 ..< (f.pass_render[i] ? 2 : 1) {
+					a, b := ticks[i * SAMPLES + stage * 2], ticks[i * SAMPLES + stage * 2 + 1]
+					if b <= a || b == max(u64) do continue
+					kind: profile.Stage = !f.pass_render[i] ? .Compute : stage == 0 ? .Vertex : .Fragment
+					spans[n] = {f.pass_names[i], kind, i64(a) + to_cpu, i64(b) + to_cpu}
+					n += 1
+				}
+			}
 		}
-		s.passes[i] = {name = f.pass_names[i], ms = ms}
 	}
-	s.count = f.pass_count
+	// Command buffer times are in seconds on the clock `cpu` was read from.
+	offset := clock - i64(cpu)
+	profile.gpu_results(f.profile_index, i64(begin * 1e9) + offset, i64(end * 1e9) + offset, spans[:n])
+	when #config(PROFILE_CLOCKS, false) {
+		fmt.eprintfln("cpu=%d gpu=%d now=%d begin=%.0f first=%d", cpu, ticks_now, clock, begin * 1e9, n > 0 ? spans[0].begin - to_cpu : 0)
+	}
 }
 
 // Copies into this frame's upload ring. The slice is valid for this frame only.
@@ -386,6 +482,7 @@ begin_compute :: proc(name: string) {
 
 dispatch :: proc(p: Compute_Pipeline, b: Bindings, groups: [3]int) {
 	e := ctx.compute
+	profile.counter("dispatches", 1)
 	e->setComputePipelineState((^MTL.ComputePipelineState)(p.native))
 	for s, i in b.buffers  do e->setBuffer((^MTL.Buffer)(s.buffer.native), NS.UInteger(s.offset), NS.UInteger(i))
 	for t, i in b.textures do e->setTexture((^MTL.Texture)(t.native), NS.UInteger(i))
@@ -402,12 +499,16 @@ end_compute :: proc() {
 }
 
 // Leave `color` empty for a depth-only pass. `layer` picks the slice of a depth array.
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, clear := true, layer := 0) {
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, layer := 0) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	if color.native != nil {
 		c := d->colorAttachments()->object(0)
 		c->setTexture((^MTL.Texture)(color.native))
-		c->setLoadAction(clear ? .Clear : .DontCare)
+		switch load {
+		case .Clear:   c->setLoadAction(.Clear)
+		case .Discard: c->setLoadAction(.DontCare)
+		case .Keep:    c->setLoadAction(.Load)
+		}
 		c->setStoreAction(.Store)
 		c->setClearColor({0, 0, 0, 0})
 	}
@@ -448,13 +549,21 @@ bind_render :: proc(p: Render_Pipeline, b: Bindings) {
 	for s, i in b.samplers do e->setFragmentSamplerState((^MTL.SamplerState)(s.native), NS.UInteger(i))
 }
 
-draw :: proc(p: Render_Pipeline, b: Bindings, vertices: int) {
+@(private)
+count_draw :: proc(triangles: int) {
+	profile.counter("draw calls", 1)
+	profile.counter("triangles", f64(triangles))
+}
+
+draw :: proc(p: Render_Pipeline, b: Bindings, vertices: int, instances := 1) {
 	bind_render(p, b)
-	ctx.render->drawPrimitives(.Triangle, 0, NS.UInteger(vertices))
+	count_draw(vertices / 3 * instances)
+	ctx.render->drawPrimitives(.Triangle, 0, NS.UInteger(vertices), NS.UInteger(instances))
 }
 
 draw_indexed_u16 :: proc(p: Render_Pipeline, b: Bindings, indices: Buffer, count, instances: int) {
 	bind_render(p, b)
+	count_draw(count / 3 * instances)
 	ctx.render->drawIndexedPrimitives(.Triangle, NS.UInteger(count), .UInt16, (^MTL.Buffer)(indices.native), 0, NS.UInteger(instances))
 }
 

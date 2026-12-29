@@ -2,6 +2,7 @@ package render
 
 import "../gpu"
 import "../planet"
+import "../profile"
 import "core:fmt"
 
 TEXELS :: 129 // surface texels along a tile edge; matches shaders/planet.slang
@@ -103,6 +104,22 @@ terrain_init :: proc(t: ^Terrain, radius: f64, settings: Settings) -> bool {
 }
 
 @(private)
+terrain_destroy :: proc(t: ^Terrain) {
+	planet.destroy(&t.planet)
+	gpu.destroy_texture(&t.heights)
+	gpu.destroy_texture(&t.normals)
+	gpu.destroy_texture(&t.albedos)
+	gpu.destroy_buffer(&t.scratch)
+	gpu.destroy_buffer(&t.indices)
+	gpu.destroy_compute_pipeline(&t.gen_height)
+	gpu.destroy_compute_pipeline(&t.gen_surface_height)
+	gpu.destroy_compute_pipeline(&t.gen_surface)
+	gpu.destroy_render_pipeline(&t.pipeline)
+	gpu.destroy_render_pipeline(&t.shadow_pipeline)
+	t^ = {}
+}
+
+@(private)
 terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
 	planet.update(&t.planet, view)
 	count := len(t.planet.new_tiles)
@@ -131,6 +148,7 @@ terrain_draw_cascade :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, s: ^Shadows, 
 
 @(private)
 terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
+	profile.zone("terrain draw")
 	t := &r.terrain
 	if len(t.planet.draws) == 0 do return
 	// Same order as the declarations in shaders/terrain.slang.

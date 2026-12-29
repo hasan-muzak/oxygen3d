@@ -6,6 +6,7 @@ package render
 
 import "../gpu"
 import "../planet"
+import "../profile"
 import "core:math"
 import "core:math/linalg"
 
@@ -63,6 +64,14 @@ Renderer :: struct {
 
 init :: proc(r: ^Renderer, settings: Settings) -> bool {
 	r.settings = settings
+	// Shares of a 60 FPS frame on an M1 Pro; the overlay marks what goes over.
+	profile.set_budget("scene", 4)
+	profile.set_budget("post", 1.5)
+	profile.set_budget("atmosphere view", 0.5)
+	profile.set_budget("terrain tiles", 1)
+	profile.set_budget("shadow range", 0.5)
+	for name in CASCADE_NAMES do profile.set_budget(name, 1)
+
 	r.sampler = gpu.create_linear_sampler()
 	if settings.atmosphere do atmosphere_init(&r.atmosphere) or_return
 	if settings.terrain do terrain_init(&r.terrain, EARTH_RADIUS, settings) or_return
@@ -74,6 +83,18 @@ init :: proc(r: ^Renderer, settings: Settings) -> bool {
 		color    = .BGRA8,
 	}) or_return
 	return true
+}
+
+destroy :: proc(r: ^Renderer) {
+	gpu.wait_idle()
+	atmosphere_destroy(&r.atmosphere)
+	terrain_destroy(&r.terrain)
+	shadows_destroy(&r.shadows)
+	gpu.destroy_texture(&r.scene)
+	gpu.destroy_texture(&r.depth)
+	gpu.destroy_render_pipeline(&r.post)
+	gpu.destroy_sampler(&r.sampler)
+	r^ = {}
 }
 
 @(private)
@@ -94,6 +115,7 @@ vec4 :: proc(v: [3]f64, w: f64) -> [4]f32 {
 
 // Records a whole frame into `output`. `sun` points towards the sun.
 render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
+	profile.zone("render")
 	resize_targets(r, output)
 	r.frame += 1
 
@@ -160,7 +182,7 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 	if r.settings.terrain do terrain_draw(r, frame)
 	gpu.end_render()
 
-	gpu.begin_render("post", output, clear = false)
+	gpu.begin_render("post", output, load = .Discard)
 	textures := [6]gpu.Texture{r.scene, r.depth, r.atmosphere.transmittance, r.atmosphere.multi, r.atmosphere.sky, r.atmosphere.froxels}
 	gpu.draw(r.post, {
 		buffers  = {frame},

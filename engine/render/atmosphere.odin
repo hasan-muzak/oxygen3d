@@ -30,6 +30,19 @@ atmosphere_init :: proc(a: ^Atmosphere) -> bool {
 }
 
 @(private)
+atmosphere_destroy :: proc(a: ^Atmosphere) {
+	gpu.destroy_texture(&a.transmittance)
+	gpu.destroy_texture(&a.multi)
+	gpu.destroy_texture(&a.sky)
+	gpu.destroy_texture(&a.froxels)
+	gpu.destroy_compute_pipeline(&a.build_transmittance)
+	gpu.destroy_compute_pipeline(&a.build_multi)
+	gpu.destroy_compute_pipeline(&a.build_sky)
+	gpu.destroy_compute_pipeline(&a.build_froxels)
+	a^ = {}
+}
+
+@(private)
 atmosphere_update :: proc(a: ^Atmosphere, frame: gpu.Buffer_Slice, sampler: gpu.Sampler, inside: bool) {
 	if !a.built {
 		a.built = true
