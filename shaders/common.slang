@@ -3,6 +3,7 @@
 #define OXYGEN_COMMON
 
 static const float PI = 3.14159265358979;
+static const float3 LUMA = float3(0.2126, 0.7152, 0.0722);
 
 struct Frame {
     float4x4 view_proj;     // camera-relative world to clip, reversed infinite Z

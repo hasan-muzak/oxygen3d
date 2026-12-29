@@ -46,7 +46,7 @@ Atmosphere :: struct {
 SPACE_HEIGHT :: 60_000.0
 
 @(private)
-atmosphere_init :: proc(a: ^Atmosphere, q: Quality_Settings) -> bool {
+atmosphere_init :: proc(a: ^Atmosphere, q: Quality_Settings, weather: bool) -> bool {
 	a.quality = q
 	table :: proc(label: string, size: [2]int) -> gpu.Texture {
 		return gpu.create_texture({label = label, width = size.x, height = size.y, format = .RGBA16F, usage = {.Sampled, .Storage}})
@@ -62,8 +62,8 @@ atmosphere_init :: proc(a: ^Atmosphere, q: Quality_Settings) -> bool {
 	a.gen_multiple = gpu.create_compute_pipeline("atmosphere_tables", "gen_multiple", {8, 8, 1}) or_return
 	a.gen_irradiance = gpu.create_compute_pipeline("atmosphere_tables", "gen_irradiance", {8, 8, 1}) or_return
 	a.gen_sky_view = gpu.create_compute_pipeline("atmosphere_tables", "gen_sky_view", {8, 8, 1}) or_return
-	a.fill[0] = gpu.create_compute_pipeline("air_volume", "fill", {8, 8, 1}) or_return
-	if q.shafts do a.fill[1] = gpu.create_compute_pipeline("air_volume_shafts", "fill", {8, 8, 1}) or_return
+	a.fill[0] = gpu.create_compute_pipeline(weather ? "air_volume_weather" : "air_volume", "fill", {8, 8, 1}) or_return
+	if q.shafts do a.fill[1] = gpu.create_compute_pipeline(weather ? "air_volume_shafts_weather" : "air_volume_shafts", "fill", {8, 8, 1}) or_return
 	return true
 }
 
@@ -131,11 +131,23 @@ atmosphere_update :: proc(a: ^Atmosphere, constants: Atmosphere_Constants, heigh
 
 // Fills the volume of air between the camera and `frame.air.x` metres.
 @(private)
-air_update :: proc(a: ^Atmosphere, frame, constants, shadows: gpu.Buffer_Slice, maps: gpu.Texture, sampler: gpu.Sampler) {
+air_update :: proc(a: ^Atmosphere, r: ^Renderer, frame, constants, shadows: gpu.Buffer_Slice, maps: gpu.Texture) {
 	shafts := a.quality.shafts && maps.native != nil
 	gpu.begin_compute("air")
 	size := [3]int{groups(a.light.desc.width), groups(a.light.desc.height), 1}
-	if shafts do gpu.dispatch(a.fill[1], {{frame, constants, shadows}, {a.transmittance, a.multiple, a.light, a.through, maps}, {sampler}}, size)
-	else do gpu.dispatch(a.fill[0], {{frame, constants}, {a.transmittance, a.multiple, a.light, a.through}, {sampler}}, size)
+	buffers: [dynamic; 4]gpu.Buffer_Slice
+	textures: [dynamic; 6]gpu.Texture
+	append(&buffers, frame, constants)
+	append(&textures, a.transmittance, a.multiple, a.light, a.through)
+	if shafts {
+		append(&buffers, shadows)
+		append(&textures, maps)
+	}
+	if r.settings.weather {
+		append(&buffers, r.weather.constants)
+		append(&textures, r.clouds.depths)
+	}
+	samplers := [2]gpu.Sampler{r.sampler, r.tiling}
+	gpu.dispatch(a.fill[int(shafts)], {buffers[:], textures[:], samplers[:r.settings.weather ? 2 : 1]}, size)
 	gpu.end_compute()
 }

@@ -40,6 +40,10 @@ Weather :: struct {
 	cloud_base:      f64, // metres above sea level
 	cloud_thickness: f64, // of ordinary heaps, metres; storms grow four times as tall
 	cloud_density:   f64, // scattering inside, 1/m
+	// The ground, instead of what the weather makes of it.
+	fixed_ground: bool,
+	wet:          f64, // 0 to 1
+	snow:         f64, // metres
 }
 
 Preset :: enum {

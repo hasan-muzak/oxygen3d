@@ -2,6 +2,9 @@
 // disc, or the bare planet. Writes luminance times the exposure.
 #include "aerial.slang"
 #include "lighting_common.slang"
+#if WEATHER
+#include "clouds_common.slang"
+#endif
 #if DEBUG
 #include "shadow_common.slang"
 #endif
@@ -11,6 +14,9 @@ ConstantBuffer<Frame>      frame;
 ConstantBuffer<Atmosphere> air;
 StructuredBuffer<Exposure> exposure;
 StructuredBuffer<float4>   harmonics;
+#if WEATHER
+ConstantBuffer<Weather>    weather;
+#endif
 #if DEBUG
 ConstantBuffer<Shadows>    shadows;
 StructuredBuffer<uint>     histogram;
@@ -29,6 +35,10 @@ Texture2D<float4>       sky_view;
 Texture2DArray<float4>  mirror;
 Texture3D<float4>       air_light;
 Texture3D<float4>       air_through;
+#if WEATHER
+Texture2D<float4>       clouds;
+Texture2D<float2>       cloud_places;
+#endif
 #if DEBUG
 Texture2DArray<float>   shadow_maps;
 #endif
@@ -74,6 +84,22 @@ float3 sky_radiance(float3 d) {
     }
     return light * frame.sun_color.rgb + transmittance_to_top(air, transmittance, linear_clamp, h, mu) * sun_disc(d);
 }
+
+#if WEATHER
+// Puts the clouds in front of what is seen at a distance. `color` already has the air in it.
+float3 add_clouds(float3 color, float2 uv, float3 d, float distance, bool solid) {
+    // Below the clouds, nothing that is below them as well can be hidden.
+    if (solid && frame.view.x < weather.layer.x && height_of(weather, frame, d * distance) < weather.layer.x) return color;
+    Cloud c = cloud_at(clouds, cloud_places, uv, solid ? distance / 1000 : NOTHING);
+    if (c.through > 0.999 || c.far >= distance) return color;
+    Air a;
+    if (frame.air.y > 0) {
+        Air_Ray r = {max(frame.view.x, 0), dot(d, frame.up.xyz), dot(frame.sun.xyz, frame.up.xyz), dot(d, frame.sun.xyz)};
+        a = whole_ray(air, transmittance, multiple, irradiance, linear_clamp, r, c.far, int(frame.air.z) / 2, 0.5, false);
+    } else a = air_until(frame, air_light, air_through, linear_clamp, uv, c.far);
+    return (a.light * (1 - c.through) + a.through * c.light) * frame.sun_color.rgb + c.through * color;
+}
+#endif
 
 struct Lit {
     float3 sun;    // illuminance on a plane that faces it, after shadows (lux)
@@ -234,7 +260,11 @@ void light(uint3 id : SV_DispatchThreadID) {
         } else color = apply_air(frame, air_light, air_through, linear_clamp, uv, distance, color);
     } else {
         color = sky_radiance(normalize(ray));
+        if (frame.air.y == 0) color *= air_shade(frame, air_light, linear_clamp, uv, frame.air.x);
     }
+#if WEATHER
+    color = add_clouds(color, uv, normalize(ray), z > 0 ? distance : 1e30, z > 0);
+#endif
     color = min(color * exposure[0].now, BRIGHTEST);
 #if DEBUG
     color = debug_color(id.xy, color, s, lit, world, distance, z > 0);

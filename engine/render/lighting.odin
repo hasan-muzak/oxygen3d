@@ -46,9 +46,9 @@ GBUFFER_COLORS  :: gpu.Format.RGBA8
 GBUFFER_NORMALS :: gpu.Format.RGB10A2
 
 @(private)
-lighting_init :: proc(l: ^Lighting, outdoors: bool) -> bool {
-	l.light = gpu.create_compute_pipeline(outdoors ? "lighting" : "lighting_unlit", "light", {8, 8, 1}) or_return
-	if outdoors do l.find_sun = gpu.create_compute_pipeline("sun_shadows", "find_sun", {8, 8, 1}) or_return
+lighting_init :: proc(l: ^Lighting, outdoors, weather: bool) -> bool {
+	l.light = gpu.create_compute_pipeline(!outdoors ? "lighting_unlit" : weather ? "lighting_weather" : "lighting", "light", {8, 8, 1}) or_return
+	if outdoors do l.find_sun = gpu.create_compute_pipeline(weather ? "sun_shadows_weather" : "sun_shadows", "find_sun", {8, 8, 1}) or_return
 	return true
 }
 
@@ -88,23 +88,35 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 	}
 	gpu.begin_compute("sun shadows")
 	maps := r.shadows.maps.native != nil ? r.shadows.maps : r.sky_light.mirror // any array will do when there are none
-	gpu.dispatch(l.find_sun, {{frame, shadows}, {r.depth, l.normals, maps, l.sun_visible}, {r.sampler}}, size)
+	w, c := &r.weather, &r.clouds
+	weather := r.settings.weather
+	samplers := [2]gpu.Sampler{r.sampler, r.tiling}
+	find_buffers := [?]gpu.Buffer_Slice{frame, shadows, w.constants}
+	find_textures := [?]gpu.Texture{r.depth, l.normals, maps, l.sun_visible, c.depths}
+	gpu.dispatch(l.find_sun, {find_buffers[:weather ? 3 : 2], find_textures[:weather ? 5 : 4], samplers[:weather ? 2 : 1]}, size)
 	gpu.end_compute()
 
 	p := l.light
 	if r.debug != .None {
-		if l.debug.native == nil do l.debug, _ = gpu.create_compute_pipeline("lighting_debug", "light", {8, 8, 1})
+		if l.debug.native == nil do l.debug, _ = gpu.create_compute_pipeline(r.settings.weather ? "lighting_debug_weather" : "lighting_debug", "light", {8, 8, 1})
 		if l.debug.native != nil do p = l.debug
 	}
 	a, s := &r.atmosphere, &r.sky_light
 	// Same order as the declarations in shaders/lighting.slang; the last ones are for debug views.
-	buffers := [?]gpu.Buffer_Slice{frame, air, {buffer = r.exposure.state}, {buffer = s.harmonics}, shadows, {buffer = r.exposure.histogram}}
-	textures := [?]gpu.Texture {
-		r.depth, l.colors, l.normals, r.scene, l.sun_visible, a.transmittance, a.multiple, a.irradiance, a.sky_view,
-		s.mirror, a.light, a.through, maps,
+	buffers: [dynamic; 8]gpu.Buffer_Slice
+	textures: [dynamic; 20]gpu.Texture
+	append(&buffers, frame, air, gpu.Buffer_Slice{buffer = r.exposure.state}, gpu.Buffer_Slice{buffer = s.harmonics})
+	append(&textures, r.depth, l.colors, l.normals, r.scene, l.sun_visible, a.transmittance, a.multiple, a.irradiance, a.sky_view,
+		s.mirror, a.light, a.through)
+	if weather {
+		append(&buffers, w.constants)
+		append(&textures, c.history[c.current][0], c.history[c.current][1])
 	}
-	plain := p.native == l.light.native
+	if p.native != l.light.native {
+		append(&buffers, shadows, gpu.Buffer_Slice{buffer = r.exposure.histogram})
+		append(&textures, maps)
+	}
 	gpu.begin_compute("lighting")
-	gpu.dispatch(p, {buffers[:plain ? 4 : 6], textures[:plain ? 12 : 13], {r.sampler}}, size)
+	gpu.dispatch(p, {buffers[:], textures[:], {r.sampler}}, size)
 	gpu.end_compute()
 }

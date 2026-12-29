@@ -32,17 +32,26 @@ compile scatter scatter_shadow -DHOLES=1 -DSHADOW=1
 compile scatter scatter -DHOLES=0 -DSHADOW=0
 # Air, sky and light.
 compile atmosphere_tables atmosphere_tables
-compile sky_light sky_light
-compile air_volume air_volume -DSHAFTS=0
-compile air_volume air_volume_shafts -DSHAFTS=1
-compile sun_shadows sun_shadows
-compile lighting lighting -DUNLIT=0 -DDEBUG=0
-compile lighting lighting_debug -DUNLIT=0 -DDEBUG=1
-compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0
+for weather in "" _weather; do
+	w=$([ -n "$weather" ] && echo 1 || echo 0)
+	compile sky_light "sky_light$weather" -DWEATHER="$w"
+	compile air_volume "air_volume$weather" -DSHAFTS=0 -DWEATHER="$w"
+	compile air_volume "air_volume_shafts$weather" -DSHAFTS=1 -DWEATHER="$w"
+	compile sun_shadows "sun_shadows$weather" -DWEATHER="$w"
+	compile lighting "lighting$weather" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w"
+	compile lighting "lighting_debug$weather" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w"
+	compile motion "motion$weather" -DWEATHER="$w"
+done
+compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0 -DWEATHER=0
+# Weather and clouds.
+compile weather_map weather_map
+compile cloud_noise cloud_noise
+compile cloud_light cloud_light
+compile clouds clouds_trace -DTRACE=1
+compile clouds clouds_gather -DTRACE=0
 compile exposure exposure
 compile test_reflection test_reflection
 compile glare glare
-compile motion motion
 compile temporal temporal
 # Without temporal filtering the picture arrives as it is; the filter compresses it.
 for glare in "" _glare; do

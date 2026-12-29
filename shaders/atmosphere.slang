@@ -185,10 +185,10 @@ void add_stretch(inout Air air, Medium q, float3 source, float length) {
 
 // Light that one metre of air at height h sends along the ray.
 float3 air_source(Atmosphere a, Medium q, Texture2D<float4> transmittance, Texture2D<float4> multiple, SamplerState s,
-                  float h, float mu_s, float2 phases, float sunlit) {
+                  float h, float mu_s, float2 phases, float sunlit, float skylit) {
     float3 sun = transmittance_to_sun(a, transmittance, s, h, mu_s) * sunlit;
     float3 once = a.parts.x * q.rayleigh * phases.x + a.parts.y * q.mie * phases.y;
-    float3 often = a.parts.z * read_sun_table(a, multiple, s, h, mu_s) * (q.rayleigh + q.mie);
+    float3 often = skylit * a.parts.z * read_sun_table(a, multiple, s, h, mu_s) * (q.rayleigh + q.mie);
     return sun * once + often;
 }
 
@@ -204,7 +204,7 @@ Air march(Atmosphere a, Texture2D<float4> transmittance, Texture2D<float4> multi
         float h = max(height_at(a, ray.h, ray.mu, t), 0);
         float mu_s = clamp((r * ray.mu_s + t * ray.nu) / (a.shape.x + h), -1, 1);
         Medium q = medium_at(a, h);
-        add_stretch(air, q, air_source(a, q, transmittance, multiple, s, h, mu_s, phases, 1), (to - from) * (end - begin));
+        add_stretch(air, q, air_source(a, q, transmittance, multiple, s, h, mu_s, phases, 1, 1), (to - from) * (end - begin));
         begin = end;
     }
     return air;

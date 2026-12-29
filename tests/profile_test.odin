@@ -86,12 +86,13 @@ switched_off_features_free_their_memory :: proc(t: ^testing.T) {
 		forward  = forward, right = {0, 0, -1}, up = {1, 0, 0}, fov_y = 1,
 	}
 	bare: int
-	for features in 0 ..< 16 {
+	for features in 0 ..< 32 {
 		settings := render.DEFAULT_SETTINGS
 		settings.terrain = features & 1 != 0
 		settings.outdoors = features & 2 != 0
 		settings.shadows = features & 4 != 0
 		settings.glare = features & 8 != 0
+		settings.weather = features & 16 != 0
 		settings.anti_aliasing = render.Anti_Aliasing(features % len(render.Anti_Aliasing))
 		r := new(render.Renderer)
 		defer free(r)

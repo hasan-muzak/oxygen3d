@@ -24,10 +24,10 @@ Temporal :: struct {
 }
 
 @(private)
-temporal_init :: proc(t: ^Temporal, mode: Anti_Aliasing) -> bool {
+temporal_init :: proc(t: ^Temporal, mode: Anti_Aliasing, weather: bool) -> bool {
 	t.mode = mode
 	if mode == .Temporal do t.resolve = gpu.create_compute_pipeline("temporal", "resolve", {8, 8, 1}) or_return
-	t.build_motion = gpu.create_compute_pipeline("motion", "build_motion", {8, 8, 1}) or_return
+	t.build_motion = gpu.create_compute_pipeline(weather ? "motion_weather" : "motion", "build_motion", {8, 8, 1}) or_return
 	return true
 }
 

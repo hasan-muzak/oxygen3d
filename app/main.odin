@@ -13,6 +13,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:os"
+import "core:reflect"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -65,6 +66,10 @@ Options :: struct {
 	settings:      bool   `usage:"Show the settings of the outdoors (F5)."`,
 	no_outdoors:   bool   `usage:"Plain colours before black: no sun, sky, air or light."`,
 	no_shadows:    bool   `usage:"Turn the sun's shadows off."`,
+	no_weather:    bool   `usage:"No clouds, rain, fog or snow."`,
+	weather:       string `usage:"Fixed weather: Clear, Fair, Broken, Overcast, Drizzle, Heavy_Rain, Thunderstorm, Mist, Dense_Fog, Snow or Dusty. Without it, the weather follows from place and date."`,
+	seed:          int    `usage:"Another number gives other natural weather (default 1)."`,
+	cover:         f64    `usage:"Share of the sky under clouds, 0 to 1; with --weather."`,
 	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
 }
 
@@ -265,6 +270,13 @@ make_environment :: proc(o: Options, start: [3]f64) -> (e: environment.Environme
 		if !h_ok || !m_ok do fail("--time needs hours and minutes, such as 18:45")
 		e.clock.hours = h + m / 60
 	}
+	if o.weather != "" {
+		preset, known := reflect.enum_from_name(environment.Preset, o.weather)
+		if !known do fail(fmt.tprintf("--weather=%s is unknown; see --help", o.weather))
+		e.weather.mode, e.weather.chosen = .Chosen, environment.PRESETS[preset]
+	}
+	if o.cover != UNSET do e.weather.chosen.cover = o.cover
+	if o.seed != 0 do e.weather.seed = o.seed
 	if o.haze > 0 do e.atmosphere.haze = 3.912 / o.haze // Koschmieder: contrast falls to 2 percent
 	if o.ev != UNSET do e.exposure.metering, e.exposure.ev = .Manual, o.ev
 	if changed := environment.validate(&e); len(changed) > 0 do fail(changed[0])
@@ -480,6 +492,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				{"outdoors", &settings.outdoors},
 				{"shadows", &settings.shadows},
 				{"glare", &settings.glare},
+				{"weather", &settings.weather},
 				{"temporal AA", &temporal},
 			})
 		}
@@ -513,7 +526,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 }
 
 main :: proc() {
-	o := Options{aa = .Temporal, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1, quality = .High, latitude = UNSET, longitude = UNSET, utc = UNSET, time_speed = UNSET, ev = UNSET}
+	o := Options{aa = .Temporal, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1, quality = .High, latitude = UNSET, longitude = UNSET, utc = UNSET, time_speed = UNSET, ev = UNSET, cover = UNSET}
 	flags.parse_or_exit(&o, os.args, .Unix)
 
 	settings := render.DEFAULT_SETTINGS
@@ -523,6 +536,7 @@ main :: proc() {
 	settings.outdoors = !o.no_outdoors
 	settings.shadows = !o.no_shadows
 	settings.quality = o.quality
+	settings.weather = !o.no_weather
 	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
 
 	headless := o.shot != "" || o.bench > 0

@@ -270,6 +270,7 @@ create_tiling_sampler :: proc() -> Sampler {
 	d->setMaxAnisotropy(4)
 	d->setSAddressMode(.Repeat)
 	d->setTAddressMode(.Repeat)
+	d->setRAddressMode(.Repeat)
 	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
 }
 

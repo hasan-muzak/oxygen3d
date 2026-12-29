@@ -31,6 +31,11 @@ Quality_Settings :: struct {
 	shadow_search:   int,    // samples for the width of the penumbra
 	shadow_filter:   int,
 	contact_steps:   int,
+	cloud_share:     int,    // marches one of n x n pixels of the half-size picture per frame
+	cloud_steps:     int,    // of a ray
+	cloud_near:      int,    // samples towards the sun for the shapes close to each point
+	light_width:     int,    // columns of the light in the clouds
+	light_slices:    int,
 }
 
 @(private)
@@ -39,26 +44,31 @@ QUALITY := [Quality]Quality_Settings {
 		transmittance = {128, 32}, multiple = 32, irradiance = {64, 16}, sky_view = {128, 80}, sky_steps = 16,
 		air = {32, 18, 16}, march_steps = 12, mirror = 32, mirror_samples = 32,
 		shadow_size = 1024, cascades = 5, first_radius = 28, shadow_updates = 1, shadow_search = 3, shadow_filter = 4,
+		cloud_share = 2, cloud_steps = 28, cloud_near = 0, light_width = 64, light_slices = 16,
 	},
 	.Medium = {
 		transmittance = {256, 64}, multiple = 32, irradiance = {64, 16}, sky_view = {192, 108}, sky_steps = 24,
 		air = {48, 27, 24}, march_steps = 16, mirror = 48, mirror_samples = 48,
 		shadow_size = 1536, cascades = 5, first_radius = 20, shadow_updates = 1, shadow_search = 5, shadow_filter = 6, contact_steps = 8,
+		cloud_share = 2, cloud_steps = 40, cloud_near = 1, light_width = 96, light_slices = 24,
 	},
 	.High = {
 		transmittance = {256, 64}, multiple = 32, irradiance = {64, 16}, sky_view = {256, 144}, sky_steps = 32,
 		air = {64, 36, 32}, shafts = true, march_steps = 24, mirror = 64, mirror_samples = 96,
 		shadow_size = 2048, cascades = 6, first_radius = 14, shadow_updates = 2, shadow_search = 6, shadow_filter = 8, contact_steps = 12,
+		cloud_share = 1, cloud_steps = 64, cloud_near = 2, light_width = 128, light_slices = 32,
 	},
 	.Ultra = {
 		transmittance = {256, 64}, multiple = 48, irradiance = {96, 24}, sky_view = {320, 180}, sky_steps = 40,
 		air = {96, 54, 48}, shafts = true, march_steps = 32, mirror = 96, mirror_samples = 128,
 		shadow_size = 2048, cascades = 7, first_radius = 10, shadow_updates = 3, shadow_search = 10, shadow_filter = 14, contact_steps = 16,
+		cloud_share = 1, cloud_steps = 64, cloud_near = 3, light_width = 160, light_slices = 40,
 	},
 	.Cinematic = {
 		transmittance = {512, 128}, multiple = 64, irradiance = {128, 32}, sky_view = {512, 288}, sky_steps = 64,
 		air = {160, 90, 64}, shafts = true, march_steps = 64, mirror = 128, mirror_samples = 256,
 		shadow_size = 4096, cascades = 7, first_radius = 12, shadow_updates = 7, shadow_search = 24, shadow_filter = 32, contact_steps = 32,
+		cloud_share = 1, cloud_steps = 128, cloud_near = 5, light_width = 256, light_slices = 64,
 	},
 }
 
@@ -74,6 +84,10 @@ set_budgets :: proc() {
 	profile.set_budget("air", 2.5) // 0.3 by itself, but it shares the GPU with the vertices of the scene
 	profile.set_budget("sun shadows", 2)
 	profile.set_budget("lighting", 1.2)
+	profile.set_budget("weather map", 0.2)
+	profile.set_budget("cloud light", 0.5)
+	profile.set_budget("clouds", 1.5)
+	profile.set_budget("cloud history", 0.4)
 	profile.set_budget("exposure", 0.2)
 	profile.set_budget("glare", 0.5)
 	profile.set_budget("post", 1.5)

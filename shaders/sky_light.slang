@@ -4,11 +4,14 @@
 #include "lighting_common.slang"
 
 struct Capture {
-    float4 info;  // x: roughness, y: samples, z: steps through the air
+    float4 info;  // x: roughness, y: samples, z: steps through the air, w: share of the new light when it is blended in
 };
 
 ConstantBuffer<Frame>      frame;
 ConstantBuffer<Atmosphere> air;
+#if WEATHER
+#include "clouds_march.slang"
+#endif
 ConstantBuffer<Capture>    capture;
 RWStructuredBuffer<float4> harmonics;
 Texture2D<float4>   transmittance;
@@ -30,7 +33,23 @@ void look_around(uint3 id : SV_DispatchThreadID) {
     float height = min(max(frame.view.x, 0), air.shape.y * 0.5);
     Air_Ray ray = {height, dot(d, frame.up.xyz), dot(frame.sun.xyz, frame.up.xyz), dot(d, frame.sun.xyz)};
     Air a = whole_ray(air, transmittance, multiple, irradiance, linear_clamp, ray, 1e12, int(capture.info.z), 0.5, true);
+#if WEATHER
+    Marched c = march_all(frame, air, transmittance, irradiance, linear_clamp, ray, d, 1e9, 20, 0, false, 0.5);
+    // Air and ground below the clouds only get what these let through.
+    float dim = cloud_skylight(weather, frame, depths, tiling, d * 100);
+    if (ray.mu < horizon_mu(air, height)) {
+        float t = min(distance_to_ground(air, height, ray.mu), 60000);
+        a.light *= diffused(depth_to_sun(weather, frame, depths, tiling, d * t));
+    } else if (c.weight > 0) {
+        Air front = whole_ray(air, transmittance, multiple, irradiance, linear_clamp, ray, c.far / c.weight, 6, 0.5, false);
+        a.light = front.light * dim * (1 - c.through) + front.through * c.light + c.through * a.light;
+    }
+#endif
     around_out[id.xy] = float4(sqrt(max(a.light, 0)), 1);
+}
+
+void keep_new(int i, float4 v) {
+    harmonics[i] = capture.info.w >= 1 ? v : lerp(harmonics[i], v, capture.info.w);
 }
 
 [shader("compute")]
@@ -56,15 +75,15 @@ void project() {
     // Squares of the basis constants, times the cosine lobe (Ramamoorthi and Hanrahan 2001).
     const float A0 = PI * 0.282095 * 0.282095, A1 = 2 * PI / 3 * 0.488603 * 0.488603, A2 = PI / 4;
     float k = 4 * PI / weight;
-    harmonics[0] = float4(sum[0] * (k * A0), 0);
-    harmonics[1] = float4(sum[1] * (k * A1), 0);
-    harmonics[2] = float4(sum[2] * (k * A1), 0);
-    harmonics[3] = float4(sum[3] * (k * A1), 0);
-    harmonics[4] = float4(sum[4] * (k * A2 * 1.092548 * 1.092548), 0);
-    harmonics[5] = float4(sum[5] * (k * A2 * 1.092548 * 1.092548), 0);
-    harmonics[6] = float4(sum[6] * (k * A2 * 0.315392 * 0.315392), 0);
-    harmonics[7] = float4(sum[7] * (k * A2 * 1.092548 * 1.092548), 0);
-    harmonics[8] = float4(sum[8] * (k * A2 * 0.546274 * 0.546274), 0);
+    keep_new(0, float4(sum[0] * (k * A0), 0));
+    keep_new(1, float4(sum[1] * (k * A1), 0));
+    keep_new(2, float4(sum[2] * (k * A1), 0));
+    keep_new(3, float4(sum[3] * (k * A1), 0));
+    keep_new(4, float4(sum[4] * (k * A2 * 1.092548 * 1.092548), 0));
+    keep_new(5, float4(sum[5] * (k * A2 * 1.092548 * 1.092548), 0));
+    keep_new(6, float4(sum[6] * (k * A2 * 0.315392 * 0.315392), 0));
+    keep_new(7, float4(sum[7] * (k * A2 * 1.092548 * 1.092548), 0));
+    keep_new(8, float4(sum[8] * (k * A2 * 0.546274 * 0.546274), 0));
 }
 
 // One layer: the sky as a surface of that roughness mirrors it, seen straight on.

@@ -158,6 +158,8 @@ validate :: proc(e: ^Environment) -> (changed: []string) {
 	}
 	fix(&out, "rain", &k.rain, 0, 100)
 	fix(&out, "wind", &k.wind, 0, 60)
+	fix(&out, "wet", &w.wet, 0, 1)
+	fix(&out, "snow", &w.snow, 0, 3)
 	return out[:]
 }
 

@@ -137,6 +137,8 @@ all_presets_agree :: proc(t: ^testing.T) {
 		settings.terrain = true
 		env := environment.DEFAULT
 		env.latitude, env.longitude, env.clock.utc_offset = 0, 0, 0
+		// Some clouds, the same ones at any date: the limits below are for an open sky.
+		env.weather.mode, env.weather.chosen = .Chosen, environment.PRESETS[.Fair]
 		r := new(render.Renderer)
 		defer free(r)
 		if !testing.expect(t, render.init(r, settings, env, place)) do return

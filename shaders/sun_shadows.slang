@@ -3,14 +3,26 @@
 // coarse map with a wide filter, everything else in the finest map that can hold the penumbra.
 #include "lighting_common.slang"
 #include "shadow_common.slang"
+#if WEATHER
+#include "clouds_common.slang"
+#endif
 
 ConstantBuffer<Frame>   frame;
 ConstantBuffer<Shadows> shadows;
+#if WEATHER
+ConstantBuffer<Weather> weather;
+#endif
 Texture2D<float>        depth;
 Texture2D<float4>       surface;   // normals of the G-buffer
 Texture2DArray<float>   maps;
 RWTexture2D<float>      output;
+#if WEATHER
+Texture3D<float2>       depths;
+#endif
 SamplerState            linear_clamp;
+#if WEATHER
+SamplerState            tiling;
+#endif
 
 float3 world_at(int2 p) {
     float z = depth.Load(int3(p, 0));
@@ -127,8 +139,13 @@ float contact_shadow(int2 p, float3 world, float3 normal, float noise) {
 void find_sun(uint3 id : SV_DispatchThreadID) {
     if (any(id.xy >= frame.size.xy)) return;
     int2 p = int2(id.xy);
-    if (shadows.count.w == 0) { output[id.xy] = 1; return; }
     if (depth.Load(int3(p, 0)) <= 0) { output[id.xy] = 1; return; }
+    float clear = 1;
+#if WEATHER
+    clear = cloud_sunlight(weather, frame, depths, tiling, world_at(p));
+    if (clear < 0.002) { output[id.xy] = 0; return; }
+#endif
+    if (shadows.count.w == 0) { output[id.xy] = clear; return; }
 
     float4 packed = surface.Load(int3(p, 0));
     bool   leaf = uint(packed.w * 3 + 0.5) == LEAF;
@@ -140,7 +157,7 @@ void find_sun(uint3 id : SV_DispatchThreadID) {
     float3 normal = leaf ? bumpy : flat_normal(p, world);
     float  noise = pixel_noise(float2(p), frame.size.z), turn = frac(noise * 7.13 + 0.37);
     int    first = choose_cascade(shadows, world, noise);
-    if (first < 0) { output[id.xy] = 1; return; }
+    if (first < 0) { output[id.xy] = clear; return; }
 
     int   last = shadows.count.x - 1, coarse = max(first, shadows.count.y);
     float size = shadows.filter.x, split = shadows.filter.y;
@@ -183,5 +200,5 @@ void find_sun(uint3 id : SV_DispatchThreadID) {
         }
     }
     if (lit > 0) lit *= contact_shadow(p, world, normal, noise);
-    output[id.xy] = lit;
+    output[id.xy] = lit * clear;
 }
