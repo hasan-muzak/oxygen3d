@@ -19,13 +19,30 @@ speed, Q and E move the sun. `--help` lists the options.
     ./build/oxygen --bench=300 --no-terrain    # GPU times, no window
     ./build/oxygen --shot=out.png              # picture, no window
 
+## Profiling
+
+F1 shows the profiler, F2 freezes it, F3 saves a trace to `captures/` for
+ui.perfetto.dev. Click a bar in the frame graph to study that frame, or a hitch
+to see what caused it. The switches turn features off while running.
+
+    ./build/oxygen --bench=200 --report=before.json    # then change something
+    ./build/oxygen --bench=200 --compare=before.json   # fails when slower
+    ./build/oxygen --bench=200 --fly=30 --trace=t.json
+
+Add `profile.zone("name")` to a scope to time it, `profile.counter` to count.
+GPU passes are timed by themselves. "GPU frame" is the time a frame adds to the
+GPU's work; passes overlap, so they can add up to more. Build with
+`-define:PROFILE=false` to leave the profiler out.
+
 ## Layout
 
 | Path             | Contents                                                    |
 |------------------|-------------------------------------------------------------|
 | `engine/gpu`     | GPU layer; the only place that knows Metal                  |
 | `engine/planet`  | Planet quadtree, tile streaming, ground height on the CPU   |
-| `engine/render`  | Frame, atmosphere and terrain modules                       |
+| `engine/render`  | Frame, atmosphere, terrain, shadow and temporal modules     |
+| `engine/profile` | Timings, counters, hitches, traces and reports              |
+| `engine/overlay` | The profiler on screen                                      |
 | `shaders`        | Slang shaders, compiled to `build/shaders`                  |
 | `app`            | Viewer                                                      |
 
