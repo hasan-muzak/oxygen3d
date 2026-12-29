@@ -45,7 +45,7 @@ precipitation_destroy :: proc(p: ^Precipitation) {
 	p^ = {}
 }
 
-// Over the finished picture.
+// Over the finished picture, in the pass that makes it: another pass would cost more than the drops.
 @(private)
 precipitation_draw :: proc(p: ^Precipitation, r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice, camera, moved: [3]f64, altitude, dt: f64, output: gpu.Texture) {
 	w, c := &r.weather, &r.clouds
@@ -68,7 +68,6 @@ precipitation_draw :: proc(p: ^Precipitation, r: ^Renderer, frame, air, shadows:
 	snow := environment.snow_share(w.here.temperature - altitude * environment.LAPSE)
 	past := moved / max(dt, 1e-3)
 	if linalg.length(past) > 40 do past *= 40 / linalg.length(past) // longer streaks would be lines
-	gpu.begin_render("rain and snow", output, load = .Keep)
 	for share, i in ([2]f64{1 - snow, snow}) {
 		count := int(f64(most) * share)
 		if count < 8 do continue
@@ -87,5 +86,4 @@ precipitation_draw :: proc(p: ^Precipitation, r: ^Renderer, frame, air, shadows:
 		if i == 0 && with_relief(r.settings) do gpu.draw(p.splashes, b, 3, count / 5)
 		gpu.draw(p.drops, b, 3, count)
 	}
-	gpu.end_render()
 }

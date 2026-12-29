@@ -415,7 +415,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	if r.settings.glare do append(&textures, glare_draw(&r.glare, picture, r.settings.anti_aliasing == .Temporal, r.sampler))
 	gpu.begin_render("post", output, load = .Discard)
 	gpu.draw(r.post, {{frame}, textures[:], {r.sampler}}, 3)
-	gpu.end_render()
 	if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, frame, air, shadows, camera.position, camera.position - r.eye, altitude, dt, output)
+	gpu.end_render()
 	r.eye = camera.position
 }

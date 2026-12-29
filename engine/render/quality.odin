@@ -104,7 +104,6 @@ set_budgets :: proc() {
 	profile.set_budget("cloud history", 0.4)
 	profile.set_budget("fog", 0.8)
 	profile.set_budget("fog sum", 0.2)
-	profile.set_budget("rain and snow", 0.4)
 	profile.set_budget("lightning", 0.2)
 	profile.set_budget("relief", 1)
 	profile.set_budget("indirect light", 1)
