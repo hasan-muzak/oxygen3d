@@ -20,6 +20,9 @@ struct Frame {
     float4   sun_color;     // rgb: illuminance above the air (lux), w: 1 / its solid angle
     float4   air;           // x: reach of the air volume (m), y: 1 to march every pixel, z: steps of that
     uint4    debug;         // x: Debug_View, y: layer or cascade to show
+    float4   white;         // rgb: what the camera multiplies colours with, so that its white is white
+    float4   wind;          // xyz: near the ground (m/s), w: seconds, starting again every hour
+    float4   place;         // xyz: camera in tiles of 512 m that lie still in the world
 };
 
 // What the exposure pass leaves behind. Colours in the scene are luminance times `now`.

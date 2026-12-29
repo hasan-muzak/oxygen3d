@@ -38,6 +38,7 @@ Quality_Settings :: struct {
 	light_slices:    int,
 	probes:          int,    // of indirect light, along each side of a grid
 	probe_rays:      int,
+	fog:             [3]int, // cells of the fog volume
 }
 
 @(private)
@@ -48,6 +49,7 @@ QUALITY := [Quality]Quality_Settings {
 		shadow_size = 1024, cascades = 5, first_radius = 28, shadow_updates = 1, shadow_search = 3, shadow_filter = 4,
 		cloud_share = 2, cloud_steps = 28, cloud_near = 0, light_width = 64, light_slices = 16,
 		probes = 24, probe_rays = 24,
+		fog = {64, 36, 40},
 	},
 	.Medium = {
 		transmittance = {256, 64}, multiple = 32, irradiance = {64, 16}, sky_view = {192, 108}, sky_steps = 24,
@@ -55,6 +57,7 @@ QUALITY := [Quality]Quality_Settings {
 		shadow_size = 1536, cascades = 5, first_radius = 20, shadow_updates = 1, shadow_search = 5, shadow_filter = 6, contact_steps = 8,
 		cloud_share = 2, cloud_steps = 40, cloud_near = 1, light_width = 96, light_slices = 24,
 		probes = 32, probe_rays = 32,
+		fog = {96, 54, 48},
 	},
 	.High = {
 		transmittance = {256, 64}, multiple = 32, irradiance = {64, 16}, sky_view = {256, 144}, sky_steps = 32,
@@ -62,6 +65,7 @@ QUALITY := [Quality]Quality_Settings {
 		shadow_size = 2048, cascades = 6, first_radius = 14, shadow_updates = 2, shadow_search = 6, shadow_filter = 8, contact_steps = 12,
 		cloud_share = 1, cloud_steps = 64, cloud_near = 2, light_width = 128, light_slices = 32,
 		probes = 32, probe_rays = 48,
+		fog = {128, 72, 64},
 	},
 	.Ultra = {
 		transmittance = {256, 64}, multiple = 48, irradiance = {96, 24}, sky_view = {320, 180}, sky_steps = 40,
@@ -69,6 +73,7 @@ QUALITY := [Quality]Quality_Settings {
 		shadow_size = 2048, cascades = 7, first_radius = 10, shadow_updates = 3, shadow_search = 10, shadow_filter = 14, contact_steps = 16,
 		cloud_share = 1, cloud_steps = 64, cloud_near = 3, light_width = 160, light_slices = 40,
 		probes = 48, probe_rays = 64,
+		fog = {160, 90, 80},
 	},
 	.Cinematic = {
 		transmittance = {512, 128}, multiple = 64, irradiance = {128, 32}, sky_view = {512, 288}, sky_steps = 64,
@@ -76,6 +81,7 @@ QUALITY := [Quality]Quality_Settings {
 		shadow_size = 4096, cascades = 7, first_radius = 12, shadow_updates = 7, shadow_search = 24, shadow_filter = 32, contact_steps = 32,
 		cloud_share = 1, cloud_steps = 128, cloud_near = 5, light_width = 256, light_slices = 64,
 		probes = 64, probe_rays = 128,
+		fog = {240, 135, 128},
 	},
 }
 
@@ -95,6 +101,8 @@ set_budgets :: proc() {
 	profile.set_budget("cloud light", 0.5)
 	profile.set_budget("clouds", 1.5)
 	profile.set_budget("cloud history", 0.4)
+	profile.set_budget("fog", 0.8)
+	profile.set_budget("fog sum", 0.2)
 	profile.set_budget("relief", 1)
 	profile.set_budget("indirect light", 1)
 	profile.set_budget("exposure", 0.2)

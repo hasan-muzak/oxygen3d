@@ -55,6 +55,8 @@ compile cloud_noise cloud_noise
 compile cloud_light cloud_light
 compile clouds clouds_trace -DTRACE=1
 compile clouds clouds_gather -DTRACE=0
+compile fog fog_scatter -DSCATTER=1
+compile fog fog_sum -DSCATTER=0
 compile exposure exposure
 compile test_reflection test_reflection
 compile glare glare

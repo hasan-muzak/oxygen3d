@@ -43,6 +43,7 @@ Weather_Constants :: struct {
 	streaks, along:          [4]f32,
 	levels:                  [LIGHT_LEVELS][4]f32,
 	drift:                   [4]f32,
+	mist, ground, fog, flash: [4]f32,
 	steps:                   [4]f32,
 }
 
@@ -63,11 +64,13 @@ Weather_Field :: struct {
 	tallest:  f64,       // of the clouds in reach, times the usual thickness
 	here:     environment.Conditions, // at the camera
 	here_wind: [2]f64,
+	wind:     [3]f64,    // the same as a direction in the world
 	drift:    [3]f64,    // how far the clouds have moved
 	drift_step: [3]f64,  // since the last frame
 	map_:     gpu.Texture,
 	fill:     gpu.Compute_Pipeline,
 	constants: gpu.Buffer_Slice, // of this frame
+	foggy:    bool,      // somewhere on the map
 	no_history: gpu.Buffer_Slice, // the same, but nothing from earlier frames may be used
 }
 
@@ -154,6 +157,10 @@ DETAIL_TILE :: 1130.0
 LARGE_TILE :: 61_000.0
 @(private)
 STREAK_TILE :: 23_000.0
+@(private)
+MIST_TILE :: 460.0
+@(private)
+GROUND_TILE :: 64.0
 
 @(private)
 weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64) {
@@ -215,6 +222,7 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 	cell := 2 * new.half / FIELD
 	dx, dy := int(math.round((new.center.x - old.center.x) / cell)), int(math.round((new.center.y - old.center.y) / cell))
 	tallest := 0.0
+	thickest: f32
 	for y in 0 ..< FIELD do for x in 0 ..< FIELD {
 		i := y * FIELD + x
 		cells[i] = new.cells[i]
@@ -222,6 +230,7 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 			was := &old.cells[clamp(y + dy, 0, FIELD - 1) * FIELD + clamp(x + dx, 0, FIELD - 1)]
 			for &v, k in cells[i] do v = math.lerp(was[k], v, share)
 		}
+		thickest = max(thickest, cells[i][1].x, cells[i][1].y, cells[i][0].w)
 		if cells[i][0].x > 0.02 do tallest = max(tallest, cloud_height(f64(cells[i][0].y)))
 	}
 	if w.row == FIELD {
@@ -237,6 +246,12 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 	if spread != w.spread do w.jumped = true
 	w.spread = spread
 	w.here, w.here_wind = environment.live_weather(&w.live, e, environment.to_place(&w.globe, up), &now)
+	{
+		east, north, _ := environment.local_axes(environment.to_place(&w.globe, up))
+		w.wind = environment.to_world(&w.globe, east * w.here_wind.x + north * w.here_wind.y)
+	}
+
+	w.foggy = thickest > 0.02 && altitude < SPACE_HEIGHT
 
 	s := &e.weather
 	base, top := s.cloud_base, s.cloud_base + s.cloud_thickness * step
@@ -260,6 +275,10 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 		streaks = wrapped(streaked, STREAK_TILE),
 		along   = vec4(along, wrap(now.seconds, 3600)),
 		drift   = vec4(w.drift_step, w.jumped ? 1 : 0),
+		// Near the ground, the wind is slower.
+		mist    = wrapped(camera - w.drift * 0.3 - rise * 0.2, MIST_TILE),
+		ground  = wrapped(camera, GROUND_TILE),
+		fog     = {w.foggy ? 1 : 0, FOG_REACH, f32(QUALITY[r.settings.quality].fog.z), 0},
 	}
 	drift_on_plane := [2]f64{linalg.dot(w.drift, w.plane.x), linalg.dot(w.drift, w.plane.y)}
 	for &l, i in c.levels {
@@ -268,6 +287,7 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 		l = {f32(q.x - math.floor(q.x)), f32(q.y - math.floor(q.y)), f32(1 / size), f32(size)}
 	}
 	q := QUALITY[r.settings.quality]
+	if r.temporal.motion.native != nil && !r.temporal.restart do c.fog.w = r.temporal.mode == .Temporal ? 2 : 1
 	c.steps = {f32(q.cloud_steps), f32(q.cloud_near), f32(q.cloud_share), f32(q.light_slices)}
 	w.constants = gpu.upload(&c)
 	c.drift.w = 1

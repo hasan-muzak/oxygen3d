@@ -44,7 +44,7 @@ float4 fragment_main(Screen i) : SV_Target {
 #if GLARE
     color = lerp(color, glare.SampleLevel(linear_clamp, i.uv, 0).rgb, GLARE_SHARE);
 #endif
-    color = agx(color * PRINT);
+    color = agx(color * frame.white.rgb * PRINT);
     // Sub-LSB noise hides banding in smooth areas.
     float n = frac(52.9829189 * frac(dot(i.position.xy, float2(0.06711056, 0.00583715))));
     return float4(color + (n - 0.5) / 255, 1);

@@ -4,6 +4,8 @@
 #include "lighting_common.slang"
 #if WEATHER
 #include "clouds_common.slang"
+#include "ground_weather.slang"
+#include "fog_common.slang"
 #endif
 #if INDIRECT
 #include "indirect_common.slang"
@@ -44,17 +46,22 @@ Texture3D<float4>       air_through;
 #if WEATHER
 Texture2D<float4>       clouds;
 Texture2D<float2>       cloud_places;
+Texture2DArray<float4>  weather_map;
+Texture3D<float>        detail;
+Texture3D<float4>       fog;
+Texture2D<float4>       last_picture;
 #endif
 #if INDIRECT
 Texture2DArray<float>   relief_heights;
 Texture3D<float4>       probes[3];
+Texture2DArray<float4>  relief_light;
 #endif
 #if DEBUG
 Texture2DArray<float>   shadow_maps;
 #endif
 #endif
 SamplerState            linear_clamp;
-#if INDIRECT
+#if INDIRECT || WEATHER
 SamplerState            tiling;
 #endif
 
@@ -99,6 +106,11 @@ float3 sky_radiance(float3 d) {
 }
 
 #if WEATHER
+float3 add_fog(float3 color, float2 uv, float distance) {
+    float4 f = fog_until(weather, fog, linear_clamp, uv, distance);
+    return color * f.a + f.rgb * frame.sun_color.rgb;
+}
+
 // Puts the clouds in front of what is seen at a distance. `color` already has the air in it.
 float3 add_clouds(float3 color, float2 uv, float3 d, float distance, bool solid) {
     // Below the clouds, nothing that is below them as well can be hidden.
@@ -111,6 +123,44 @@ float3 add_clouds(float3 color, float2 uv, float3 d, float distance, bool solid)
         a = whole_ray(air, transmittance, multiple, irradiance, linear_clamp, r, c.far, int(frame.air.z) / 2, 0.5, false);
     } else a = air_until(frame, air_light, air_through, linear_clamp, uv, c.far);
     return (a.light * (1 - c.through) + a.through * c.light) * frame.sun_color.rgb + c.through * color;
+}
+#endif
+
+#if WEATHER
+// What a smooth surface mirrors: what stands in the picture, else the ground in the maps from above.
+// a: how much of the sky it hides. For a sun of 1 lux.
+float4 mirrored(float3 world, float distance, float3 r) {
+    float3 x = frame.ray_x.xyz / dot(frame.ray_x.xyz, frame.ray_x.xyz), y = frame.ray_y.xyz / dot(frame.ray_y.xyz, frame.ray_y.xyz);
+    float3 forward = normalize(cross(frame.ray_x.xyz, frame.ray_y.xyz));
+    forward *= sign(dot(forward, frame.ray_z.xyz));
+    float t = max(distance * 0.01, 0.05), last = 0;
+    if (weather.fog.w > 0) for (int i = 0; i < 26; i++) {
+        float3 q = world + r * t;
+        float  deep = dot(q, forward);
+        float2 ndc = float2(dot(q, x), dot(q, y)) / deep + frame.jitter.xy;
+        if (deep <= frame.view.y || any(abs(ndc) >= 1)) break;
+        float z = depth.Load(int3(int2(float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(frame.size.xy)), 0));
+        float behind = deep - frame.view.y / max(z, 1e-12);
+        if (behind > 0 && behind < (t - last) * 1.5 + 0.1) {
+            float4 before = mul(frame.previous_view_proj, float4(q + frame.camera_step.xyz, 1));
+            float2 uv = before.xy / before.w * float2(0.5, -0.5) + 0.5;
+            if (before.w <= 0 || any(uv < 0) || any(uv > 1)) break;
+            float3 c = last_picture.SampleLevel(linear_clamp, uv, 0).rgb;
+            if (weather.fog.w > 1) c /= max(1 - max(c.r, max(c.g, c.b)), 0.01);
+            float2 edge = saturate((0.5 - abs(uv - 0.5)) * 12);
+            return float4(c / max(exposure[0].before, 1e-20) / frame.sun_color.rgb, edge.x * edge.y);
+        }
+        last = t;
+        t *= 1.28;
+    }
+#if INDIRECT
+    Ground_Hit hit = find_ground(relief, relief_heights, linear_clamp, to_relief(relief, world), to_relief(relief, r), max(distance * 0.02, 1), 1.4, 18);
+    if (hit.map >= 0) {
+        float3 c = relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, hit.map, hit.at), hit.map), 0).rgb;
+        return float4(c * c, 1);
+    }
+#endif
+    return 0;
 }
 #endif
 
@@ -154,7 +204,14 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
         plane = max(plane + more, 0);
         if (s.kind == LEAF) back = max(back + bounced_on_plane(relief, around, -s.normal), 0);
         // What a rough surface mirrors is blurred so much that the probes can tell.
-        seen = max(seen + bounced_on_plane(relief, around, r) / PI, 0);
+        float smooth = smoothstep(0.38, 0.2, s.roughness);
+        if (smooth < 1) seen = max(seen + bounced_on_plane(relief, around, r) / PI * (1 - smooth), 0);
+#endif
+#if WEATHER
+        if (s.roughness < 0.38 && s.kind != LEAF) {
+            float4 m = mirrored(world, distance, r);
+            seen = lerp(seen, m.rgb, m.a * smoothstep(0.38, 0.2, s.roughness));
+        }
 #endif
     }
     o.sky = plane * frame.sun_color.rgb * s.occlusion;
@@ -275,8 +332,16 @@ void light(uint3 id : SV_DispatchThreadID) {
     float3 world = ray * (frame.view.y / max(z, 1e-12));
     float distance = length(world);
     if (z > 0) {
+#if WEATHER
+        float3 up = normalize(frame.up.xyz * (air.shape.x + frame.view.x) + world);
+        weather_surface(s, weather, weather_map, detail, linear_clamp, tiling, world, up, height_of(weather, frame, world), distance * frame.view.w);
+#endif
         lit = light_surface(s, world, distance, sun_visible.Load(p));
         color = lit.color;
+#if WEATHER
+        // From above the clouds, the fog lies behind most of the air.
+        if (weather.fog.x > 0 && frame.view.x > weather.layer.x) color = add_fog(color, uv, distance);
+#endif
         if (frame.air.y > 0) {
             float3 d = world / distance;
             Air_Ray r = {max(frame.view.x, 0), dot(d, frame.up.xyz), dot(frame.sun.xyz, frame.up.xyz), dot(d, frame.sun.xyz)};
@@ -289,6 +354,7 @@ void light(uint3 id : SV_DispatchThreadID) {
     }
 #if WEATHER
     color = add_clouds(color, uv, normalize(ray), z > 0 ? distance : 1e30, z > 0);
+    if (weather.fog.x > 0 && frame.view.x <= weather.layer.x) color = add_fog(color, uv, z > 0 ? distance : 1e30);
 #endif
     color = min(color * exposure[0].now, BRIGHTEST);
 #if DEBUG

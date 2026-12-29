@@ -12,7 +12,8 @@ import "core:math/linalg"
 //
 // Nested maps show the ground from above, drawn like shadow maps and kept as long. Every
 // frame the light leaving one of them is renewed, and rays from one grid of probes gather it. The
-// light on the maps contains the probes, so each round adds a bounce.
+// light on the maps contains the probes, so each round adds a bounce. Fog, rain and snow use the
+// maps, too.
 //
 // A height map cannot hold a room. Buildings will need another way to trace rays; probes and
 // whatever reads them can stay.
@@ -46,6 +47,7 @@ Relief_Constants :: struct {
 @(private)
 Indirect :: struct {
 	quality:  Quality_Settings,
+	bounces:  bool, // probes are on; without them, only the maps are kept
 	plane:    [3][3]f64,
 	views:    [RELIEF_MAPS]Cascade, // as they were drawn; `sun` is up
 	casters:  planet.Casters,
@@ -64,8 +66,9 @@ Indirect :: struct {
 }
 
 @(private)
-indirect_init :: proc(n: ^Indirect, q: Quality_Settings, weather: bool) -> bool {
+indirect_init :: proc(n: ^Indirect, q: Quality_Settings, s: Settings) -> bool {
 	n.quality = q
+	n.bounces = s.indirect
 	n.fresh = true
 	maps :: proc(format: gpu.Format, usage: bit_set[gpu.Usage]) -> gpu.Texture {
 		return gpu.create_texture({label = "relief", width = RELIEF_SIZE, height = RELIEF_SIZE, layers = RELIEF_MAPS, format = format, usage = usage})
@@ -73,15 +76,16 @@ indirect_init :: proc(n: ^Indirect, q: Quality_Settings, weather: bool) -> bool 
 	n.heights = maps(.D32F, {.Sampled, .Target})
 	n.colors = maps(.RGBA8, {.Sampled, .Target})
 	n.normals = maps(.RGB10A2, {.Sampled, .Target})
-	n.light = maps(.RGBA16F, {.Sampled, .Storage})
-	for &p in n.probes do p = gpu.create_texture({
-		label = "probes", width = q.probes, height = q.probes, depth = PROBE_GRIDS * PROBE_LAYERS, format = .RGBA16F, usage = {.Sampled, .Storage},
-	})
 	n.draw = gpu.create_render_pipeline({
 		shader = "relief", vertex = "vertex_main", fragment = "fragment_main", color = .RGBA8, more_colors = {.RGB10A2},
 		depth = .D32F, depth_write = true, depth_clamp = true,
 	}) or_return
-	n.light_ground = gpu.create_compute_pipeline(weather ? "indirect_light_weather" : "indirect_light", "light_ground", {8, 8, 1}) or_return
+	if !s.indirect do return true
+	n.light = maps(.RGBA16F, {.Sampled, .Storage})
+	for &p in n.probes do p = gpu.create_texture({
+		label = "probes", width = q.probes, height = q.probes, depth = PROBE_GRIDS * PROBE_LAYERS, format = .RGBA16F, usage = {.Sampled, .Storage},
+	})
+	n.light_ground = gpu.create_compute_pipeline(s.weather ? "indirect_light_weather" : "indirect_light", "light_ground", {8, 8, 1}) or_return
 	n.renew_probes = gpu.create_compute_pipeline("indirect_probes", "renew_probes", {4, 4, 3}) or_return
 	return true
 }
@@ -136,7 +140,7 @@ place_relief :: proc(n: ^Indirect, camera: [3]f64, radius: f64) -> (c: Cascade) 
 @(private)
 relief_constants :: proc(n: ^Indirect, camera: [3]f64, level: int) -> gpu.Buffer_Slice {
 	k := Relief_Constants{east = vec4(n.plane.x, 0), north = vec4(n.plane.y, 0), up = vec4(n.plane.z, 0)}
-	k.info = {f32(level), f32(n.quality.probe_rays), f32(n.quality.probes), RELIEF_SIZE}
+	k.info = {f32(level), f32(n.quality.probe_rays), n.bounces ? f32(n.quality.probes) : 0, RELIEF_SIZE}
 	for &v, i in n.views {
 		d := camera - v.center
 		width := 2 * v.radius
@@ -186,17 +190,22 @@ indirect_update :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows: gpu.Buf
 		for q, i in n.casters.quarters do draw(n, r, frame, b, q[:], i * t.index_count / 4, t.index_count / 4)
 		gpu.end_render()
 	}
+	defer {
+		n.turn += 1
+		n.constants = relief_constants(n, camera, 0)
+	}
+	if !n.bounces do return
 
 	maps := r.shadows.maps.native != nil ? r.shadows.maps : r.sky_light.mirror
 	light :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows, relief: gpu.Buffer_Slice, maps: gpu.Texture) {
 		a := &r.atmosphere
 		buffers: [dynamic; 6]gpu.Buffer_Slice
-		textures: [dynamic; 11]gpu.Texture
+		textures: [dynamic; 12]gpu.Texture
 		append(&buffers, frame, air, relief, shadows)
 		append(&textures, n.heights, n.colors, n.normals, maps, a.transmittance, a.irradiance, n.probes[0], n.probes[1], n.probes[2])
 		if r.settings.weather {
 			append(&buffers, r.weather.constants)
-			append(&textures, r.clouds.depths)
+			append(&textures, r.clouds.depths, r.weather.map_)
 		}
 		append(&buffers, gpu.Buffer_Slice{buffer = r.sky_light.harmonics})
 		append(&textures, n.light)
@@ -228,9 +237,7 @@ indirect_update :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows: gpu.Buf
 		}
 	}
 	gpu.end_compute()
-	n.turn += 1
 	ready := true
 	for v in n.views do ready &= v.drawn
 	if ready do n.fresh = false
-	n.constants = relief_constants(n, camera, 0)
 }

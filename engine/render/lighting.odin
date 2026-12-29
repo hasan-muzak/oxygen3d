@@ -101,8 +101,8 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 	weather := r.settings.weather
 	samplers := [2]gpu.Sampler{r.sampler, r.tiling}
 	find_buffers := [?]gpu.Buffer_Slice{frame, shadows, w.constants}
-	find_textures := [?]gpu.Texture{r.depth, l.normals, maps, l.sun_visible, c.depths}
-	gpu.dispatch(l.find_sun, {find_buffers[:weather ? 3 : 2], find_textures[:weather ? 5 : 4], samplers[:weather ? 2 : 1]}, size)
+	find_textures := [?]gpu.Texture{r.depth, l.normals, maps, l.sun_visible, c.depths, w.map_}
+	gpu.dispatch(l.find_sun, {find_buffers[:weather ? 3 : 2], find_textures[:weather ? 6 : 4], samplers[:weather ? 2 : 1]}, size)
 	gpu.end_compute()
 
 	p := l.light
@@ -112,20 +112,23 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 	}
 	a, s := &r.atmosphere, &r.sky_light
 	// Same order as the declarations in shaders/lighting.slang; the last ones are for debug views.
+	samplers_of_light := samplers[:1]
 	buffers: [dynamic; 8]gpu.Buffer_Slice
-	textures: [dynamic; 24]gpu.Texture
+	textures: [dynamic; 28]gpu.Texture
 	append(&buffers, frame, air, gpu.Buffer_Slice{buffer = r.exposure.state}, gpu.Buffer_Slice{buffer = s.harmonics})
 	append(&textures, r.depth, l.colors, l.normals, r.scene, l.sun_visible, a.transmittance, a.multiple, a.irradiance, a.sky_view,
 		s.mirror, a.light, a.through)
 	if weather {
 		append(&buffers, w.constants)
-		append(&textures, c.history[c.current][0], c.history[c.current][1])
+		last := l.colors
+		if t := &r.temporal; t.motion.native != nil do last = t.resolved[t.mode == .Temporal ? t.current : 0]
+		append(&textures, c.history[c.current][0], c.history[c.current][1], w.map_, c.detail, r.fog.sum, last)
+		samplers_of_light = samplers[:2]
 	}
-	samplers_of_light := samplers[:1]
 	if r.settings.indirect {
 		n := &r.indirect
 		append(&buffers, n.constants)
-		append(&textures, n.heights, n.probes[0], n.probes[1], n.probes[2])
+		append(&textures, n.heights, n.probes[0], n.probes[1], n.probes[2], n.light)
 		samplers_of_light = samplers[:2]
 	}
 	if p.native != l.light.native {

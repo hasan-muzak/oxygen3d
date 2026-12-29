@@ -5,6 +5,7 @@
 #include "shadow_common.slang"
 #if WEATHER
 #include "clouds_common.slang"
+#include "fog_common.slang"
 #endif
 
 ConstantBuffer<Frame>   frame;
@@ -18,6 +19,7 @@ Texture2DArray<float>   maps;
 RWTexture2D<float>      output;
 #if WEATHER
 Texture3D<float2>       depths;
+Texture2DArray<float4>  weather_map;
 #endif
 SamplerState            linear_clamp;
 #if WEATHER
@@ -142,7 +144,10 @@ void find_sun(uint3 id : SV_DispatchThreadID) {
     if (depth.Load(int3(p, 0)) <= 0) { output[id.xy] = 1; return; }
     float clear = 1;
 #if WEATHER
-    clear = cloud_sunlight(weather, frame, depths, tiling, world_at(p));
+    float3 place = world_at(p);
+    clear = cloud_sunlight(weather, frame, depths, tiling, place);
+    if (weather.fog.x > 0) clear *= fog_sunlight(fog_of(weather_at(weather, weather_map, linear_clamp, place, GROUND), weather_at(weather, weather_map, linear_clamp, place, SKY)),
+                                                 0, dot(frame.up.xyz, frame.sun.xyz));
     if (clear < 0.002) { output[id.xy] = 0; return; }
 #endif
     if (shadows.count.w == 0) { output[id.xy] = clear; return; }

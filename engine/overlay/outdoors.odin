@@ -144,6 +144,7 @@ outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 		choose_one(ui, "Metering", &x.metering)
 		if x.metering == .Manual do slide(ui, "EV (ISO 100)", &x.ev, -6, 18)
 		slide(ui, "Compensation", &x.compensation, -4, 4, "stops")
+		slide(ui, "White", &x.white, 2500, 12_000, "K", format = "%.0f")
 		if x.metering == .Automatic {
 			slide(ui, "Lowest EV", &x.low, -10, 18)
 			slide(ui, "Highest EV", &x.high, -10, 18)

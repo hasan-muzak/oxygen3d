@@ -21,6 +21,10 @@ struct Weather {
     float4 along;    // xyz: direction of the streaks of the ice clouds, w: seconds
     float4 levels[LIGHT_LEVELS]; // light in the clouds, xy: place of the camera, z: 1 / width, w: width (m)
     float4 drift;    // xyz: movement of the clouds since the last frame (m), w: 1 when nothing of it can be used
+    float4 mist;     // noise of mist, xyz: place of the camera, w: tiles per metre
+    float4 ground;   // noise that lies still on the ground
+    float4 fog;      // x: 1 when there is any, y: reach of its volume (m), z: slices, w: what the last picture is, 0: none, 1: plain, 2: compressed
+    float4 flash;    // of lightning, xyz: place (m), w: power, 0 for none
     float4 steps;    // x: steps of a ray, y: samples towards the sun, z: one of z * z pixels per frame, w: slices of the light
 };
 

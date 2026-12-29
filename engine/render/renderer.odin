@@ -68,6 +68,9 @@ Frame_Constants :: struct {
 	sun_color:     [4]f32,
 	air:           [4]f32,
 	debug:         [4]u32,
+	white:         [4]f32,
+	wind:          [4]f32,
+	place:         [4]f32,
 }
 
 Renderer :: struct {
@@ -94,11 +97,13 @@ Renderer :: struct {
 	temporal:   Temporal,
 	lighting:   Lighting,
 	exposure:   Exposure,
-	indirect:   Indirect,
+	indirect:   Indirect, // its maps of the ground serve the weather, too
+	fog:        Fog,
 	weather:    Weather_Field,
 	clouds:     Clouds,
 	look_scale: f64, // share of the screen's height that 1 m covers at 1 m
 	frame:      u32,
+	seconds:    f64, // of real time, for what moves by itself
 }
 
 init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, anchor := [3]f64{}) -> bool {
@@ -144,6 +149,12 @@ destroy :: proc(r: ^Renderer) {
 	r^ = {}
 }
 
+// Whether maps of the ground from above are needed.
+@(private)
+with_relief :: proc(s: Settings) -> bool {
+	return s.outdoors && s.terrain && (s.indirect || s.weather)
+}
+
 // Everything whose size depends on the quality.
 @(private)
 light_init :: proc(r: ^Renderer) -> bool {
@@ -155,7 +166,8 @@ light_init :: proc(r: ^Renderer) -> bool {
 	atmosphere_init(&r.atmosphere, q, s.weather) or_return
 	sky_light_init(&r.sky_light, q, s.weather) or_return
 	if s.weather do clouds_init(&r.clouds, q) or_return
-	if s.indirect do indirect_init(&r.indirect, q, s.weather) or_return
+	if with_relief(s) do indirect_init(&r.indirect, q, s) or_return
+	if s.weather do fog_init(&r.fog, q) or_return
 	if s.shadows do shadows_init(&r.shadows, s, q) or_return
 	if s.glare do glare_init(&r.glare) or_return
 	return true
@@ -171,6 +183,7 @@ light_destroy :: proc(r: ^Renderer) {
 	exposure_destroy(&r.exposure)
 	clouds_destroy(&r.clouds)
 	indirect_destroy(&r.indirect)
+	fog_destroy(&r.fog)
 }
 
 // Changes the quality of light, air and shadows. The world stays loaded.
@@ -235,6 +248,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	profile.zone("render")
 	resize_targets(r, output)
 	r.frame += 1
+	r.seconds += dt
 
 	altitude := linalg.length(camera.position) - EARTH_RADIUS
 	ground := 0.0
@@ -287,6 +301,9 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		sun_color     = vec4(sun.illuminance, 1 / (2 * math.PI * (1 - math.cos(sun.angular_radius)))),
 		air           = {f32(air_reach(altitude)), altitude > SPACE_HEIGHT ? 1 : 0, f32(QUALITY[r.settings.quality].march_steps), 0},
 		debug         = {u32(r.debug), u32(r.debug_layer), !r.settings.outdoors || r.debug in RAW_VIEWS ? 1 : 0, 0},
+		white         = vec4(1 / environment.black_body_color(r.env.exposure.white), 0),
+		wind          = vec4(r.settings.weather ? r.weather.wind : {}, wrap(r.seconds, 3600)),
+		place         = wrapped(camera.position, 512),
 	}
 	if r.settings.anti_aliasing != .Off {
 		for column in 0 ..< 3 {
@@ -326,7 +343,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		planet.select(&r.terrain.planet, &view)
 		if with_shadows do shadows_plan(&r.shadows, &r.terrain, &view, sun.direction, altitude - ground, r.env.shadow_distance)
-		if r.settings.indirect && altitude < SPACE_HEIGHT do indirect_plan(&r.indirect, &r.terrain, &view)
+		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_plan(&r.indirect, &r.terrain, &view)
 		planet.load(&r.terrain.planet)
 		terrain_update(&r.terrain)
 		if r.settings.scatter {
@@ -354,10 +371,9 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		if with_shadows do shadows_draw(&r.shadows, r, frame, camera.position)
 		constants_of_shadows := with_shadows ? shadow_constants(&r.shadows, camera.position, sun.angular_radius) : Shadow_Constants{}
 		shadows = gpu.upload(&constants_of_shadows)
-		if r.settings.indirect {
-			if altitude < SPACE_HEIGHT do indirect_update(&r.indirect, r, frame, air, shadows, camera.position)
-			else do r.indirect.constants = relief_constants(&r.indirect, camera.position, 0)
-		}
+		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_update(&r.indirect, r, frame, air, shadows, camera.position)
+		else do r.indirect.constants = relief_constants(&r.indirect, camera.position, 0)
+		if r.settings.weather do fog_update(&r.fog, r, frame, air, shadows)
 		air_update(&r.atmosphere, r, frame, air, shadows, with_shadows ? r.shadows.maps : {})
 		exposure_start(&r.exposure, &r.env.exposure, elevation, r.scene)
 	}

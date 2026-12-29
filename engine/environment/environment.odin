@@ -52,6 +52,7 @@ Exposure :: struct {
 	brighten:     f64, // stops per second when it gets darker
 	darken:       f64, // when it gets brighter
 	mood:         f64, // 1: dusk looks as dim as to the eye, 0: everything is exposed the same
+	white:        f64, // colour temperature that looks white, kelvin; daylight like the sun above the air
 }
 
 Environment :: struct {
@@ -84,7 +85,7 @@ DEFAULT :: Environment {
 		ground_albedo = {0.12, 0.13, 0.09},
 		haze = 0, haze_height = 150, haze_base = 0,
 	},
-	exposure = {metering = .Automatic, ev = 14.5, low = -4, high = 17, brighten = 1.5, darken = 3, mood = 1},
+	exposure = {metering = .Automatic, ev = 14.5, low = -4, high = 17, brighten = 1.5, darken = 3, mood = 1, white = 5772},
 	shadow_distance = 20_000,
 	weather = DEFAULT_WEATHER,
 }
@@ -133,6 +134,7 @@ validate :: proc(e: ^Environment) -> (changed: []string) {
 	fix(&out, "haze_base", &a.haze_base, -500, 10_000)
 	x := &e.exposure
 	fix(&out, "ev", &x.ev, -10, 22)
+	fix(&out, "white", &x.white, 2000, 15_000)
 	fix(&out, "compensation", &x.compensation, -10, 10)
 	fix(&out, "low", &x.low, -10, 22)
 	fix(&out, "high", &x.high, x.low, 22)

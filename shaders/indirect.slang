@@ -5,6 +5,7 @@
 #include "indirect_common.slang"
 #if WEATHER
 #include "clouds_common.slang"
+#include "ground_weather.slang"
 #endif
 
 ConstantBuffer<Frame>       frame;
@@ -29,6 +30,7 @@ Texture2D<float4>           irradiance;
 Texture3D<float4>           probes[3];
 #if WEATHER
 Texture3D<float2>           cloud_light;
+Texture2DArray<float4>      map;
 #endif
 RWTexture2DArray<float4>    out_light;
 #endif
@@ -55,6 +57,12 @@ void light_ground(uint3 id : SV_DispatchThreadID) {
 
     float R = air.shape.x;
     float3 up = normalize(p + frame.up.xyz * (R + frame.view.x));
+#if WEATHER
+    // Snow and water without their fine patterns.
+    float deep = snow_depth(weather_at(weather, map, linear_clamp, p, SNOW), height_of(weather, frame, p));
+    albedo *= lerp(1, lerp(float3(0.45), float3(0.85), sqrt(albedo)), weather_at(weather, map, linear_clamp, p, GROUND).z * 0.8);
+    albedo = lerp(albedo, float3(0.86, 0.88, 0.90), saturate(deep * 14 - 0.1) * smoothstep(0.45, 0.8, dot(n, up)) * (1 - 0.5 * color.a));
+#endif
     float h = max(frame.view.x + dot(p, frame.up.xyz) + dot(p, p) / (2 * R), 0), mu_s = dot(up, frame.sun.xyz), nl = dot(n, frame.sun.xyz);
     float3 e = 0;
     if (nl > 0) {
