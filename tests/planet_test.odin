@@ -3,19 +3,31 @@ package tests
 
 import "../engine/gpu"
 import "../engine/planet"
+import "base:runtime"
 import "core:math"
 import "core:math/linalg"
 import "core:testing"
 
 RADIUS :: 6_371_000.0
-BORDER :: 131
+BORDER :: 130
+
+// Tests run on one thread and share the device.
+start_gpu :: proc() -> bool {
+	@(static) started, ok: bool
+	if !started {
+		started = true
+		context.allocator = runtime.default_allocator()
+		ok = gpu.init(nil, "build/shaders")
+	}
+	return ok
+}
 
 // Collision and scripts use the CPU height, the picture uses the GPU height.
 // They must agree at every level of detail, or things float and sink.
 @(test)
 gpu_and_cpu_heights_agree :: proc(t: ^testing.T) {
 	gpu.autorelease_scope()
-	if !testing.expect(t, gpu.init(nil, "build/shaders")) do return
+	if !testing.expect(t, start_gpu()) do return
 	pipeline, ok := gpu.create_compute_pipeline("terrain_gen", "gen_surface_height", {8, 8, 1})
 	if !testing.expect(t, ok) do return
 
@@ -46,8 +58,8 @@ gpu_and_cpu_heights_agree :: proc(t: ^testing.T) {
 		worst := 0.0
 		for y := 1; y < BORDER; y += 16 {
 			for x := 1; x < BORDER; x += 16 {
-				px := f64(x - 1) / 64 - 1
-				py := f64(y - 1) / 64 - 1
+				px := f64(x - 1) * 2 / (BORDER - 3) - 1
+				py := f64(y - 1) * 2 / (BORDER - 3) - 1
 				d := planet.face_direction(node.face, a + px * half, b + py * half)
 				cpu := planet.ground_height(RADIUS, d, int(patches[i].origin.w) + 2)
 				worst = max(worst, abs(cpu - f64(heights[(i * BORDER + y) * BORDER + x])))

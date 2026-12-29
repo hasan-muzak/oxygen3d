@@ -3,4 +3,4 @@
 set -eu
 cd "$(dirname "$0")"
 ./build_shaders.sh
-odin test tests -out:build/tests -vet
+odin test tests -out:build/tests -vet -define:ODIN_TEST_THREADS=1

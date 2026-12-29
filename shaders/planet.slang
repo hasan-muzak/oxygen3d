@@ -4,7 +4,7 @@
 #define OXYGEN_PLANET
 
 static const uint  QUADS       = 32;   // quads along a patch edge
-static const uint  TEXELS      = 129;  // surface texels along a patch edge
+static const uint  TEXELS      = 128;  // surface texels along a patch edge; 129 would more than double the memory
 static const float UNITS       = 256;  // fixed-point units per metre
 static const int   MAX_OCTAVES = 23;   // the last octave is 1 m wide
 

@@ -5,7 +5,7 @@ import "../planet"
 import "../profile"
 import "core:fmt"
 
-TEXELS :: 129 // surface texels along a tile edge; matches shaders/planet.slang
+TEXELS :: 128 // surface texels along a tile edge; matches shaders/planet.slang
 BORDER :: TEXELS + 2
 // Tiles generated per frame, plus the six cube faces on the first frame.
 MAX_BATCH :: planet.TILES_PER_FRAME + 6
