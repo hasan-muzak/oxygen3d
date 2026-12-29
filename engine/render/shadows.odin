@@ -13,6 +13,10 @@ CASCADES     :: 6
 SHADOW_SIZE  :: 2048
 SHADOW_TILES :: 256
 
+// Sizes go up from here in fixed steps; level 7 covers all that is ever in shadow.
+@(private)
+LAST_FIRST :: 2
+
 // Cascades are wider than needed, so the camera can move without a redraw.
 @(private)
 MARGIN :: 0.12
@@ -41,11 +45,13 @@ Shadows :: struct {
 	tiles:     gpu.Texture,
 	reduce:    gpu.Compute_Pipeline,
 	widen:     gpu.Compute_Pipeline,
+	// A cascade of some size always uses the same slot in these.
 	wanted:    [CASCADES]Fit,
 	drawn:     [CASCADES]Fit,
 	signature: [CASCADES]u64, // what the drawn cascade contains
 	age:       [CASCADES]int, // frames since it was drawn; 0 is never
-	cascades:  [CASCADES]Cascade,
+	first:     int, // size of the smallest cascade in use
+	cascades:  [CASCADES]Cascade, // for the shaders, smallest first
 	volumes:   [CASCADES]planet.Volume,
 	on:        bool, // false at night and far out in space
 }
@@ -91,13 +97,14 @@ shadows_update :: proc(s: ^Shadows, position, sun: [3]f64, clearance: f64) {
 	x := linalg.normalize(linalg.cross(axis, light))
 	y := linalg.cross(light, x)
 
-	// Ranges grow with height in fixed steps, so shadows only shift when a step
-	// is crossed and stay still in between.
-	first := 60.0 * math.pow(2, math.ceil(math.log2(max(1, clearance * 1.5 / 60))))
-	last := clamp(first * 420, 25_000, 600_000)
-	ratio := math.pow(last / first, 1.0 / (CASCADES - 1))
-	range := first
-	for i in 0 ..< CASCADES {
+	// The sizes never change, or every shadow in view would change at once. Higher
+	// up, the smallest one is given to the far end instead, once it is too small
+	// to hold any ground that can be seen.
+	s.first = 0
+	for s.first < LAST_FIRST && cascade_range(s.first) < clearance * 0.5 do s.first += 1
+	for level in s.first ..< s.first + CASCADES {
+		i := level % CASCADES
+		range := cascade_range(level)
 		half := range * (1 + MARGIN)
 		// Snap to whole texels in world space, in 64 bits, to stop crawling edges.
 		texel := 2 * half / SHADOW_SIZE
@@ -107,20 +114,30 @@ shadows_update :: proc(s: ^Shadows, position, sun: [3]f64, clearance: f64) {
 		reach := min(planet.MAX_HEIGHT / max(elevation, 0.06), 150_000)
 		s.wanted[i] = {center = center, x = x, y = y, light = light, range = range, half = half, reach = reach}
 		s.volumes[i] = {center = center - position, x = x, y = y, light = light, half = half, reach = reach, texel = texel}
-		range *= ratio
 	}
 }
 
 @(private)
-place :: proc(f: Fit, position: [3]f64) -> Cascade {
+cascade_range :: proc(level: int) -> f64 {
+	return 60 * math.pow(4, f64(level))
+}
+
+@(private)
+place :: proc(f: Fit, position: [3]f64, slot: int) -> Cascade {
 	center := f.center - position
 	depth := 2 * f.half + f.reach
 	return {
 		x    = vec4(f.x / (2 * f.half), 0.5 - linalg.dot(f.x, center) / (2 * f.half)),
 		y    = vec4(f.y / (2 * f.half), 0.5 - linalg.dot(f.y, center) / (2 * f.half)),
 		z    = vec4(f.light / depth, (f.half - linalg.dot(f.light, center)) / depth),
-		info = {f32(2 * f.half / SHADOW_SIZE), f32(depth), f32(2 * f.half / depth), 0},
+		info = {f32(2 * f.half / SHADOW_SIZE), f32(depth), f32(f.range), f32(slot)},
 	}
+}
+
+// Position of a slot among the cascades, smallest first.
+@(private)
+order :: proc(s: ^Shadows, slot: int) -> int {
+	return (slot - s.first %% CASCADES + CASCADES) % CASCADES
 }
 
 // Which ground is drawn at which detail, wherever the camera is.
@@ -160,7 +177,7 @@ shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
 		   moved < s.drawn[i].range * 0.015 { continue }
 		if s.age[i] == 0 || d.light != s.wanted[i].light && s.age[i] > 8 || moved + d.range > d.half || d.range != s.wanted[i].range {
 			redraw += {i}
-		} else if score := s.age[i] << uint(CASCADES - i); score > best_score {
+		} else if score := s.age[i] << uint(CASCADES - order(s, i)); score > best_score {
 			best, best_score = i, score
 		}
 	}
@@ -171,9 +188,8 @@ shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
 		s.drawn[i] = s.wanted[i]
 		s.signature[i] = signature[i]
 		s.age[i] = 1
-		s.cascades[i] = place(s.drawn[i], position)
-		gpu.begin_render(CASCADE_NAMES[i], {}, s.map_, layer = i)
-		if s.on do terrain_draw_cascade(&r.terrain, frame, s, i)
+		gpu.begin_render(CASCADE_NAMES[order(s, i)], {}, s.map_, layer = i)
+		if s.on do terrain_draw_cascade(&r.terrain, frame, place(s.drawn[i], position, i), i)
 		gpu.end_render()
 	}
 	if redraw != {} {
@@ -186,5 +202,5 @@ shadows_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, position: [3]f64) {
 		}
 		gpu.end_compute()
 	}
-	for i in 0 ..< CASCADES do s.cascades[i] = place(s.drawn[i], position)
+	for i in 0 ..< CASCADES do s.cascades[order(s, i)] = place(s.drawn[i], position, i)
 }

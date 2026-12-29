@@ -151,6 +151,11 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera, 
 	fmt.println(text)
 	_ = os.make_directory("captures")
 	saved := os.write_entire_file("captures/view.txt", transmute([]byte)string(text)) == nil
+	// Every one is kept as well, newest last.
+	if log, err := os.open("captures/views.txt", {.Write, .Create, .Append}); err == nil {
+		fmt.fprintln(log, text)
+		os.close(log)
+	}
 	_ = sdl3.SetClipboardText(text)
 	message := saved ? "View copied, and saved to captures/view.txt" : "View copied"
 	overlay.set_message(panel, message)

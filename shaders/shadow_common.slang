@@ -19,7 +19,7 @@ struct Cascade {
     float4 x;     // shadow map u = dot(xyz, camera-relative position) + w
     float4 y;     // shadow map v
     float4 z;     // depth, 1 is closest to the sun
-    float4 info;  // x: texel size (m), y: metres per unit of depth, z: depth of the end nearest the sun that receives shadows
+    float4 info;  // x: texel size (m), y: metres per unit of depth, z: distance from the camera it covers, w: slice of the map
 };
 
 struct Shadows {
@@ -72,16 +72,15 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
         Cascade c = s.cascade[i];
         float texel = c.info.x;
         float3 uvz = to_cascade(c, world + (normal * 0.4 + sun * 0.4) * texel);
-        float edge = max(abs(uvz.x - 0.5), abs(uvz.y - 0.5));
-        if (edge > 0.485 - 0.04 * noise) continue; // noise hides the seam between cascades
-        // Along the light it only reaches so far as well. Ground beyond that lacks
-        // the blockers around it here, and belongs to a wider cascade.
-        if (uvz.z < 0.01 * c.info.z || uvz.z > 0.99 * c.info.z) continue;
+        // Distance from the camera decides, not the edge of the map, which stays
+        // behind and catches up in steps. The wide blend hides the change of detail.
+        if (length(world) > c.info.z * (1 - 0.2 * noise)) continue;
+        int slice = int(c.info.w);
 
         // Metres towards the sun per texel, along the receiver's plane.
         float2 slope = -float2(dot(normal, c.x.xyz), dot(normal, c.y.xyz)) * (SHADOW_SIZE * texel * texel / facing);
         float farthest = i == CASCADES - 1 ? 1e9 : 2 * MAX_BLUR * texel / PENUMBRA;
-        float2 near_far = (range.Load(int4(int2(uvz.xy * TILES), i, 0)) - uvz.z) * c.info.y;
+        float2 near_far = (range.Load(int4(int2(uvz.xy * TILES), slice, 0)) - uvz.z) * c.info.y;
         if (near_far.x > 0 && near_far.y < farthest) return 0;
 
         if (first && near_far.y > 0) {
@@ -90,7 +89,7 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
             float lit = 0;
             bool close = false;
             for (int k = 0; k < TAPS; k++) {
-                float d = close_blocker(map, c, i, uvz, disk(k, TAPS, angle), slope);
+                float d = close_blocker(map, c, slice, uvz, disk(k, TAPS, angle), slope);
                 lit += d > 0 ? 0 : 1;
                 close = close || (d > 0 && d < SHARP * texel);
             }
@@ -107,7 +106,7 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
                 // is only a few texels wide have to be found as well.
                 float2 o = disk(k, SEARCH, angle);
                 o *= dot(o, o) * MAX_BLUR;
-                float d = blocker_distance(map, c, i, uvz, o);
+                float d = blocker_distance(map, c, slice, uvz, o);
                 // A tap to the side only counts if its penumbra reaches back here.
                 if (d > nearest && d < farthest && length(o) * texel < 0.5 * PENUMBRA * d + texel) { sum += d; found += 1; }
             }
@@ -117,7 +116,7 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
                 for (int k = 0; k < TAPS; k++) {
                     float2 o = disk(k, TAPS, angle) * radius;
                     // The ground around the receiver bends, so allow for more farther out.
-                    lit += close_blocker(map, c, i, uvz, o, slope) > (1 + length(o)) * texel ? 0 : 1;
+                    lit += close_blocker(map, c, slice, uvz, o, slope) > (1 + length(o)) * texel ? 0 : 1;
                 }
                 light = min(light, lit / TAPS);
                 if (light <= 0) return 0;

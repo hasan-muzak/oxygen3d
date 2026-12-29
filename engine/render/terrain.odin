@@ -135,11 +135,12 @@ terrain_update :: proc(t: ^Terrain, view: ^planet.View) {
 
 // Draws the terrain that can shadow cascade `i` into the open shadow pass.
 @(private)
-terrain_draw_cascade :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, s: ^Shadows, i: int) {
+terrain_draw_cascade :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, cascade: Cascade, i: int) {
+	cascade := cascade
 	casters := t.planet.casters[i][:]
 	if len(casters) == 0 do return
 	gpu.draw_indexed_u16(t.shadow_pipeline, {
-		buffers  = {frame, gpu.upload_slice(casters), gpu.upload(&s.cascades[i])},
+		buffers  = {frame, gpu.upload_slice(casters), gpu.upload(&cascade)},
 		textures = {t.heights},
 	}, t.indices, t.index_count, len(casters))
 }

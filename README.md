@@ -14,7 +14,8 @@ built so a Vulkan backend can be added without touching the rest.
 Run from the repository root. Click to capture the mouse, Esc to release it and
 again to quit. WASD, Space and Ctrl move, Shift is faster, the wheel sets the
 speed, Q and E move the sun. F4 copies the exact view as an `--at=` option and
-saves it to `captures/view.txt`, to show the same picture again. `--help` lists the options.
+saves it to `captures/view.txt`, to show the same picture again;
+`captures/views.txt` keeps all of them. `--help` lists the options.
 
     ./build/oxygen --view=orbit                # ground, high or orbit
     ./build/oxygen --bench=300 --no-terrain    # GPU times, no window
