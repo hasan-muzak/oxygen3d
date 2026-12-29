@@ -62,6 +62,7 @@ Environment :: struct {
 	atmosphere:      Atmosphere,
 	exposure:        Exposure,
 	shadow_distance: f64, // metres
+	weather:         Weather,
 }
 
 // Air on a clear day in the middle latitudes of the Earth.
@@ -85,6 +86,7 @@ DEFAULT :: Environment {
 	},
 	exposure = {metering = .Automatic, ev = 14.5, low = -4, high = 17, brighten = 1.5, darken = 3, mood = 1},
 	shadow_distance = 20_000,
+	weather = DEFAULT_WEATHER,
 }
 
 // Brings every value into the range that means something. Returns what it changed,
@@ -138,6 +140,24 @@ validate :: proc(e: ^Environment) -> (changed: []string) {
 	fix(&out, "darken", &x.darken, 0.01, 100)
 	fix(&out, "mood", &x.mood, 0, 1)
 	fix(&out, "shadow_distance", &e.shadow_distance, 200, 60_000)
+	w := &e.weather
+	fix(&out, "wind_from", &w.wind_from, 0, 360)
+	fix(&out, "transition", &w.transition, 0, 3600)
+	fix(&out, "warmer", &w.warmer, -40, 40)
+	fix(&out, "wetter", &w.wetter, -1, 1)
+	fix(&out, "cloud_base", &w.cloud_base, 300, 6000)
+	fix(&out, "cloud_thickness", &w.cloud_thickness, 200, 4000)
+	fix(&out, "cloud_density", &w.cloud_density, 0.002, 0.3)
+	k := &w.chosen
+	fix(&out, "temperature", &k.temperature, -60, 60)
+	fix(&out, "humidity", &k.humidity, 0, 1)
+	fix(&out, "pressure", &k.pressure, 870, 1085)
+	for v, i in ([]^f64{&k.cover, &k.kind, &k.high, &k.storm, &k.fog, &k.dust}) {
+		names := [?]string{"cover", "kind", "high", "storm", "fog", "dust"}
+		fix(&out, names[i], v, 0, 1)
+	}
+	fix(&out, "rain", &k.rain, 0, 100)
+	fix(&out, "wind", &k.wind, 0, 60)
 	return out[:]
 }
 
