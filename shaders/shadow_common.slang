@@ -19,7 +19,7 @@ struct Cascade {
     float4 x;     // shadow map u = dot(xyz, camera-relative position) + w
     float4 y;     // shadow map v
     float4 z;     // depth, 1 is closest to the sun
-    float4 info;  // x: texel size (m), y: metres per unit of depth
+    float4 info;  // x: texel size (m), y: metres per unit of depth, z: depth of the end nearest the sun that receives shadows
 };
 
 struct Shadows {
@@ -60,6 +60,9 @@ float sun_shadow(Texture2DArray<float> map, Texture2DArray<float2> range, Shadow
         float3 uvz = to_cascade(c, world + (normal * (0.6 + 1.6 * slope) + sun * 0.6) * texel);
         float edge = max(abs(uvz.x - 0.5), abs(uvz.y - 0.5));
         if (edge > 0.485 - 0.02 * noise) continue; // noise hides the seam between cascades
+        // Along the light it only reaches so far as well. Ground beyond that lacks
+        // the blockers around it here, and belongs to a wider cascade.
+        if (uvz.z < 0.01 * c.info.z || uvz.z > 0.99 * c.info.z) continue;
 
         float farthest = i == CASCADES - 1 ? 1e9 : 2 * MAX_BLUR * texel / PENUMBRA;
         float2 near_far = (range.Load(int4(int2(uvz.xy * TILES), i, 0)) - uvz.z) * c.info.y;

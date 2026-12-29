@@ -15,7 +15,7 @@ struct Patch {
     float4 angles;  // xy: tan of the centre angles, z: half angle of the patch, w: planet radius (m)
     float4 snap;    // xyz: exact centre minus the fixed-point origin (m)
     int4   origin;  // xyz: patch centre in fixed point, w: octaves for vertices
-    int4   info;    // x: cube face, y: tile slot, z: level
+    int4   info;    // x: cube face, y: tile slot, z: level, w: parent tile slot * 4 + quarter, or -1
 };
 
 void face_axes(int face, out float3 n, out float3 u, out float3 v) {

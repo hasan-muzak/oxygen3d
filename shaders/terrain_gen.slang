@@ -58,15 +58,15 @@ float3 surface_point(Patch q, uint tile, int2 t, out float h) {
 float3 land_color(float h, float slope, float latitude, float variation) {
     float3 sand  = float3(0.36, 0.29, 0.19);
     float3 grass = float3(0.055, 0.085, 0.025);
-    float3 dry   = float3(0.17, 0.14, 0.07);
-    float3 rock  = float3(0.14, 0.125, 0.11);
+    float3 dry   = float3(0.175, 0.138, 0.085);
+    float3 rock  = float3(0.165, 0.137, 0.105);
     float3 snow  = float3(0.80, 0.82, 0.86);
 
     float arid = smoothstep(0.35, 0.1, abs(abs(latitude) - 0.38) * 2 + variation * 0.35);
     float3 c = lerp(grass, dry, arid);
     c = lerp(sand, c, smoothstep(2, 14, h + variation * 6));
     c = lerp(c, dry * 0.8, smoothstep(1200, 2200, h + variation * 500));
-    c = lerp(c, rock, smoothstep(0.42, 0.72, slope + variation * 0.12));
+    c = lerp(c, rock, smoothstep(0.36, 0.78, slope + variation * 0.12));
     float snow_line = lerp(4300, -200, smoothstep(0.25, 0.95, abs(latitude))) + variation * 450;
     c = lerp(c, snow, smoothstep(0, 350, h - snow_line) * smoothstep(0.95, 0.6, slope));
     return c;

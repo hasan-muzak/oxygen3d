@@ -19,7 +19,6 @@ Terrain :: struct {
 	scratch:            gpu.Buffer,
 	indices:            gpu.Buffer,
 	index_count:        int,
-	surface_count:      int, // indices without the skirts
 	gen_height:         gpu.Compute_Pipeline,
 	gen_surface_height: gpu.Compute_Pipeline,
 	gen_surface:        gpu.Compute_Pipeline,
@@ -43,8 +42,7 @@ terrain_init :: proc(t: ^Terrain, radius: f64, settings: Settings) -> bool {
 	t.scratch = gpu.create_buffer("terrain scratch", BORDER * BORDER * size_of(f32) * MAX_BATCH, false)
 
 	Q :: planet.QUADS
-	t.surface_count = Q * Q * 6
-	t.index_count = t.surface_count + 4 * Q * 6
+	t.index_count = Q * Q * 6 + 4 * Q * 6
 	t.indices = gpu.create_buffer("terrain indices", t.index_count * size_of(u16), true)
 	out := ([^]u16)(t.indices.mapped)
 	n := 0
@@ -143,7 +141,7 @@ terrain_draw_cascade :: proc(t: ^Terrain, frame: gpu.Buffer_Slice, s: ^Shadows, 
 	gpu.draw_indexed_u16(t.shadow_pipeline, {
 		buffers  = {frame, gpu.upload_slice(casters), gpu.upload(&s.cascades[i])},
 		textures = {t.heights},
-	}, t.indices, t.surface_count, len(casters))
+	}, t.indices, t.index_count, len(casters))
 }
 
 @(private)

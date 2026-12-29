@@ -9,6 +9,7 @@ struct Ground {
     float3 world;  // relative to the camera
     float3 up;
     int2   grid;
+    float  morph;  // 0: this level of detail, 1: the parent's
 };
 
 Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint vertex) {
@@ -22,7 +23,8 @@ Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint 
         // and cover hairline gaps between neighbouring patches.
         int side = int(vertex - GRID) / int(QUADS), along = int(vertex - GRID) % int(QUADS), n = int(QUADS);
         v = side == 0 ? int2(along, 0) : side == 1 ? int2(n, along) : side == 2 ? int2(n - along, n) : int2(0, n - along);
-        skirt = 0.01;
+        // Ground drawn only as a shadow has bigger steps to its neighbours.
+        skirt = q.center.w > 1e29 ? 0.1 : 0.01;
     }
     float2 h = heights.Load(int4(v, q.info.y, 0)).xy;
 
@@ -49,6 +51,7 @@ Ground ground_vertex(Frame frame, Patch q, Texture2DArray<float4> heights, uint 
     g.world = q.center.xyz + offset * q.angles.w + up * height;
     g.up = up;
     g.grid = v;
+    g.morph = morph;
     return g;
 }
 

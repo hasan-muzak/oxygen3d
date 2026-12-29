@@ -106,7 +106,7 @@ shadows_update :: proc(s: ^Shadows, position, sun: [3]f64, clearance: f64) {
 		// Long enough for the highest peak to reach in at this sun height.
 		reach := min(planet.MAX_HEIGHT / max(elevation, 0.06), 150_000)
 		s.wanted[i] = {center = center, x = x, y = y, light = light, range = range, half = half, reach = reach}
-		s.volumes[i] = {center = center - position, x = x, y = y, light = light, half = half, reach = reach}
+		s.volumes[i] = {center = center - position, x = x, y = y, light = light, half = half, reach = reach, texel = texel}
 		range *= ratio
 	}
 }
@@ -119,7 +119,7 @@ place :: proc(f: Fit, position: [3]f64) -> Cascade {
 		x    = vec4(f.x / (2 * f.half), 0.5 - linalg.dot(f.x, center) / (2 * f.half)),
 		y    = vec4(f.y / (2 * f.half), 0.5 - linalg.dot(f.y, center) / (2 * f.half)),
 		z    = vec4(f.light / depth, (f.half - linalg.dot(f.light, center)) / depth),
-		info = {f32(2 * f.half / SHADOW_SIZE), f32(depth), 0, 0},
+		info = {f32(2 * f.half / SHADOW_SIZE), f32(depth), f32(2 * f.half / depth), 0},
 	}
 }
 
