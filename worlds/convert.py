@@ -1,10 +1,11 @@
-"""Turns what an Astra Terrain project exported into a world for Oxygen3D.
+"""Turns the height map of a terrain program into a world for Oxygen3D.
 
-    python3 worlds/convert.py FOLDER SIZE_KM [OUT_FOLDER]
+    python3 worlds/convert.py FOLDER SIZE_KM OUT_FOLDER [BLACK_M WHITE_M]
 
-FOLDER holds land, biomes, moisture and temperature as 16-bit PNG, and log.txt
-with what `astra-terrain --run` printed. Needs numpy, ffmpeg and Odin; the water
-comes from tools/rivers. Writes into OUT_FOLDER:
+FOLDER holds height.png (16 bits) or height.exr and, if there are any, the masks
+flow.png and sediment.png. BLACK_M and WHITE_M are the metres above the sea of 0
+and 1; map.json in FOLDER may give them as "black" and "white" instead. Needs numpy,
+ffmpeg, Odin and, for EXR, OpenCV; the water comes from tools/rivers. Writes into OUT_FOLDER:
 
     world.json   size and heights
     height.r16   ground
@@ -14,7 +15,6 @@ comes from tools/rivers. Writes into OUT_FOLDER:
 """
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -22,20 +22,29 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-folder, size = sys.argv[1].rstrip("/") + "/", float(sys.argv[2]) * 1000
-out = sys.argv[3].rstrip("/") + "/" if len(sys.argv) > 3 else folder
-METRES = 3200.0  # HEIGHT_M in build.py
-SEA = 0.15 * METRES
+folder, size, out = sys.argv[1].rstrip("/") + "/", float(sys.argv[2]) * 1000, sys.argv[3].rstrip("/") + "/"
+if len(sys.argv) > 5:
+    black, white = float(sys.argv[4]), float(sys.argv[5])
+else:
+    black, white = (json.load(open(folder + "map.json"))[k] for k in ("black", "white"))
+os.makedirs(out, exist_ok=True)
 pool = ThreadPoolExecutor(4)
-ranges = {m[1]: (float(m[2]), float(m[3])) for m in re.finditer(r"Wrote (\w+)\.png: black is (-?[\d.]+) m, white is (-?[\d.]+) m", open(folder + "log.txt").read())}
 
 
-def read(name):
-    """In metres for heights, 0 to 1 for masks."""
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", folder + name + ".png", "-f", "rawvideo", "-pix_fmt", "gray16le", "-"], capture_output=True, check=True).stdout
+def read(name, n=0):
+    """A square picture, `n` pixels wide if given; None if there is none."""
+    if os.path.exists(folder + name + ".exr"):  # ffmpeg cannot read a lone red channel
+        os.environ["OPENCV_IO_ENABLE_OPENEXR"] = "1"
+        import cv2
+        a = cv2.imread(folder + name + ".exr", cv2.IMREAD_UNCHANGED)
+        a = a[..., 2] if a.ndim == 3 else a
+        return np.ascontiguousarray(cv2.resize(a, (n, n), interpolation=cv2.INTER_AREA) if n else a, np.float32)
+    if not os.path.exists(folder + name + ".png"):
+        return None
+    scale = ["-vf", f"scale={n}:{n}:flags=bicubic"] if n else []
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", folder + name + ".png", *scale, "-f", "rawvideo", "-pix_fmt", "gray16le", "-"], capture_output=True, check=True).stdout
     n = int(round((len(raw) / 2) ** 0.5))
-    low, high = ranges[name]
-    return np.frombuffer(raw, "<u2").reshape(n, n).astype(np.float32) / 65535 * (high - low) + low
+    return np.frombuffer(raw, "<u2").reshape(n, n).astype(np.float32) / 65535
 
 
 def blur(a, radius):
@@ -51,6 +60,14 @@ def blur(a, radius):
     for _ in range(2):  # along the rows, then the columns
         a = np.vstack(list(pool.map(rows, np.array_split(a, 16)))).T
     return np.ascontiguousarray(a)
+
+
+def calm(a):
+    """Takes out ripples of two cells, which erosion leaves on slopes at their limit."""
+    for _ in range(2):  # along the rows, then the columns
+        p = np.pad(a, ((0, 0), (2, 2)), mode="edge")
+        a = ((10 * p[:, 2:-2] + 4 * (p[:, 1:-3] + p[:, 3:-1]) - p[:, :-4] - p[:, 4:]) / 16).T
+    return np.ascontiguousarray(a, np.float32)
 
 
 def ramp(a, b, x):
@@ -83,11 +100,29 @@ def nearest(wet, reach):
     return index, best
 
 
-land = read("land") - SEA
-moist = read("moisture")
-moist = (moist - moist.min()) / (moist.max() - moist.min())
+rng = np.random.default_rng(5)
+
+
+def patches(scale, n):
+    """Smooth noise from 0 to 1 with spots `scale` metres wide."""
+    k = max(2, int(size / scale))
+    g = rng.random((k + 2, k + 2)).astype(np.float32)
+    t = np.linspace(0, k, n, endpoint=False)
+    i = t.astype(int)
+    f = (t - i).astype(np.float32)
+    f = f * f * (3 - 2 * f)
+    rows = g[i] * (1 - f)[:, None] + g[i + 1] * f[:, None]
+    return rows[:, i] * (1 - f) + rows[:, i + 1] * f
+
+
+land = read("height") * (white - black) + black
+if land.shape[0] % 2:  # some programs add one row and column
+    land = land[:-1, :-1]
+land = calm(land)
 n = land.shape[0]
 cell = size / n
+# Rain falls in broad regions and more of it where the air has to climb.
+moist = 0.25 + 0.35 * patches(9000, n) + 0.15 * patches(2500, n) + 0.25 * ramp(100, 900, land)
 here = os.path.dirname(os.path.abspath(__file__))
 with tempfile.TemporaryDirectory() as temp:
     # Rivers, lakes and waterfalls come from where rain runs on this very ground.
@@ -109,33 +144,29 @@ ground = np.where(sea, np.maximum(ground, -(0.4 + 0.018 * shore + (shore / 46) *
 
 # Half resolution from here.
 half = lambda a: (a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2]) / 4
-moist = half(moist)
-warm = half(read("temperature") / METRES)
-biome = np.round(read("biomes") / METRES * 8).astype(np.int8)
-trees = np.isin(biome, (4, 5, 6)).astype(np.float32) + 0.12 * (biome == 3)
+tall = half(ground)
 gy, gx = np.gradient(ground, cell)
 slope = np.hypot(gx, gy)
-rng = np.random.default_rng(5)
-
-
-def patches(scale):
-    k = max(2, int(size / scale))
-    g = rng.random((k + 2, k + 2)).astype(np.float32)
-    t = np.linspace(0, k, n // 2, endpoint=False)
-    i = t.astype(int)
-    f = (t - i).astype(np.float32)
-    f = f * f * (3 - 2 * f)
-    rows = g[i] * (1 - f)[:, None] + g[i + 1] * f[:, None]
-    return rows[:, i] * (1 - f) + rows[:, i + 1] * f
-
+steep = half(slope)
+# Colder with height, a little warmer on slopes that face south.
+broad = blur(tall, 6)
+south = np.clip(-np.gradient(broad, cell * 2)[0], -1, 1)
+cold = np.clip(0.36 + 0.00034 * np.maximum(broad, 0) + 0.08 * (patches(1800, n // 2) - 0.5) + 0.04 * (patches(300, n // 2) - 0.5) - 0.06 * south, 0, 1)
 
 source, away_wet = nearest(wet, 16)
-clearings = 0.5 * patches(420) + 0.3 * patches(170) + 0.2 * patches(70)
-forest = half(blur(trees, 3)) * half(1 - ramp(0.55, 0.9, slope)) * ramp(0.30, 0.48, clearings) * half(ramp(2, 6, away_wet).astype(np.float32))
-sand = half(blur((biome == 1).astype(np.float32), 1.5) + 0.0) + half(((away_wet < 3) & ~wet & (slope < 0.3)).astype(np.float32)) * 0.5
+near = half(ramp(120, 0, away_wet * cell).astype(np.float32))
+flow, soil = read("flow", n // 2), read("sediment", n // 2)
+moist = np.clip(half(moist) + 0.25 * near + (0 if flow is None else 0.2 * flow), 0, 1)
+# Trees like damp ground that holds soil; storms and herds keep clearings open.
+clearings = 0.45 * patches(1300, n // 2) + 0.3 * patches(420, n // 2) + 0.15 * patches(170, n // 2) + 0.1 * patches(70, n // 2)
+growth = clearings + 0.35 * (moist - 0.5) - 0.3 * near + (0 if soil is None else 0.08 * soil)
+forest = ramp(0.42, 0.58, growth) * ramp(0.95, 0.55, steep) * ramp(0.76, 0.66, cold) * ramp(1.5, 6, tall) * half(ramp(1, 3, away_wet).astype(np.float32))
+# Beaches lie low, flat and close to the sea; banks of rivers are sandy in places.
+beach = ramp(7, 3, tall) * ramp(0.35, 0.12, steep) * half(ramp(160, 90, nearest(sea, 32)[1] * cell).astype(np.float32)) * ramp(0.25, 0.45, patches(900, n // 2))
+sand = np.maximum(beach, half(((away_wet < 3) & ~wet & (slope < 0.3)).astype(np.float32)) * 0.5)
 sand = np.maximum(sand, half(sea.astype(np.float32)))
 write = lambda name, channels: np.stack([(np.clip(c, 0, 1) * 255 + 0.5).astype(np.uint8) for c in channels], -1).tofile(out + name)
-write("cover.rgba", [forest, moist, np.clip(1 - warm, 0, 1), sand])
+write("cover.rgba", [forest, moist, cold, sand])
 
 # How the water moves goes on beside it, or the banks would slow it down.
 moves = np.where((away_wet < 5)[..., None], run.reshape(-1, 4)[np.maximum(source, 0)], np.float32([0, 0, 0, 1]))

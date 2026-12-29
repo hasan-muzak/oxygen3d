@@ -6,3 +6,5 @@ tools/dl/
 captures/
 worlds/*/data/
 assets/ground/*/
+worlds/*/geogen/
+__pycache__/

@@ -47,19 +47,28 @@ EXR can be left out of a build with `-define:EXR=false`.
 ## Worlds
 
 A world is a height map with masks beside it. The demo world is 32 x 32 km, made
-with [Astra Terrain](https://github.com/astra-3d/astra-terrain):
+with [GeoGen](https://jangafx.com/software/geogen):
 
     python3 assets/ground/fetch.py               # once: ground textures, 18 MB, CC0
     build/oxygen --world=worlds/kita/data
-    build/oxygen --world=worlds/kita/data --place=0.6,0.66 --altitude=60
+    build/oxygen --world=worlds/kita/data --place=0.4192,0.5325 --altitude=70 --pitch=-6
 
 `--place` is how far east and south to start, from 0 to 1. The data is not in the
-repository. To make it again, build Astra Terrain with `worlds/astra-run.patch`,
-which lets it run without a window, then:
+repository. To make it again:
 
-    python3 worlds/kita/build.py ASTRA/src/editor/library.txt OUT
-    astra-terrain --run OUT/kita.astra --resolution 4096 > OUT/log.txt
-    python3 worlds/convert.py OUT 32 worlds/kita/data
+    python3 worlds/kita/build.py                 # writes worlds/kita/geogen/kita.geogen
+    open worlds/kita/geogen/kita.geogen          # in GeoGen: File > Export...
+    python3 worlds/convert.py worlds/kita/geogen 32 worlds/kita/data
+
+`worlds/geogen.py` reads and writes GeoGen projects, so the project itself is code.
+Any other height map works too, from GeoGen, Gaea or elsewhere. Put it in a folder as
+`height.png` (16 bits) or `height.exr` and say how high black and white are, in
+metres above the sea:
+
+    python3 worlds/convert.py FOLDER 16 worlds/mine/data -200 1800
+
+Masks `flow.png` and `sediment.png` beside it are used if they are there. Forest,
+moisture, cold and sand follow from the shape of the land.
 
 The converter finds the water itself, with `tools/rivers`: rain runs down the land
 at full resolution, large hollows become lakes, and rivers cut into the lowest
