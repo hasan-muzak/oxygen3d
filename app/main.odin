@@ -145,11 +145,16 @@ make_camera :: proc(o: Options) -> (camera: Fly_Camera, sun: [3]f64) {
 }
 
 // Copies the options that show exactly this view again.
-copy_view :: proc(panel: ^overlay.Overlay, c: Fly_Camera, sun: [3]f64) {
+copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera, sun: [3]f64) {
 	text := fmt.ctprintf("--at=%.3f,%.3f,%.3f,%.6f,%.6f,%.6f,%.5f,%.6f,%.6f,%.6f", c.position.x, c.position.y, c.position.z,
 		c.heading.x, c.heading.y, c.heading.z, c.pitch, sun.x, sun.y, sun.z)
 	fmt.println(text)
-	overlay.set_message(panel, sdl3.SetClipboardText(text) ? "view copied" : "could not copy the view")
+	_ = os.make_directory("captures")
+	saved := os.write_entire_file("captures/view.txt", transmute([]byte)string(text)) == nil
+	_ = sdl3.SetClipboardText(text)
+	message := saved ? "View copied, and saved to captures/view.txt" : "View copied"
+	overlay.set_message(panel, message)
+	_ = sdl3.SetWindowTitle(window, fmt.ctprint(message))
 }
 
 run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
@@ -284,7 +289,9 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				case .F1: panel.visible = !panel.visible
 				case .F2: profile.toggle_pause()
 				case .F3: save_trace(panel)
-				case .F4: copy_view(panel, camera, sun)
+				case .F4:
+					copy_view(window, panel, camera, sun)
+					title_time, title_frames = -3, 0 // leave the message up for a while
 				}
 			}
 		}
