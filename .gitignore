@@ -1,0 +1,5 @@
+build/
+tools/slang/
+tools/dl/
+.DS_Store
+*.dSYM/
