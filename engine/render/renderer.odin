@@ -259,8 +259,8 @@ render :: proc(r: ^Renderer, camera: Camera, sun: [3]f64, output: gpu.Texture) {
 
 	gpu.begin_render("scene", r.scene, r.depth)
 	if r.settings.terrain do terrain_draw(r, frame)
-	if r.settings.water do water_draw(r, frame, surface)
 	gpu.end_render()
+	if r.settings.water do water_draw(r, frame, surface, camera)
 
 	// Scene, then everything the atmosphere needs; see shaders/post.slang.
 	textures := [6]gpu.Texture{r.scene, r.depth, r.atmosphere.transmittance, r.atmosphere.multi, r.atmosphere.sky, r.atmosphere.froxels}

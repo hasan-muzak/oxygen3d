@@ -116,6 +116,7 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .BGRA8:   return .BGRA8Unorm
 	case .RGB10A2: return .RGB10A2Unorm
 	case .RG16F:   return .RG16Float
+	case .R32F:   return .R32Float
 	case .RG32F:   return .RG32Float
 	case .RGBA16F: return .RGBA16Float
 	case .D32F:    return .Depth32Float
@@ -329,12 +330,6 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 		c->setPixelFormat(native_format(desc.color))
 		switch desc.blend {
 		case .None:
-		case .Filter:
-			c->setBlendingEnabled(true)
-			c->setSourceRGBBlendFactor(.One)
-			c->setDestinationRGBBlendFactor(.Source1Color)
-			c->setSourceAlphaBlendFactor(.Zero)
-			c->setDestinationAlphaBlendFactor(.One)
 		case .Alpha:
 			c->setBlendingEnabled(true)
 			c->setSourceRGBBlendFactor(.SourceAlpha)
@@ -543,6 +538,13 @@ end_compute :: proc() {
 	ctx.compute = nil
 }
 
+// Copies whole textures of the same size and format.
+copy_textures :: proc(pairs: ..[2]Texture) {
+	e := frame().cmd->blitCommandEncoder()
+	for p in pairs do e->copyFromTexture_toTexture((^MTL.Texture)(p[0].native), (^MTL.Texture)(p[1].native))
+	e->endEncoding()
+}
+
 // Fills the mips of textures from their full size.
 generate_mips :: proc(textures: ..Texture) {
 	e := frame().cmd->blitCommandEncoder()
@@ -603,7 +605,8 @@ upscale :: proc(u: Upscaler, color, depth, motion, output: Texture, jitter: [2]f
 }
 
 // Leave `color` empty for a depth-only pass. `layer` picks the slice of a depth array.
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, layer := 0) {
+// `keep_depth` goes on with the depth of an earlier pass.
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, layer := 0, keep_depth := false) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	if color.native != nil {
 		c := d->colorAttachments()->object(0)
@@ -620,7 +623,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
 		z->setSlice(NS.UInteger(layer))
-		z->setLoadAction(.Clear)
+		z->setLoadAction(keep_depth ? .Load : .Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
 	}

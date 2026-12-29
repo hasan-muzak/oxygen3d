@@ -15,6 +15,13 @@ Map_File :: struct {
 	path:      string,
 	placement: planet.Placement,
 	layers:    [planet.Layer]string, // files, see planet.Layer; empty for none
+	falls:     []Map_Fall,
+}
+
+// A waterfall on a map: its edge from 0 to 1 east and south, the way it falls,
+// and its size in metres.
+Map_Fall :: struct {
+	x, y, east, south, width, top, bottom: f64,
 }
 
 // Height maps in memory that the CPU and the GPU share. Outlives the renderer,
@@ -22,6 +29,7 @@ Map_File :: struct {
 Maps :: struct {
 	list:   [dynamic; planet.MAX_MAPS]planet.Height_Map,
 	values: gpu.Buffer,
+	falls:  [dynamic]Waterfall,
 }
 
 // Reads the description of a world: how large and high it is, and the files that
@@ -30,6 +38,7 @@ load_world :: proc(path: string, center: [3]f64) -> (file: Map_File, problem: st
 	World :: struct {
 		size, low, high:            f64,
 		height, level, cover, water: string,
+		falls:                       []Map_Fall,
 	}
 	text, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil do return {}, fmt.tprintf("cannot read %s (%v)", path, err)
@@ -47,6 +56,7 @@ load_world :: proc(path: string, center: [3]f64) -> (file: Map_File, problem: st
 		path = beside(path, w.height),
 		placement = {center = center, size = w.size, low = w.low, high = w.high, fade = 0.05, detail = 1},
 		layers = {.Level = beside(path, w.level), .Cover = beside(path, w.cover), .Flow = beside(path, w.water)},
+		falls = w.falls,
 	}, ""
 }
 
@@ -104,6 +114,7 @@ load_maps :: proc(files: []Map_File) -> (maps: Maps, problem: string) {
 			words += size
 		}
 		append(&maps.list, m)
+		for f in file.falls do append(&maps.falls, place_fall(m, f))
 		if words > int(max(i32)) do return {}, "the height maps are too large together"
 	}
 	if len(files) == 0 do return
@@ -125,6 +136,7 @@ load_maps :: proc(files: []Map_File) -> (maps: Maps, problem: string) {
 destroy_maps :: proc(maps: ^Maps) {
 	gpu.wait_idle()
 	gpu.destroy_buffer(&maps.values)
+	delete(maps.falls)
 	maps^ = {}
 }
 

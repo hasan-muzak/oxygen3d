@@ -19,7 +19,7 @@
 		{"layer": "rock",      "slope": [34, 43], "breakup": 0.4},
 		{"layer": "sand",      "sand": [0.25, 0.60], "slope": [38, 30], "breakup": 0.2},
 		{"layer": "pebbles",   "shore": [1.6, 0.4], "sand": [0.5, 0.2], "slope": [40, 32], "breakup": 0.2},
-		{"layer": "sand",      "shore": [-2.5, -5.0], "breakup": 0.3},
+		{"layer": "sand",      "shore": [-2.5, -5.0], "slope": [42, 32], "breakup": 0.3},
 		{"layer": "snow",      "cold": [0.79, 0.87], "slope": [50, 40], "breakup": 0.4}
 	]
 }

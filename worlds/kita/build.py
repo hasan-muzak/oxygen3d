@@ -91,7 +91,7 @@ layers = add("LayerWeights", 8, 1, {"elevation": (rivers, "elevation"), "water_d
              Rock_Slope=7, Snow_Line=0.68, Sand_Width=0.004)
 add("Preview", 9, 1, {"elevation": (rivers, "elevation"), "water_depth": (rivers, "water_depth"), "texture": (layers, "texture")})
 exports = {
-    "height": (rivers, "elevation"), "water": (rivers, "water_depth"), "rivers": (rivers, "river_mask"), "lakes": (rivers, "lake_mask"),
+    "land": (slides, "output"),
     "biomes": (biomes, "biomes"), "moisture": (biomes, "moisture"), "temperature": (biomes, "temperature"),
     "flow": (streams, "flow_map"), "deposits": (streams, "deposition"),
 }

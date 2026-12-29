@@ -20,6 +20,7 @@ for ground in "" "_maps -DMAPS=1" "_sea -DSEA=1"; do for water in "" "_water -DW
 	compile terrain_gen "$name" $defines
 done; done; done
 compile waves waves
+compile coarse_depth coarse_depth
 compile atmosphere_static atmosphere_static
 compile overlay overlay
 compile atmosphere_view atmosphere_view
@@ -41,7 +42,3 @@ compile post composite_plain -DATMOSPHERE=0 -DTONEMAP=0 -DPREEXPOSED=0 -DCOMPRES
 compile post tonemap -DATMOSPHERE=0 -DTONEMAP=1 -DPREEXPOSED=1 -DCOMPRESSED=0
 compile post tonemap_compressed -DATMOSPHERE=0 -DTONEMAP=1 -DPREEXPOSED=1 -DCOMPRESSED=1
 for p in $pids; do wait "$p"; done
-# Slang's Metal output leaves out that the second color only filters the target.
-for f in build/shaders/water_*.metal; do
-	sed 's/\[\[color(1)\]\]/[[color(0), index(1)]]/' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
-done

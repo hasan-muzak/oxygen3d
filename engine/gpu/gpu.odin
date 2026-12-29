@@ -14,6 +14,7 @@ Format :: enum {
 	BGRA8,
 	RGB10A2,
 	RG16F,
+	R32F,
 	RG32F,
 	RGBA16F,
 	D32F,
@@ -70,7 +71,6 @@ Cull :: enum {
 Blend :: enum {
 	None,
 	Alpha,
-	Filter, // first color output plus the target times the second one
 }
 
 Render_Pipeline_Desc :: struct {

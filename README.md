@@ -61,6 +61,17 @@ which lets it run without a window, then:
     astra-terrain --run OUT/kita.astra --resolution 4096 > OUT/log.txt
     python3 worlds/convert.py OUT 32 worlds/kita/data
 
+The converter finds the water itself, with `tools/rivers`: rain runs down the land
+at full resolution, large hollows become lakes, and rivers cut into the lowest
+ground, so no water stands above its banks. Steep places become waterfalls.
+
+## Water
+
+Seas have waves from a wind spectrum (`--wind`, in m/s); rivers follow the flow of
+the world. The surface bends what lies below it, mirrors the picture above it and
+gathers light on shallow ground. Waterfalls are sheets that fly off the edge, with
+spray where they land. `--no-water` turns all of it off, and then it costs nothing.
+
 ## Landscape auto material
 
 `assets/ground/material.json` lists layers of ground and rules that place them.

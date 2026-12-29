@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:math/rand"
+import "core:slice"
 
 // Seas, lakes and rivers. The ground's tiles also hold the level of the water,
 // so the surface has the same levels of detail as the ground below it.
@@ -31,6 +32,12 @@ Water :: struct {
 	sampler:           gpu.Sampler,
 	turn, rows, columns, finish: gpu.Compute_Pipeline,
 	pipeline:          gpu.Render_Pipeline,
+	falls, mist:       gpu.Render_Pipeline,
+	foam_map:          gpu.Texture, // foam, torn water, light on the bottom, clouds of spray
+	fresh:             bool, // its smaller copies are still missing
+	behind, depth:     gpu.Texture, // the scene without water, to look through and to mirror
+	coarse:            gpu.Texture, // its nearest depth in squares of 8 x 8 pixels
+	shrink:            gpu.Compute_Pipeline,
 	east, north:       [3]f64, // axes of the wave textures
 	constants:         Water_Constants,
 	time:              f64, // of the last frame
@@ -77,24 +84,32 @@ water_init :: proc(w: ^Water, settings: Settings) -> bool {
 	w.rows = gpu.create_compute_pipeline("waves", "rows", {128, 1, 1}) or_return
 	w.columns = gpu.create_compute_pipeline("waves", "columns", {128, 1, 1}) or_return
 	w.finish = gpu.create_compute_pipeline("waves", "finish", {8, 8, 1}) or_return
-	w.pipeline = gpu.create_render_pipeline({
+	w.shrink = gpu.create_compute_pipeline("coarse_depth", "shrink", {8, 8, 1}) or_return
+	w.foam_map = make_foam_map()
+	w.fresh = true
+	desc := gpu.Render_Pipeline_Desc {
 		shader      = fmt.tprintf("water_a%d_s%d", int(settings.atmosphere), int(settings.shadows)),
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = .RGBA16F,
 		depth       = .D32F,
 		depth_write = true,
-		blend       = .Filter,
-	}) or_return
+	}
+	w.pipeline = gpu.create_render_pipeline(desc) or_return
+	desc.depth_write, desc.blend = false, .Alpha
+	desc.vertex, desc.fragment = "fall_vertex", "fall_fragment"
+	w.falls = gpu.create_render_pipeline(desc) or_return
+	desc.vertex, desc.fragment = "mist_vertex", "mist_fragment"
+	w.mist = gpu.create_render_pipeline(desc) or_return
 	return true
 }
 
 @(private)
 water_destroy :: proc(w: ^Water) {
-	for t in ([?]^gpu.Texture{&w.levels, &w.flows, &w.waves, &w.slopes}) do gpu.destroy_texture(t)
+	for t in ([?]^gpu.Texture{&w.levels, &w.flows, &w.waves, &w.slopes, &w.foam_map, &w.behind, &w.depth, &w.coarse}) do gpu.destroy_texture(t)
 	for b in ([?]^gpu.Buffer{&w.spectrum, &w.field, &w.foam}) do gpu.destroy_buffer(b)
-	for p in ([?]^gpu.Compute_Pipeline{&w.turn, &w.rows, &w.columns, &w.finish}) do gpu.destroy_compute_pipeline(p)
-	gpu.destroy_render_pipeline(&w.pipeline)
+	for p in ([?]^gpu.Compute_Pipeline{&w.turn, &w.rows, &w.columns, &w.finish, &w.shrink}) do gpu.destroy_compute_pipeline(p)
+	for p in ([?]^gpu.Render_Pipeline{&w.pipeline, &w.falls, &w.mist}) do gpu.destroy_render_pipeline(p)
 	gpu.destroy_sampler(&w.sampler)
 	w^ = {}
 }
@@ -200,33 +215,242 @@ water_update :: proc(w: ^Water, camera: [3]f64, time: f64) -> gpu.Buffer_Slice {
 	gpu.dispatch(w.finish, b, {WAVE_SIZE / 8, WAVE_SIZE / 8, WAVE_CASCADES})
 	gpu.end_compute()
 	gpu.generate_mips(w.waves, w.slopes)
+	if w.fresh do gpu.generate_mips(w.foam_map)
+	w.fresh = false
 	return constants
 }
 
+// A waterfall on the planet.
+Waterfall :: struct {
+	edge, way:     [3]f64, // middle of the edge at the upper water, and the horizontal way it falls
+	width, height: f64,
+}
+
+// Finds the place of a fall; the map lies flat on the ground at its centre.
 @(private)
-water_draw :: proc(r: ^Renderer, frame, constants: gpu.Buffer_Slice) {
+place_fall :: proc(m: planet.Height_Map, f: Map_Fall) -> Waterfall {
+	wide :: proc(v: [4]f32) -> [3]f64 {return {f64(v.x), f64(v.y), f64(v.z)}}
+	center := [3]f64{f64(m.origin.x), f64(m.origin.y), f64(m.origin.z)} / planet.UNITS
+	east, south := wide(m.east), wide(m.south)
+	x, y := (f.x * 2 - 1) * f64(m.east.w), (f.y * 2 - 1) * f64(m.south.w)
+	at := linalg.normalize(center) * math.sqrt(EARTH_RADIUS * EARTH_RADIUS - x * x - y * y) + east * x + south * y
+	up := linalg.normalize(at)
+	way := east * f.east + south * f.south
+	return {up * (EARTH_RADIUS + f.top), linalg.normalize(way - up * linalg.dot(way, up)), f.width, f.top - f.bottom}
+}
+
+// Must match Fall in shaders/water.slang.
+@(private)
+Fall_Constants :: struct {
+	edge, way, up: [4]f32,
+}
+@(private)
+MAX_FALLS :: 24
+// These match shaders/water.slang.
+@(private)
+FALL_VERTICES :: 20 * 40 * 6
+@(private)
+FALL_SHEETS :: 3
+@(private)
+MIST_PUFFS :: 28
+
+// Water covers what it lets through itself, so it needs the finished ground.
+@(private)
+water_draw :: proc(r: ^Renderer, frame, constants: gpu.Buffer_Slice, camera: Camera) {
 	profile.zone("water draw")
 	w, t := &r.water, &r.terrain
 	if len(t.planet.waters) == 0 do return
+	if w.behind.desc.width != r.scene.desc.width || w.behind.desc.height != r.scene.desc.height || w.behind.native == nil {
+		gpu.destroy_texture(&w.behind)
+		gpu.destroy_texture(&w.depth)
+		gpu.destroy_texture(&w.coarse)
+		w.coarse = gpu.create_texture({
+			label = "water coarse depth", width = (r.scene.desc.width + 7) / 8, height = (r.scene.desc.height + 7) / 8,
+			format = .R32F, usage = {.Sampled, .Storage},
+		})
+		for pair in ([2]struct {to: ^gpu.Texture, from: gpu.Texture, label: string}{{&w.behind, r.scene, "water background"}, {&w.depth, r.depth, "water background depth"}}) {
+			desc := pair.from.desc
+			desc.label = pair.label
+			pair.to^ = gpu.create_texture(desc)
+		}
+	}
+	gpu.copy_textures({r.scene, w.behind}, {r.depth, w.depth})
+	gpu.begin_compute("coarse depth")
+	gpu.dispatch(w.shrink, {textures = {w.depth, w.coarse}}, {(w.coarse.desc.width + 7) / 8, (w.coarse.desc.height + 7) / 8, 1})
+	gpu.end_compute()
+
+	// The nearest falls, the farthest first, because they are see-through.
+	falls: [dynamic; MAX_FALLS]Fall_Constants
+	if r.settings.maps != nil {
+		Near :: struct {
+			distance: f64,
+			fall:     ^Waterfall,
+		}
+		near := make([dynamic]Near, context.temp_allocator)
+		for &f in r.settings.maps.falls {
+			way := f.edge - camera.position
+			distance := linalg.length(way)
+			size := f.width + 2 * f.height
+			if distance > 9000 || linalg.dot(way, camera.forward) < -size do continue
+			append(&near, Near{distance, &f})
+		}
+		slice.sort_by(near[:], proc(a, b: Near) -> bool {return a.distance < b.distance})
+		#reverse for n in near[:min(len(near), MAX_FALLS)] {
+			f := n.fall
+			append(&falls, Fall_Constants {
+				vec4(f.edge - camera.position, f.width), vec4(f.way, f.height),
+				vec4(linalg.normalize(f.edge), math.mod(abs(f.edge.x) * 0.37, 64)),
+			})
+		}
+	}
+	count := len(falls)
+	if count == 0 do append(&falls, Fall_Constants{})
+
 	// Same order as the declarations in shaders/water.slang.
-	buffers: [dynamic; 4]gpu.Buffer_Slice
-	textures: [dynamic; 10]gpu.Texture
-	append(&buffers, frame, gpu.upload_slice(t.planet.waters[:]), constants)
-	append(&textures, t.heights, w.levels, w.flows, w.waves, w.slopes)
+	buffers: [dynamic; 5]gpu.Buffer_Slice
+	textures: [dynamic; 14]gpu.Texture
+	append(&buffers, frame, gpu.upload_slice(t.planet.waters[:]), constants, gpu.upload_slice(falls[:]))
+	append(&textures, t.heights, w.levels, w.flows, w.waves, w.slopes, w.foam_map, w.behind, w.depth, w.coarse)
 	if r.settings.shadows {
 		append(&buffers, gpu.upload(&r.shadows.cascades))
 		append(&textures, r.shadows.map_, r.shadows.range)
 	}
 	if r.settings.atmosphere do append(&textures, r.atmosphere.transmittance, r.atmosphere.multi, r.atmosphere.sky)
+	b := gpu.Bindings{buffers = buffers[:], textures = textures[:], samplers = {r.sampler, w.sampler}}
+	gpu.begin_render("water", r.scene, r.depth, load = .Keep, keep_depth = true)
 	// Without the skirts at the end of the indices, which would show through.
-	gpu.draw_indexed_u16(w.pipeline, {
-		buffers  = buffers[:],
-		textures = textures[:],
-		samplers = {r.sampler, w.sampler},
-	}, t.indices, planet.QUADS * planet.QUADS * 6, len(t.planet.waters))
+	gpu.draw_indexed_u16(w.pipeline, b, t.indices, planet.QUADS * planet.QUADS * 6, len(t.planet.waters))
+	if count > 0 {
+		gpu.draw(w.falls, b, FALL_VERTICES, count * FALL_SHEETS)
+		gpu.draw(w.mist, b, 6, count * MIST_PUFFS)
+	}
+	gpu.end_render()
 }
 
 @(private)
 wrap :: proc(a, size: f64) -> f64 {
 	return a - math.floor(a / size) * size
+}
+
+@(private)
+FOAM_SIZE :: 512
+
+// A picture that repeats without seams. Foam and torn water take every value
+// equally often, so a limit of 0.7 covers exactly 30% of the water.
+//   r: foam, strongest along the edges of bubbles
+//   g: torn water and spray
+//   b: light that waves gather on the bottom; 1/4 is the average
+//   a: softer clouds of spray
+@(private)
+make_foam_map :: proc() -> gpu.Texture {
+	N :: FOAM_SIZE
+	hash :: proc(x, y, seed: int) -> u32 {
+		h := u32(x) * 0x8da6b343 ~ u32(y) * 0xd8163841 ~ u32(seed) * 0xcb1ab31f
+		h ~= h >> 13
+		h *= 0x2c1b3c6d
+		h ~= h >> 12
+		h *= 0x297a2d39
+		return h ~ h >> 15
+	}
+	// Smooth chance with `cells` cells across the picture; `at` from 0 to 1.
+	smooth :: proc(at: [2]f32, cells, seed: int) -> f32 {
+		p := at * f32(cells)
+		fl := linalg.floor(p)
+		f := p - fl
+		f = f * f * (3 - 2 * f)
+		x, y := int(fl.x), int(fl.y)
+		v: [4]f32
+		for k in 0 ..< 4 do v[k] = f32(hash((x + k & 1) %% cells, (y + k >> 1) %% cells, seed) & 0xffff) / 65535
+		return math.lerp(math.lerp(v[0], v[1], f.x), math.lerp(v[2], v[3], f.x), f.y)
+	}
+	cloud :: proc(at: [2]f32, cells, octaves, seed: int) -> (sum: f32) {
+		share: f32 = 0.5
+		for i in 0 ..< octaves {
+			sum += share * smooth(at, cells << uint(i), seed + i)
+			share *= 0.55
+		}
+		return
+	}
+	// 1 on the walls between bubbles, falling off into them.
+	wall :: proc(at: [2]f32, cells, seed: int) -> f32 {
+		p := at * f32(cells)
+		fl := linalg.floor(p)
+		a, b: f32 = 9, 9
+		for y in -1 ..= 1 do for x in -1 ..= 1 {
+			h := hash((int(fl.x) + x) %% cells, (int(fl.y) + y) %% cells, seed)
+			d := linalg.distance(p, fl + {f32(x), f32(y)} + {f32(h & 0xffff), f32(h >> 16)} / 65535)
+			if d < a do a, b = d, a
+			else if d < b do b = d
+		}
+		return 1 - (b - a)
+	}
+	even :: proc(values: []f32) {
+		order := make([]int, len(values))
+		defer delete(order)
+		for &o, i in order do o = i
+		context.user_ptr = raw_data(values)
+		slice.sort_by(order, proc(a, b: int) -> bool {
+			v := ([^]f32)(context.user_ptr)
+			return v[a] < v[b]
+		})
+		for o, i in order do values[o] = f32(i) / f32(len(order) - 1)
+	}
+
+	foam, torn, spray := make([]f32, N * N), make([]f32, N * N), make([]f32, N * N)
+	defer {
+		delete(foam)
+		delete(torn)
+		delete(spray)
+	}
+	for y in 0 ..< N do for x in 0 ..< N {
+		at := ([2]f32{f32(x), f32(y)} + 0.5) / N
+		bent := at + 0.05 * ([2]f32{cloud(at, 5, 3, 100), cloud(at, 5, 3, 200)} - 0.5)
+		i := y * N + x
+		foam[i] = 0.9 * wall(bent, 11, 1) + 0.7 * wall(bent, 27, 2) + 0.45 * wall(bent, 61, 3) + 0.8 * cloud(at, 4, 4, 300)
+		torn[i] = cloud(at, 8, 6, 400)
+		spray[i] = cloud(at, 4, 4, 500)
+	}
+	even(foam)
+	even(torn)
+
+	// Light that falls through a few waves lands where their slopes send it.
+	light := make([]f32, N * N)
+	defer delete(light)
+	Ripple :: struct {
+		k:            [2]f32,
+		phase, power: f32,
+	}
+	ripples: [18]Ripple
+	bend: f32
+	for &p, i in ripples {
+		angle := 2 * math.PI * f32(hash(i, 0, 7) & 0xffff) / 65535
+		length := 3 + 5 * f32(hash(i, 1, 7) & 0xffff) / 65535
+		p.k = 2 * math.PI * linalg.round([2]f32{math.cos(angle), math.sin(angle)} * length)
+		p.phase = 2 * math.PI * f32(hash(i, 2, 7) & 0xffff) / 65535
+		p.power = 1 / math.pow(linalg.length(p.k), 1.6)
+		bend += math.pow(p.power * linalg.dot(p.k, p.k), 2) / 2
+	}
+	bend = 0.95 / math.sqrt(bend)
+	for y in 0 ..< N * 2 do for x in 0 ..< N * 2 {
+		at := ([2]f32{f32(x), f32(y)} + 0.5) / (N * 2)
+		slope: [2]f32
+		for p in ripples do slope += p.k * p.power * math.cos(linalg.dot(p.k, at) + p.phase)
+		p := (at + slope * bend) * N - 0.5
+		fl := linalg.floor(p)
+		f := p - fl
+		u, v := int(fl.x), int(fl.y)
+		for k in 0 ..< 4 {
+			share := (k & 1 == 0 ? 1 - f.x : f.x) * (k >> 1 == 0 ? 1 - f.y : f.y)
+			light[(v + k >> 1) %% N * N + (u + k & 1) %% N] += share / 4
+		}
+	}
+
+	pixels := make([][4]u8, N * N)
+	defer delete(pixels)
+	for &p, i in pixels {
+		for v, k in ([4]f32{foam[i], torn[i], light[i] / 4, spray[i]}) do p[k] = u8(clamp(v, 0, 1) * 255 + 0.5)
+	}
+	t := gpu.create_texture({label = "foam", width = N, height = N, format = .RGBA8, usage = {.Sampled}, cpu_read = true, mips = true})
+	gpu.write_texture(t, slice.to_bytes(pixels), 4)
+	return t
 }
