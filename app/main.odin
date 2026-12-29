@@ -12,6 +12,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 import mu "vendor:microui"
@@ -27,6 +28,7 @@ Options :: struct {
 	fly:           f64    `usage:"Move forward at this speed (m/s, at 60 FPS steps) during --bench."`,
 	view:          string `usage:"Start view: ground, high or orbit."`,
 	altitude:      f64    `usage:"Height above the ground in metres; overrides the view."`,
+	at:            string `usage:"Exact camera and sun, as copied by F4; overrides the view."`,
 	yaw:           f64    `usage:"Heading in degrees."`,
 	pitch:         f64    `usage:"Pitch in degrees; overrides the view."`,
 	sun:           f64    `usage:"Sun height above the horizon in degrees (default 28)."`,
@@ -122,7 +124,32 @@ make_camera :: proc(o: Options) -> (camera: Fly_Camera, sun: [3]f64) {
 	side := linalg.cross(heading, direction)
 	sun = direction * math.sin(e) + linalg.normalize(side + heading * 0.5) * math.cos(e)
 	turn(&camera, math.to_radians(o.yaw))
+	if o.at != "" {
+		v: [10]f64
+		rest := o.at
+		for &x in v {
+			part, _ := strings.split_iterator(&rest, ",")
+			ok: bool
+			if x, ok = strconv.parse_f64(part); !ok {
+				fmt.eprintln("--at needs ten numbers, as copied by F4")
+				os.exit(1)
+			}
+		}
+		camera.position = {v[0], v[1], v[2]}
+		camera.heading = {v[3], v[4], v[5]}
+		camera.pitch = v[6]
+		sun = {v[7], v[8], v[9]}
+		turn(&camera, math.to_radians(o.yaw))
+	}
 	return
+}
+
+// Copies the options that show exactly this view again.
+copy_view :: proc(panel: ^overlay.Overlay, c: Fly_Camera, sun: [3]f64) {
+	text := fmt.ctprintf("--at=%.3f,%.3f,%.3f,%.6f,%.6f,%.6f,%.5f,%.6f,%.6f,%.6f", c.position.x, c.position.y, c.position.z,
+		c.heading.x, c.heading.y, c.heading.z, c.pitch, sun.x, sun.y, sun.z)
+	fmt.println(text)
+	overlay.set_message(panel, sdl3.SetClipboardText(text) ? "view copied" : "could not copy the view")
 }
 
 run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
@@ -257,6 +284,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				case .F1: panel.visible = !panel.visible
 				case .F2: profile.toggle_pause()
 				case .F3: save_trace(panel)
+				case .F4: copy_view(panel, camera, sun)
 				}
 			}
 		}
