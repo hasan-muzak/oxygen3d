@@ -104,6 +104,8 @@ atmosphere_update :: proc(a: ^Atmosphere, constants: Atmosphere_Constants, heigh
 	}
 	whole := constants
 	whole.parts = {1, 1, 1, 0}
+	// The distance to the sun changes its width a little all the time, which no table shows.
+	if abs(whole.shape.w - a.table_key.shape.w) < 0.01 * whole.shape.w do whole.shape.w = a.table_key.shape.w
 	view := Table_View{height = f32(clamp(height, 0, SPACE_HEIGHT)), mu_s = f32(mu_s), steps = f32(a.quality.sky_steps)}
 	if whole != a.table_key {
 		a.table_key = whole

@@ -36,7 +36,7 @@ void fill(uint3 id : SV_DispatchThreadID) {
         float end = float(z + 1) / float(slices);
         end = frame.air.x * end * end;
 #if SHAFTS
-        const int PARTS = 1, LOOKS = 3;
+        const int PARTS = 1, LOOKS = 4;
 #else
         const int PARTS = 2;
 #endif
@@ -49,12 +49,16 @@ void fill(uint3 id : SV_DispatchThreadID) {
             Medium q = medium_at(air, at);
             float sunlit = 1;
 #if SHAFTS
-            // Several lookups along the stretch, or thin shadows would jump from slice to slice.
+            // Several looks along the stretch, evenly spaced: noise would show as mottled mist, since
+            // a cell covers many pixels. The width of a cell sets how fine a map makes sense.
+            int soft = 1;
+            float cell = 2 * t * length(frame.ray_x.xyz) / float(w);
+            while (soft < shadows.count.x - 1 && shadows.cascades[soft].info.x * 4 < cell) soft++;
             if (shadows.count.w > 0 && mu_s > -0.1) {
                 sunlit = 0;
                 for (int j = 0; j < LOOKS; j++) {
-                    float x = lerp(from, to, (float(j) + pixel_noise(float2(id.xy) + float2(z * 7u, 0), 0)) / LOOKS);
-                    sunlit += sunlit_simple(shadows, shadow_maps, linear_clamp, d * x, 1) / LOOKS;
+                    float x = lerp(from, to, (float(j) + 0.5) / LOOKS);
+                    sunlit += sunlit_simple(shadows, shadow_maps, linear_clamp, d * x, soft) / LOOKS;
                 }
             }
 #endif

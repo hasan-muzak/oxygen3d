@@ -14,17 +14,16 @@ import "core:math/linalg"
 @(private)
 MAX_CASCADES :: 8 // matches shaders/shadow_common.slang
 
-// How far a box of light reaches towards the sun, for mountains at sunset, and away from it.
-@(private)
-TOWARDS_SUN :: 60_000.0
-@(private)
-BEHIND :: 30_000.0
+// How far the box of a map reaches towards the sun, for mountains at sunset, and away from
+// it. Under a low sun, the ground in a wide map reaches much farther than the map is wide.
+cascade_depth :: proc "contextless" (radius: f64) -> (towards, behind: f64) {
+	return max(60_000, 4 * radius), max(30_000, 12 * radius)
+}
 // Things that cast from farther away than this are filtered in a coarse map.
 @(private)
 FAR_BLOCKERS :: 400.0
 
 // Must match Cascade and Shadows in shaders/shadow_common.slang.
-@(private)
 Cascade_Constants :: struct {
 	x, y, z, info: [4]f32,
 }
@@ -127,8 +126,9 @@ cascade_fits :: proc "contextless" (c: ^Cascade, camera, sun: [3]f64, radius: f6
 	d := camera - c.center
 	// Farther than half a step, or maps would flip between two places.
 	reach := c.radius / 4 * 0.7
+	_, behind := cascade_depth(c.radius)
 	place = c.drawn && abs(c.radius - radius) < radius * 1e-6 && abs(linalg.dot(d, c.right)) < reach && abs(linalg.dot(d, c.up)) < reach &&
-	        abs(linalg.dot(d, c.sun)) < BEHIND / 4
+	        abs(linalg.dot(d, c.sun)) < behind / 4
 	light = linalg.length(c.sun - sun) < math.to_radians(0.04) // a thirteenth of its width
 	return
 }
@@ -176,8 +176,9 @@ shadows_plan :: proc(s: ^Shadows, t: ^Terrain, view: ^planet.View, sun: [3]f64, 
 
 	for i in s.chosen {
 		w := &s.wanted[i]
+		towards, behind := cascade_depth(w.radius)
 		box := planet.Caster_View {
-			center = w.center, right = w.right, up = w.up, sun = w.sun, radius = w.radius, towards_sun = TOWARDS_SUN, behind = BEHIND,
+			center = w.center, right = w.right, up = w.up, sun = w.sun, radius = w.radius, towards_sun = towards, behind = behind,
 		}
 		planet.collect_casters(&t.planet, view, &box, &s.casters[i])
 	}
@@ -246,14 +247,15 @@ draw_cascade :: proc(s: ^Shadows, r: ^Renderer, frame: gpu.Buffer_Slice, i: int,
 	gpu.end_render()
 }
 
-@(private)
 cascade_constants :: proc(c: ^Cascade, camera: [3]f64, size: int) -> Cascade_Constants {
 	d := camera - c.center
-	width, depth := 2 * c.radius, TOWARDS_SUN + BEHIND
+	width := 2 * c.radius
+	towards, behind := cascade_depth(c.radius)
+	depth := towards + behind
 	return {
 		x    = vec4(c.right / width, 0.5 + linalg.dot(d, c.right) / width),
 		y    = vec4(-c.up / width, 0.5 - linalg.dot(d, c.up) / width),
-		z    = vec4(c.sun / depth, (linalg.dot(d, c.sun) + BEHIND) / depth),
+		z    = vec4(c.sun / depth, (linalg.dot(d, c.sun) + behind) / depth),
 		info = {f32(width / f64(size)), f32(depth), c.drawn ? 1 : 0, 0},
 	}
 }

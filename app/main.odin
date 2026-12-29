@@ -21,6 +21,7 @@ import "vendor:sdl3"
 
 Options :: struct {
 	shot:          string `usage:"Render without a window and save a PNG or BMP here."`,
+	frames:        int    `usage:"With --shot, save this many frames in a row, numbered, to look for flicker."`,
 	bench:         int    `usage:"Render this many frames without a window and print GPU times."`,
 	report:        string `usage:"Save the --bench results here as JSON."`,
 	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,
@@ -61,6 +62,7 @@ Options :: struct {
 	quality:       render.Quality `usage:"Low, Medium, High (default), Ultra or Cinematic."`,
 	show:          render.Debug_View `usage:"Show a part of the light instead of the picture, such as Cascades or Tables."`,
 	show_layer:    int    `usage:"Shadow map for --show=Shadow_Map."`,
+	settings:      bool   `usage:"Show the settings of the outdoors (F5)."`,
 	no_outdoors:   bool   `usage:"Plain colours before black: no sun, sky, air or light."`,
 	no_shadows:    bool   `usage:"Turn the sun's shadows off."`,
 	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
@@ -323,9 +325,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 
 	profile.reset(gpu.FRAMES_IN_FLIGHT)
 	panel := new(overlay.Overlay)
-	if o.profiler && !overlay.init(panel, 1) do return false
-	panel.visible = o.profiler
-	for _ in 0 ..< max(o.bench, o.profiler ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
+	if (o.profiler || o.settings) && !overlay.init(panel, 1) do return false
+	panel.visible, panel.outdoors.visible = o.profiler, o.settings
+	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
 		gpu.autorelease_scope()
 		profile.begin_frame()
 		gpu.begin_frame()
@@ -338,6 +340,12 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
 		gpu.end_frame()
+		if i < o.frames && o.shot != "" {
+			gpu.wait_idle()
+			base, end := o.shot, ""
+			if dot := strings.last_index(o.shot, "."); dot > 0 do base, end = o.shot[:dot], o.shot[dot:]
+			save_picture(target, fmt.tprintf("%s_%03d%s", base, i, end)) or_return
+		}
 	}
 	gpu.wait_idle()
 	profile.toggle_pause()
@@ -356,20 +364,21 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 		if o.trace != "" do ok &= profile.write_trace(o.trace)
 		if o.compare != "" do ok &= profile.compare_report(o.compare, report)
 	}
-	if o.shot != "" {
-		pixels := make([]byte, o.width * o.height * 4)
-		defer delete(pixels)
-		gpu.read_texture(target, pixels, 4)
-		path := strings.clone_to_cstring(o.shot, context.temp_allocator)
-		surface := sdl3.CreateSurfaceFrom(c.int(o.width), c.int(o.height), .BGRX32, raw_data(pixels), c.int(o.width * 4))
-		defer sdl3.DestroySurface(surface)
-		saved := strings.has_suffix(o.shot, ".bmp") ? sdl3.SaveBMP(surface, path) : sdl3.SavePNG(surface, path)
-		if !saved {
-			fmt.eprintln("could not write", o.shot)
-			return false
-		}
-	}
+	if o.shot != "" do ok &= save_picture(target, o.shot)
 	return ok
+}
+
+save_picture :: proc(t: gpu.Texture, file: string) -> bool {
+	w, h := t.desc.width, t.desc.height
+	pixels := make([]byte, w * h * 4)
+	defer delete(pixels)
+	gpu.read_texture(t, pixels, 4)
+	path := strings.clone_to_cstring(file, context.temp_allocator)
+	surface := sdl3.CreateSurfaceFrom(c.int(w), c.int(h), .BGRX32, raw_data(pixels), c.int(w * 4))
+	defer sdl3.DestroySurface(surface)
+	saved := strings.has_suffix(file, ".bmp") ? sdl3.SaveBMP(surface, path) : sdl3.SavePNG(surface, path)
+	if !saved do fmt.eprintln("could not write", file)
+	return saved
 }
 
 save_trace :: proc(panel: ^overlay.Overlay) {
@@ -384,7 +393,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	camera := make_camera(o, &surface)
 	panel := new(overlay.Overlay)
 	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
-	panel.visible = o.profiler
+	panel.visible, panel.outdoors.visible = o.profiler, o.settings
 	panel.outdoors.path = o.environment != "" ? o.environment : "captures/environment.json"
 	terrain := settings.terrain
 	temporal := settings.anti_aliasing != .Off

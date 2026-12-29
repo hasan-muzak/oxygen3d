@@ -79,6 +79,33 @@ shadow_maps_move_in_whole_texels :: proc(t: ^testing.T) {
 	testing.expect(t, abs(render.cascade_radius(14, 20_000, 6, 5) - 20_000) < 1)
 }
 
+// From high up and under a low sun, all ground across a map still lies inside its box.
+@(test)
+shadow_maps_reach_the_ground :: proc(t: ^testing.T) {
+	R :: 6_371_000.0
+	up := [3]f64{1, 0, 0}
+	for altitude in ([?]f64{100, 3000, 10_000}) do for i in 0 ..< 6 {
+		e := math.to_radians(f64(17))
+		sun := [3]f64{math.sin(e), math.cos(e), 0}
+		radius := render.cascade_radius(14, 20_000, 6, i)
+		if radius < altitude * 0.3 do continue // the renderer does not use finer ones there
+		camera := up * (R + altitude)
+		c := render.place_cascade(camera, sun, radius)
+		c.drawn = true
+		k := render.cascade_constants(&c, camera, 2048)
+		for a in -4 ..= 4 do for b in -4 ..= 4 {
+			// Follow the light through this spot of the map down to the planet.
+			p := camera + c.right * (radius * f64(a) / 4) + c.up * (radius * f64(b) / 4)
+			along := linalg.dot(p, sun)
+			inside := along * along - linalg.dot(p, p) + R * R
+			if inside < 0 do continue
+			hit := p + sun * (-along + math.sqrt(inside)) - camera
+			z := linalg.dot([3]f64{f64(k.z.x), f64(k.z.y), f64(k.z.z)}, hit) + f64(k.z.w)
+			testing.expectf(t, z > 0 && z < 1, "altitude %v, map %d: z %v", altitude, i, z)
+		}
+	}
+}
+
 // Every preset draws the same scene about equally bright, at any hour, and gives its memory back.
 @(test)
 all_presets_agree :: proc(t: ^testing.T) {
@@ -134,6 +161,19 @@ all_presets_agree :: proc(t: ^testing.T) {
 				else do testing.expectf(t, abs(math.log2(metered / first[k])) < 0.35, "%v at %v: metered %v, Low %v", quality, hour.time, metered, first[k])
 			}
 		}
+		// Changing the preset while running costs what the new one costs, nothing more.
+		held := used()
+		testing.expect(t, render.set_quality(r, quality == .Low ? .High : .Low))
+		testing.expect(t, used() != held)
+		testing.expect(t, render.set_quality(r, quality))
+		{
+			gpu.autorelease_scope()
+			gpu.begin_frame()
+			render.render(r, camera, target)
+			gpu.end_frame()
+			gpu.wait_idle()
+		}
+		testing.expect_value(t, used(), held)
 		render.destroy(r)
 		testing.expect_value(t, used(), before)
 	}

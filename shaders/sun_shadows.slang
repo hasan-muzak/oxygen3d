@@ -97,8 +97,14 @@ float contact_shadow(int2 p, float3 world, float3 normal, float noise) {
     int steps = int(shadows.contact.x);
     if (steps <= 0) return 1;
     float distance = length(world);
-    float reach = shadows.contact.y * clamp(distance, 1, 60);
-    float3 start = world + normal * distance * frame.view.w * 1.5, step = frame.sun.xyz * (reach / float(steps));
+    // Farther away, a pixel is no finer than a texel of the maps.
+    const float LIMIT = 60;
+    float share = saturate(3 - 3 * distance / LIMIT);
+    if (share <= 0) return 1;
+    float reach = shadows.contact.y * max(distance, 1);
+    // Clear of the surface by more pixels where it is seen, or lit, at a low angle.
+    float low = min(abs(dot(normal, world)) / distance, abs(dot(normal, frame.sun.xyz)));
+    float3 start = world + normal * distance * frame.view.w * (1.5 + 1.5 * (1 - low)), step = frame.sun.xyz * (reach / float(steps));
     float3 x = frame.ray_x.xyz / dot(frame.ray_x.xyz, frame.ray_x.xyz), y = frame.ray_y.xyz / dot(frame.ray_y.xyz, frame.ray_y.xyz);
     float3 forward = normalize(cross(frame.ray_x.xyz, frame.ray_y.xyz));
     forward *= sign(dot(forward, frame.ray_z.xyz));
@@ -111,7 +117,7 @@ float contact_shadow(int2 p, float3 world, float3 normal, float noise) {
         int2 at = int2(float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(frame.size.xy));
         float behind = deep - frame.view.y / max(depth.Load(int3(at, 0)), 1e-12);
         // Whatever is much nearer than the ray passes in front of it and casts nothing.
-        if (behind > deep * 0.0008 && behind < reach * 0.35) return smoothstep(0.6, 1, float(i) / float(steps));
+        if (behind > deep * frame.view.w * 2 / max(low, 0.1) && behind < reach * 0.35) return lerp(1, smoothstep(0.6, 1, float(i) / float(steps)), share);
     }
     return 1;
 }

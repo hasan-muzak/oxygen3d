@@ -27,7 +27,8 @@ Sky_Light :: struct {
 	height:     f64,
 	version:    int,
 	valid:      bool,
-	next_layer: int, // of the blurred copies still to do
+	next_layer: int, // blurred copy whose turn it is
+	old_layers: int, // copies that have not seen the latest sky
 }
 
 @(private)
@@ -39,7 +40,6 @@ sky_light_init :: proc(s: ^Sky_Light, q: Quality_Settings) -> bool {
 	s.look_around = gpu.create_compute_pipeline("sky_light", "look_around", {8, 8, 1}) or_return
 	s.project = gpu.create_compute_pipeline("sky_light", "project", {1, 1, 1}) or_return
 	s.blur = gpu.create_compute_pipeline("sky_light", "blur", {8, 8, 1}) or_return
-	s.next_layer = MIRROR_LAYERS
 	return true
 }
 
@@ -60,9 +60,10 @@ sky_light_update :: proc(s: ^Sky_Light, a: ^Atmosphere, frame, constants: gpu.Bu
 	fresh := !s.valid
 	stale := fresh || s.version != a.version || linalg.length(sun - s.sun) > step || linalg.length(up - s.up) > step ||
 	         abs(height - s.height) > max(20, s.height * 0.05)
-	// One round is finished before the next one starts, or the rough copies would never get their turn.
-	if stale && s.next_layer >= MIRROR_LAYERS do s.next_layer = 0
-	if s.next_layer >= MIRROR_LAYERS do return
+	// The light on surfaces follows at once. The rough copies for reflections take turns, one
+	// per frame, until each has seen the latest sky.
+	if stale do s.old_layers = MIRROR_LAYERS
+	if s.old_layers == 0 do return
 
 	Capture :: struct { info: [4]f32 }
 	run :: proc(s: ^Sky_Light, a: ^Atmosphere, p: gpu.Compute_Pipeline, frame, constants: gpu.Buffer_Slice, info: [4]f32, groups: [3]int, sampler: gpu.Sampler, taking: bool) {
@@ -77,15 +78,15 @@ sky_light_update :: proc(s: ^Sky_Light, a: ^Atmosphere, frame, constants: gpu.Bu
 	}
 	gpu.begin_compute("sky light")
 	size := [3]int{groups(s.quality.mirror), groups(s.quality.mirror), 1}
-	if s.next_layer == 0 {
+	if stale {
 		s.sun, s.up, s.height, s.version, s.valid = sun, up, height, a.version, true
 		run(s, a, s.look_around, frame, constants, {0, 0, f32(s.quality.sky_steps), 0}, size, sampler, true)
 		run(s, a, s.project, frame, constants, {}, {1, 1, 1}, sampler, false)
 	}
-	for {
+	for _ in 0 ..< (fresh ? MIRROR_LAYERS : 1) {
 		run(s, a, s.blur, frame, constants, {f32(s.next_layer) / (MIRROR_LAYERS - 1), f32(s.quality.mirror_samples), 0, 0}, size, sampler, false)
-		s.next_layer += 1
-		if !fresh || s.next_layer >= MIRROR_LAYERS do break
+		s.next_layer = (s.next_layer + 1) % MIRROR_LAYERS
+		s.old_layers -= 1
 	}
 	gpu.end_compute()
 }

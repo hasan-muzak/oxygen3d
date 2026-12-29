@@ -54,7 +54,7 @@ void resolve(uint3 id : SV_DispatchThreadID) {
     int2 center = int2(floor(p)), top = int2(r.size.xy) - 1;
     float sharp = max(1, r.size.z / r.size.x);  // the filter is one output pixel wide
 
-    float3 sum = 0, mean = 0, square = 0;
+    float3 sum = 0, mean = 0, square = 0, low = 1e9, high = -1e9;
     float weight = 0, best = 0, closest = -1;
     int2 front = center;
     for (int y = -1; y <= 1; y++) {
@@ -65,6 +65,7 @@ void resolve(uint3 id : SV_DispatchThreadID) {
             float w = exp(-4 * dot(d, d));
             sum += c * w; weight += w; best = max(best, w);
             mean += c; square += c * c;
+            low = min(low, c); high = max(high, c);
             // Edges move with whatever is in front.
             float z = depth.Load(int3(q, 0));
             if (z > closest) { closest = z; front = q; }
@@ -95,6 +96,9 @@ void resolve(uint3 id : SV_DispatchThreadID) {
         h = mean + (h - mean) / outside;
         gathered *= lerp(1, 0.6, saturate(outside - 1));
     }
+    // Beside an edge the spread reaches past both sides of it. Without this, old sky that was
+    // brighter stays as a pale outline when the light changes.
+    h = clamp(h, low, high);
     if (lost) gathered = 0;
 
     float limit = lerp(24, 3, moving);

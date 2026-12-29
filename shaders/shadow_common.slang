@@ -26,10 +26,12 @@ float3 cascade_place(Cascade c, float3 world) {
     return float3(dot(c.x.xyz, world) + c.x.w, dot(c.y.xyz, world) + c.y.w, dot(c.z.xyz, world) + c.z.w);
 }
 
-// Share of the way from the middle to the edge of a map.
+// Share of the way from the middle to the edge of a map. Beyond the far end of its box, a map
+// knows nothing: everything there is flattened onto the end and would shade itself.
 float cascade_edge(Cascade c, float3 world) {
-    float2 p = abs(cascade_place(c, world).xy * 2 - 1);
-    return max(p.x, p.y);
+    float3 q = cascade_place(c, world);
+    float2 p = abs(q.xy * 2 - 1);
+    return q.z <= 0 ? 2 : max(p.x, p.y);
 }
 
 // The finest map that covers a place. `noise` blends one into the next. -1 beyond all.
