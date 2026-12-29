@@ -71,6 +71,7 @@ Weather_Field :: struct {
 	fill:     gpu.Compute_Pipeline,
 	constants: gpu.Buffer_Slice, // of this frame
 	foggy:    bool,      // somewhere on the map
+	white:    f64,       // how much snow covers the land at the camera, 0 to 1
 	no_history: gpu.Buffer_Slice, // the same, but nothing from earlier frames may be used
 }
 
@@ -251,6 +252,13 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 		w.wind = environment.to_world(&w.globe, east * w.here_wind.x + north * w.here_wind.y)
 	}
 
+	{
+		g := (at - w.center) / w.half * 0.5 + 0.5
+		snow := cells[clamp(int(g.y * FIELD), 0, FIELD - 1) * FIELD + clamp(int(g.x * FIELD), 0, FIELD - 1)][2]
+		k := clamp(altitude < 2000 ? altitude / 1000 : 2 + (altitude - 2000) / 2000, 0, 2.999)
+		depth := math.lerp(f64(snow[int(k)]), f64(snow[int(k) + 1]), k - math.floor(k))
+		w.white = clamp(depth / 0.08, 0, 1) * clamp(2 - altitude / 5000, 0, 1)
+	}
 	w.foggy = thickest > 0.02 && altitude < SPACE_HEIGHT
 
 	s := &e.weather
@@ -280,6 +288,7 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 		ground  = wrapped(camera, GROUND_TILE),
 		fog     = {w.foggy ? 1 : 0, FOG_REACH, f32(QUALITY[r.settings.quality].fog.z), 0},
 	}
+	c.flash = lightning_update(&r.lightning, r, camera, now.seconds)
 	drift_on_plane := [2]f64{linalg.dot(w.drift, w.plane.x), linalg.dot(w.drift, w.plane.y)}
 	for &l, i in c.levels {
 		size := LIGHT_WIDTHS[i] * spread

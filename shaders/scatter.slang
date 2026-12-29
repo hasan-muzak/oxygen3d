@@ -23,6 +23,29 @@ Texture2DArray<float4>     colors;     // rgb: square root of the colour, a: out
 Texture2DArray<float4>     details;    // occlusion, normal y, roughness, normal x
 SamplerState               tiling;
 
+#if !SHADOW
+// How far the wind moves a point of a plant. Gusts run over the land with the wind.
+float3 sway(Spread s, Instance o, float3 foot, float height, float3 v, bool leaf) {
+    float speed = length(frame.wind.xyz);
+    bool  tree = s.chance.y == 0;
+    if (speed < 0.2 || height <= 0 || !(tree || leaf) || dot(foot, foot) > 1e6) return 0;
+    float  t = frame.wind.w, own = random_of(o.info);
+    float3 q = frame.place.xyz + foot / 512;
+    // All of these repeat with the tiles and with the hour.
+    float  gust = 0.55 + 0.3 * sin(2 * PI * (dot(q, float3(3, 5, 2)) - 0.11 * t)) + 0.25 * sin(2 * PI * (dot(q, float3(-7, 4, 9)) - 0.19 * t));
+    float  tall = max(s.size.x * o.place.w, 0.3), x = saturate(height / tall);
+    float  push = min(speed * speed, 400) * gust;
+    // Tall trees bend farther and more slowly.
+    float  lean = push * tall * 1.1e-4 * x * x * (1 + 0.5 * sin(2 * PI * ((tree ? 0.22 : 0.9) * t + own)));
+    float3 move = frame.wind.xyz / speed * lean;
+    if (leaf) {
+        float a = 2 * PI * (1.3 * t + own + dot(v, float3(0.9, 0.7, 1.1)));
+        move += float3(sin(a), cos(a * 2 + 1), sin(a + 2)) * 0.012 * min(speed * gust * 0.2, 2) * (tree ? 1 : x);
+    }
+    return move;
+}
+#endif
+
 struct Varyings {
     float4 position : SV_Position;
     float2 uv       : TEXCOORD0;
@@ -42,7 +65,12 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Instance o = instances[chosen.x];
     Vertex v = vertices[vertex];
     float4 turn = unpack_turn(o.turn);
+    float3 foot = centers[chosen.x / CELL_SPOTS].xyz + o.place.xyz;
     float3 world = centers[chosen.x / CELL_SPOTS].xyz + (o.place.xyz + rotate(turn, float3(v.x, v.y, v.z) * o.place.w));
+#if !SHADOW
+    // Shadow maps are kept, so they show plants as if they stood still.
+    world += sway(spreads[o.info & 255u], o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0);
+#endif
 
     Varyings r;
 #if SHADOW

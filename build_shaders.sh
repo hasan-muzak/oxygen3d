@@ -56,6 +56,9 @@ compile cloud_light cloud_light
 compile clouds clouds_trace -DTRACE=1
 compile clouds clouds_gather -DTRACE=0
 compile fog fog_scatter -DSCATTER=1
+compile precipitation precipitation -DSPLASHES=0
+compile precipitation precipitation_splashes -DSPLASHES=1
+compile lightning lightning
 compile fog fog_sum -DSCATTER=0
 compile exposure exposure
 compile test_reflection test_reflection
@@ -68,3 +71,9 @@ for glare in "" _glare; do
 	compile post "post_compressed$glare" -DCOMPRESSED=1 -DGLARE="$share" -DGLARE_SHARE=0.06
 done
 for p in $pids; do wait "$p"; done
+# Both passes over the models must find the same depth to the last bit. Slang has no word for that.
+for out in scatter scatter_holes; do
+	sed '/^    float4 position_[0-9]* \[\[position\]\];/s/\[\[position\]\]/[[position, invariant]]/' "build/shaders/$out.metal" > "build/shaders/$out.tmp"
+	grep -q "position, invariant" "build/shaders/$out.tmp"
+	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"
+done

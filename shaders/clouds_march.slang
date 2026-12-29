@@ -126,6 +126,8 @@ void march_clouds(inout Marched o, Frame frame, Atmosphere air, Texture2D<float4
             float y = saturate((h - weather.layer.x) / (weather.layer.y - weather.layer.x));
             float below = saturate((h - weather.layer.x) / (weather.layer.z * 0.8));
             float3 source = cloud_source(air, transmittance, linear_clamp, glow, depth, ray.nu, h, mu_s, lerp(y, below, 0.5), body * weight * 60);
+            // A flash glows through the cloud around it.
+            if (weather.flash.w > 0) source += flash_at(weather, p) * exp(-length(weather.flash.xyz - p) / 2500) * 0.6 / PI;
             add_cloud(o, extinction, source, min(step, to - t + step * 0.5), t);
             if (o.through < 0.012) { o.through = 0; break; }
         }

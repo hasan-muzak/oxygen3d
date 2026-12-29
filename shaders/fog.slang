@@ -93,10 +93,6 @@ void scatter(uint3 id : SV_DispatchThreadID) {
             }
             if (k >= 0) forest = relief_colors.SampleLevel(linear_clamp, float3(relief_uv(relief, k, q.xy), k), 0).a;
             light += round / PI * canopy_light(forest, saturate(above / 18));
-            if (weather.flash.w > 0) {
-                float3 to = weather.flash.xyz - p;
-                light += weather.flash.w / (4 * PI * max(dot(to, to), 1e4)) / (4 * PI);
-            }
             const float3 SAND = float3(1.0, 0.78, 0.52);
             light *= (mist + rain + dust * SAND * 0.95) / sigma;
             result = float4(sqrt(max(light * sigma, 0)), sigma);
@@ -123,12 +119,14 @@ void add_up(uint3 id : SV_DispatchThreadID) {
     sum.GetDimensions(w, h, n);
     if (id.x >= w || id.y >= h) return;
     Air a = {float3(0), float3(1)};
+    float3 d = normalize(view_ray(frame, (float2(id.xy) + 0.5) / float2(w, h)));
     float begin = 0;
     for (uint z = 0; z < n; z++) {
         float4 c = cells.Load(int4(int2(id.xy), z, 0));
         float end = fog_distance(weather, float(z) / float(n - 1)), x = c.a * (end - begin), keep = exp(-x);
         float path = x < 1e-3 ? (end - begin) * (1 - 0.5 * x) : (1 - keep) / c.a;
-        a.light += a.through * c.rgb * c.rgb * path;
+        // Lightning is over before the light of the cells could follow.
+        a.light += a.through * (c.rgb * c.rgb + c.a * flash_at(weather, d * (0.5 * (begin + end))) / (4 * PI)) * path;
         a.through *= keep;
         begin = end;
         sum[uint3(id.xy, z)] = float4(sqrt(a.light), a.through.x);

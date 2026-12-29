@@ -9,6 +9,7 @@ import MTLFX "vendor:darwin/MetalFX"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:strings"
 
 @(private)
 UPLOAD_SIZE :: 16 * mem.Megabyte
@@ -307,6 +308,8 @@ load_function :: proc(shader, entry: string) -> ^MTL.Function {
 	defer text->release()
 	options := MTL.CompileOptions.alloc()->init()
 	defer options->release()
+	// For shaders that draw the same things twice and compare depths; see build_shaders.sh.
+	options->setPreserveInvariance(strings.contains(string(source), "[[position, invariant]]"))
 	library, err := ctx.device->newLibraryWithSource(text, options)
 	if library == nil {
 		fmt.eprintfln("gpu: %s: %s", path, err->localizedDescription()->odinString())
@@ -360,6 +363,14 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 			c->setDestinationRGBBlendFactor(.OneMinusSourceAlpha)
 			c->setSourceAlphaBlendFactor(.One)
 			c->setDestinationAlphaBlendFactor(.OneMinusSourceAlpha)
+		case .Brightest:
+			c->setBlendingEnabled(true)
+			c->setRgbBlendOperation(.Max)
+			c->setAlphaBlendOperation(.Max)
+			c->setSourceRGBBlendFactor(.One)
+			c->setDestinationRGBBlendFactor(.One)
+			c->setSourceAlphaBlendFactor(.One)
+			c->setDestinationAlphaBlendFactor(.One)
 		}
 	}
 	for format, i in desc.more_colors do d->colorAttachments()->object(NS.UInteger(i + 1))->setPixelFormat(native_format(format))

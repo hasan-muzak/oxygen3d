@@ -72,6 +72,7 @@ Cull :: enum {
 Blend :: enum {
 	None,
 	Alpha,
+	Brightest, // of the new and the old
 }
 
 Render_Pipeline_Desc :: struct {

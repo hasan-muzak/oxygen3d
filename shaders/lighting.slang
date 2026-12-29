@@ -214,6 +214,12 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
         }
 #endif
     }
+#if WEATHER
+    if (weather.flash.w > 0) {
+        float3 to = normalize(weather.flash.xyz - world);
+        plane += flash_at(weather, world) * (0.25 + 0.75 * saturate(dot(s.normal, to)));
+    }
+#endif
     o.sky = plane * frame.sun_color.rgb * s.occlusion;
     o.color = reflect_light(s, -d, l, frame.sun.w) * o.sun
             + reflect_sky(s, -d, plane, back, seen) * frame.sun_color.rgb;

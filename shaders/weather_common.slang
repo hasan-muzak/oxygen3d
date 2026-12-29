@@ -47,6 +47,13 @@ float4 weather_at(Weather w, Texture2DArray<float4> map, SamplerState linear_cla
     return map.SampleLevel(linear_clamp, float3(map_uv(w, p), layer), 0);
 }
 
+// Light of a stroke of lightning on something that faces it, for a sun of 1 lux.
+float3 flash_at(Weather w, float3 p) {
+    if (w.flash.w <= 0) return 0;
+    float3 to = w.flash.xyz - p;
+    return float3(0.75, 0.88, 1.25) * w.flash.w / (4 * PI * max(dot(to, to), 2.5e5));
+}
+
 // Height above sea level.
 float height_of(Weather w, Frame f, float3 p) {
     float R = w.center.w, h = f.view.x;

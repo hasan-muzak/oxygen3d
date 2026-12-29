@@ -71,6 +71,7 @@ Options :: struct {
 	weather:       string `usage:"Fixed weather: Clear, Fair, Broken, Overcast, Drizzle, Heavy_Rain, Thunderstorm, Mist, Dense_Fog, Snow or Dusty. Without it, the weather follows from place and date."`,
 	seed:          int    `usage:"Another number gives other natural weather (default 1)."`,
 	cover:         f64    `usage:"Share of the sky under clouds, 0 to 1; with --weather."`,
+	strike:        f64    `usage:"Lightning strikes this many metres ahead, on the 10th frame of --frames."`,
 	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
 }
 
@@ -350,6 +351,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 			view = camera_basis(&camera)
 		}
 		environment.advance(&r.env.clock, 1.0 / 60)
+		if o.strike > 0 && i == 10 do render.strike_lightning(r, camera.position + camera.heading * o.strike)
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
 		gpu.end_frame()

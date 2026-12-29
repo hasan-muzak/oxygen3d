@@ -99,10 +99,13 @@ Renderer :: struct {
 	exposure:   Exposure,
 	indirect:   Indirect, // its maps of the ground serve the weather, too
 	fog:        Fog,
+	rain:       Precipitation,
+	lightning:  Lightning,
 	weather:    Weather_Field,
 	clouds:     Clouds,
 	look_scale: f64, // share of the screen's height that 1 m covers at 1 m
 	frame:      u32,
+	eye:        [3]f64, // camera of the last frame
 	seconds:    f64, // of real time, for what moves by itself
 }
 
@@ -167,7 +170,11 @@ light_init :: proc(r: ^Renderer) -> bool {
 	sky_light_init(&r.sky_light, q, s.weather) or_return
 	if s.weather do clouds_init(&r.clouds, q) or_return
 	if with_relief(s) do indirect_init(&r.indirect, q, s) or_return
-	if s.weather do fog_init(&r.fog, q) or_return
+	if s.weather {
+		fog_init(&r.fog, q) or_return
+		precipitation_init(&r.rain) or_return
+		lightning_init(&r.lightning) or_return
+	}
 	if s.shadows do shadows_init(&r.shadows, s, q) or_return
 	if s.glare do glare_init(&r.glare) or_return
 	return true
@@ -184,6 +191,8 @@ light_destroy :: proc(r: ^Renderer) {
 	clouds_destroy(&r.clouds)
 	indirect_destroy(&r.indirect)
 	fog_destroy(&r.fog)
+	precipitation_destroy(&r.rain)
+	lightning_destroy(&r.lightning)
 }
 
 // Changes the quality of light, air and shadows. The world stays loaded.
@@ -375,7 +384,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		else do r.indirect.constants = relief_constants(&r.indirect, camera.position, 0)
 		if r.settings.weather do fog_update(&r.fog, r, frame, air, shadows)
 		air_update(&r.atmosphere, r, frame, air, shadows, with_shadows ? r.shadows.maps : {})
-		exposure_start(&r.exposure, &r.env.exposure, elevation, r.scene)
+		exposure_start(&r.exposure, &r.env.exposure, elevation, r.weather.white, r.scene)
 	}
 
 	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = {r.lighting.normals})
@@ -386,6 +395,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	gpu.end_render()
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
 	lighting_draw(r, frame, air, shadows)
+	if r.settings.weather && r.debug == .None do lightning_draw(&r.lightning, r, frame, camera.position)
 
 	picture := r.scene
 	if r.settings.anti_aliasing != .Off {
@@ -398,7 +408,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		gpu.end_compute()
 		picture = temporal_resolve(t, r.scene, r.depth, r.exposure.state, r.sampler, shift)
 	}
-	if r.settings.outdoors && r.debug == .None do exposure_update(&r.exposure, &r.env.exposure, dt, elevation, r.scene)
+	if r.settings.outdoors && r.debug == .None do exposure_update(&r.exposure, &r.env.exposure, dt, elevation, r.weather.white, r.scene)
 
 	textures: [dynamic; 2]gpu.Texture
 	append(&textures, picture)
@@ -406,4 +416,6 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	gpu.begin_render("post", output, load = .Discard)
 	gpu.draw(r.post, {{frame}, textures[:], {r.sampler}}, 3)
 	gpu.end_render()
+	if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, frame, air, shadows, camera.position, camera.position - r.eye, altitude, dt, output)
+	r.eye = camera.position
 }

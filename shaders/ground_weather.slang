@@ -75,13 +75,12 @@ Ground_Weather weather_surface(inout Surface s, Weather w, Texture2DArray<float4
     // Snow lies where it is flat enough and open to the sky, and comes and goes in patches.
     if (depth > 0.002) {
         float hold = smoothstep(0.45, 0.80, flat_ + (wide - 0.5) * 0.25);
-        if (s.kind == LEAF) hold = 0.75 * smoothstep(0.05, 0.6, flat_);
+        if (s.kind == LEAF) hold = 0.6 * smoothstep(0.1, 0.9, flat_);
         float reach = depth * 14 * lerp(0.35, 1, open);  // 7 cm cover even ground
         o.snow = hold * smoothstep(0.0, 0.35, reach - (0.6 - 0.6 * wide * 0.6 - 0.4 * fine) * 0.9);
         s.albedo = lerp(s.albedo, float3(0.86, 0.88, 0.90), o.snow);
         s.roughness = lerp(s.roughness, 0.62, o.snow);
         s.normal = normalize(lerp(s.normal, up, o.snow * saturate(depth * 2) * 0.5));
-        if (o.snow > 0.5 && s.kind == LEAF) s.kind = SOLID;
         o.puddle *= 1 - o.snow;
     }
     return o;
