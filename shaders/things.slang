@@ -82,7 +82,7 @@ Target fragment_main(Varyings i) {
     Target o;
     o.surface = pack_surface(s);
 #if MOVING
-    bool fresh = b.info.w > 255u || i.was.w < frame.view.y;
+    bool fresh = (b.info.w & 256u) != 0 || i.was.w < frame.view.y;
     // Where the same spot would have been without its own movement; the motion pass adds that of the camera.
     float4 still = mul(frame.previous_view_proj, float4(i.world + frame.camera_step.xyz, 1));
     float2 step = fresh || still.w < frame.view.y ? float2(0) : (i.was.xy / i.was.w - still.xy / still.w) * float2(0.5, -0.5);
