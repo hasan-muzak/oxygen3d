@@ -64,8 +64,8 @@ struct Lot {
 static const uint COUNTS = 0, OFFSETS = MAX_LOTS, FILLED = 2 * MAX_LOTS, TOTAL = 3 * MAX_LOTS;
 static const uint SORT_GROUPS = TOTAL + 1, CHUNK_GROUPS = TOTAL + 4;
 static const uint SEEN_CHUNKS = TOTAL + 7;  // chunks that were looked into
-static const uint TESTED = TOTAL + 8, OUTSIDE = TOTAL + 9, HIDDEN = TOTAL + 10, SMALL = TOTAL + 11;
-static const uint STATS = 12;               // of them from TOTAL on
+static const uint TESTED = TOTAL + 8, OUTSIDE = TOTAL + 9, HIDDEN = TOTAL + 10, SMALL = TOTAL + 11, TRIANGLES = TOTAL + 12;
+static const uint STATS = 13;               // of them from TOTAL on
 static const uint STATE = 3 * MAX_LOTS + 16;
 
 float3 from_cell(int3 cell, float3 at, int4 eye, float4 spot) { return float3(cell - eye.xyz) * CELL + (at - spot.xyz); }

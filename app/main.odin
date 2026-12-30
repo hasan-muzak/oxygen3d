@@ -71,6 +71,7 @@ Options :: struct {
 	plain_forest:  bool   `usage:"With --forest, one picture per surface instead of two."`,
 	crowd:         Crowd_Scene `usage:"A made-up place full of stiff things: Rocks, City, Open or Dynamic."`,
 	crowd_count:   int    `usage:"With --crowd, how many (default 100000)."`,
+	crowd_error:   f64    `usage:"With --crowd, pixels that a coarser level of detail may be off (default 1)."`,
 	crowd_steps:   Crowd_Steps `usage:"With --crowd, how much is done in the new way: All (default), Bodies, CPU, Frustum, Levels or Occlusion."`,
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
@@ -935,7 +936,7 @@ main :: proc() {
 		settings.things, settings.materials = &scenes.things, &scenes.materials
 	}
 	if !render.init(r, settings, env, anchor) do os.exit(1)
-	crowds_look(r, o.crowd_steps)
+	crowds_look(r, o.crowd_steps, o.crowd_error)
 	place_reflections(r, &movers.things, o.mirrors, o.probes, &first, &start, settings.terrain)
 	if o.mirror_scale > 0 do r.reflections.look.mirror_scale = o.mirror_scale
 	if o.mirror_every > 0 do r.reflections.look.mirror_every = o.mirror_every

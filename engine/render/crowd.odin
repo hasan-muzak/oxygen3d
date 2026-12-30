@@ -21,7 +21,7 @@ MAX_LOTS :: 1024
 @(private)
 CROWD_STATE :: 3 * MAX_LOTS + 16
 @(private)
-CROWD_STATS :: 12
+CROWD_STATS :: 13
 MAX_CROWD_LEVELS :: 8
 MAX_CROWD_SHAPES :: 4095
 
@@ -170,7 +170,7 @@ Crowd :: struct {
 	shape_table, lot_table, flock_table: gpu.Buffer,
 	on_gpu:        struct { chunks, placed, before, paints: gpu.Buffer, room: int }, // room in chunks
 	sent:          int, // places in the last frame
-	still:         int, // frames since the GPU wrote or copied anything of it
+	copied:        int, // frames since its buffers were made or copied, which happens among the passes of a frame
 	eye, eye_before: Crowd_Eye,
 }
 
@@ -451,9 +451,9 @@ crowd_update :: proc(r: ^Renderer, camera, eye_before: [3]f64) {
 		table(&c.lot_table, slice_bytes(both))
 		c.tables_changed = false
 	}
-	c.still += 1
+	c.copied += 1
 	if g := &c.on_gpu; len(c.chunks) > g.room {
-		c.still = 0
+		c.copied = 0
 		room := max(len(c.chunks), g.room * 2, 256)
 		grow :: proc(b: ^gpu.Buffer, room, used, each: int) {
 			n := gpu.create_buffer("crowd", room * each, false)
@@ -470,7 +470,6 @@ crowd_update :: proc(r: ^Renderer, camera, eye_before: [3]f64) {
 	count := min(len(c.changed), MAX_CHANGES)
 	c.sent = count
 	if count > 0 || len(c.dirty) > 0 {
-		c.still = 0
 		out := make([]Place_Change, max(count, 1), context.temp_allocator)
 		again := make([dynamic]u32, context.temp_allocator)
 		for place, i in c.changed[:count] {
@@ -491,9 +490,13 @@ crowd_update :: proc(r: ^Renderer, camera, eye_before: [3]f64) {
 		}
 		remove_range(&c.dirty, 0, chunk_count)
 		k := [4]u32{u32(count), u32(chunk_count), 1, 0}
+		// The frame before may still draw them where they were.
+		early := crowd_early(r)
+		if early do gpu.begin_early(after_drawn = true)
 		gpu.begin_compute("crowd update")
 		gpu.dispatch(d.apply, {buffers = {gpu.upload(&k), gpu.upload_slice(out), gpu.upload_slice(chunks), whole(c.on_gpu.placed), whole(c.on_gpu.before), whole(c.on_gpu.paints), whole(c.on_gpu.chunks)}}, {(max(count, chunk_count) + 63) / 64, 1, 1})
 		gpu.end_compute()
+		if early do gpu.end_early()
 	}
 	cell, spot := cell_of(camera)
 	past, past_spot := cell_of(eye_before)
@@ -502,6 +505,7 @@ crowd_update :: proc(r: ^Renderer, camera, eye_before: [3]f64) {
 	profile.counter("crowd", f64(c.count))
 	profile.counter("crowd sent", f64(count))
 	crowd_hear(d)
+	crowd_decide(r)
 }
 
 @(private)

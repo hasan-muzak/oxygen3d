@@ -60,7 +60,7 @@ Cell :: struct {
 // What is in view, on the GPU.
 @(private)
 Selection :: struct {
-	state, found, list, arguments: gpu.Buffer,
+	state, list, arguments: gpu.Buffer, // what draws read
 }
 
 @(private)
@@ -68,7 +68,14 @@ Scatter :: struct {
 	models:    ^Models, // owned by the caller
 	sampler:   gpu.Sampler,
 	instances: gpu.Buffer,
-	view:      Selection,
+	// One set for each frame in flight, so choosing does not have to wait until an older frame has read its own. Shadows and mirrors have
+	// a single one each: with millions of plants every set takes tens of megabytes.
+	selections: [gpu.FRAMES_IN_FLIGHT]Selection,
+	view:      ^Selection, // of the picture, in this frame
+	found:     [2]gpu.Buffer, // only used while choosing; the second for what is chosen early
+	frame:     int,
+	still:     int, // frames since plants were set
+	late:      bool, // never choose early, to compare
 	cells:     []Cell,
 	lookup:    map[Cell_Key]int,
 	free:      [dynamic]int,
@@ -86,14 +93,13 @@ Scatter :: struct {
 @(private)
 selection_init :: proc(v: ^Selection, models: ^Models) {
 	v.state = gpu.create_buffer("scatter view", STATE * 4, false)
-	v.found = gpu.create_buffer("scatter view", models.most * 8, false)
 	v.list = gpu.create_buffer("scatter view", models.most * 8, false)
 	v.arguments = gpu.create_buffer("scatter view", models.draw_count * size_of(gpu.Draw_Arguments), false)
 }
 
 @(private)
 selection_destroy :: proc(v: ^Selection) {
-	for b in ([]^gpu.Buffer{&v.state, &v.found, &v.list, &v.arguments}) do gpu.destroy_buffer(b)
+	for b in ([]^gpu.Buffer{&v.state, &v.list, &v.arguments}) do gpu.destroy_buffer(b)
 }
 
 @(private)
@@ -101,7 +107,6 @@ scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 	s.models = settings.models
 	s.sampler = gpu.create_tiling_sampler()
 	s.instances = gpu.create_buffer("scatter instances", s.models.slots * CELL_SPOTS * INSTANCE_SIZE, false)
-	selection_init(&s.view, s.models)
 	s.cells = make([]Cell, s.models.slots)
 	for i in 0 ..< s.models.slots do append(&s.free, s.models.slots - 1 - i)
 
@@ -138,7 +143,8 @@ scatter_pipelines :: proc(s: ^Scatter, settings: Settings) -> bool {
 scatter_destroy :: proc(s: ^Scatter) {
 	if s.sampler.native != nil do gpu.destroy_sampler(&s.sampler)
 	gpu.destroy_buffer(&s.instances)
-	selection_destroy(&s.view)
+	for &v in s.selections do selection_destroy(&v)
+	for &b in s.found do gpu.destroy_buffer(&b)
 	for p in ([]^gpu.Compute_Pipeline{&s.plant, &s.start, &s.select, &s.arrange, &s.sort}) do gpu.destroy_compute_pipeline(p)
 	for p in ([]^gpu.Render_Pipeline{&s.holes, &s.solid}) do gpu.destroy_render_pipeline(p)
 	delete(s.cells)
@@ -157,6 +163,8 @@ scatter_pending :: proc(r: ^Renderer) -> int {
 @(private)
 scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: f64) {
 	profile.zone("scatter update")
+	s.frame += 1
+	s.still += 1
 	ground := &t.planet.ground
 	if s.search == 0 || s.missing || linalg.length(camera - s.searched) > 6 {
 		s.search += 1
@@ -184,6 +192,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 	count := min(len(s.waiting), CELLS_PER_FRAME)
 	if count > 0 {
 		s.version += 1
+		s.still = 0
 		patches: [CELLS_PER_FRAME]planet.Patch
 		for slot, i in s.waiting[:count] {
 			c := &s.cells[slot]
@@ -264,12 +273,14 @@ scatter_look :: proc(s: ^Scatter, planes: [5][3]f64, camera: [3]f64, scale: f64)
 	through: [6][4]f64
 	for p, i in planes do through[i] = {p.x, p.y, p.z, 0}
 	through[5].w = 1
-	scatter_look_from(s, &s.view, through, camera, camera, scale, 0, 0)
+	s.view = &s.selections[s.frame % len(s.selections)]
+	if s.view.state.native == nil do selection_init(s.view, s.models)
+	scatter_look_from(s, s.view, through, camera, camera, scale, 0, 0, early = s.still > gpu.FRAMES_IN_FLIGHT && !s.late)
 }
 
 // From another place than that of the camera, which still says how fine things have to be. The planes lie around `eye`.
 @(private)
-scatter_look_from :: proc(s: ^Scatter, v: ^Selection, planes: [6][4]f64, eye, camera: [3]f64, scale: f64, finest: int, smallest: f64) {
+scatter_look_from :: proc(s: ^Scatter, v: ^Selection, planes: [6][4]f64, eye, camera: [3]f64, scale: f64, finest: int, smallest: f64, early := false) {
 	look := Look{info = {f32(scale), 0, f32(finest), f32(smallest)}}
 	// The GPU looks at five; the one that is left out only spares work.
 	for i in 0 ..< 5 {
@@ -283,7 +294,7 @@ scatter_look_from :: proc(s: ^Scatter, v: ^Selection, planes: [6][4]f64, eye, ca
 		for p in planes do if linalg.dot(p.xyz, d) + p.w < -c.radius do continue next
 		append(&slots, u32(i))
 	}
-	choose(s, v, look, slots, "scatter look")
+	choose(s, v, look, slots, "scatter look", early)
 }
 
 // The same for a shadow map. Nothing finer than level `finest` is used, and
@@ -309,16 +320,20 @@ scatter_look_from_sun :: proc(s: ^Scatter, v: ^Selection, c: ^Cascade, camera: [
 }
 
 @(private)
-choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name: string) {
+choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name: string, early := false) {
 	look, slots := look, slots
 	if len(slots) == 0 do append(&slots, 0)
 	look.info.y, look.most.x = f32(len(slots)), f32(s.models.most)
+	found := &s.found[int(early)]
+	if found.native == nil do found^ = gpu.create_buffer("scatter view", s.models.most * 8, false)
 	b := gpu.Bindings {
 		buffers = {
 			gpu.upload(&look), s.grids, gpu.upload_slice(slots[:]), s.centers, whole(s.instances), whole(s.models.spreads),
-			whole(s.models.draws), whole(v.state), whole(v.found), whole(v.list), whole(v.arguments),
+			whole(s.models.draws), whole(v.state), whole(found^), whole(v.list), whole(v.arguments),
 		},
 	}
+	if early do gpu.begin_early()
+	defer if early do gpu.end_early()
 	gpu.begin_compute(name)
 	gpu.dispatch(s.start, b, {(STATE + 63) / 64, 1, 1})
 	gpu.dispatch(s.select, b, {len(slots) * CELL_SPOTS / 64, 1, 1})

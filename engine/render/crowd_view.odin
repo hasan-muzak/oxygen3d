@@ -17,22 +17,31 @@ Crowd_Way :: enum {
 	CPU, // looks at every member in turn, for comparison and for finding mistakes
 }
 
+// Whether to ask what is hidden behind something. Both give the same picture. It pays where very much is hidden; elsewhere another look
+// at the depth and another pass cost more than they save.
+Hidden_Things :: enum {
+	Auto,    // tries the other way for a few frames every now and then
+	Draw,
+	Leave_Out,
+}
+
 // May change from frame to frame.
 Crowd_Look :: struct {
 	way:        Crowd_Way,
 	error:      f64, // pixels of the picture that a coarser level may be off
 	smallest:   f64, // pixels; what is thinner fades away. 0 keeps everything
-	occlusion:  bool, // ask what is hidden. Pays where much is; it costs another look at the depth and another pass
+	hidden:     Hidden_Things,
 	shadow_error: f64, // times the error that may show, for shadows
 	side_error: f64, // the same in mirrors and probes
-	early:      bool, // choose beside the last frame instead of after it, while nothing in the crowd changes
+	early:      bool, // choose beside the last frame instead of after it
 	frozen:     bool, // what is seen stays what it was, to look at it from elsewhere
 }
 
-DEFAULT_CROWD_LOOK :: Crowd_Look{error = 1, smallest = 0.5, occlusion = true, early = true, shadow_error = 2, side_error = 2}
+DEFAULT_CROWD_LOOK :: Crowd_Look{error = 1, smallest = 0.5, early = true, shadow_error = 2, side_error = 2}
 
 // Of the picture, some frames ago.
 Crowd_Numbers :: struct {
+	triangles: int,
 	drawn:   int, // things that change over between two levels count twice
 	late:    int, // of them in the second step
 	outside, hidden, small: int, // members, by what turned them down. Chunks that were turned down count with all their places
@@ -85,6 +94,10 @@ Crowd_Draw :: struct {
 	told:     gpu.Buffer, // two views for each frame on its way
 	frame:    int,
 	numbers:  Crowd_Numbers,
+	asking:   bool, // for what is hidden, in this frame
+	asked:    [HEARD]bool, // in the last frames
+	pays:     bool, // as far as the last trial says
+	load:     [2]int, // of a frame without and with asking, see crowd_decide
 	room:     int, // members a view can hold
 	stopped:  Maybe(Crowd_Stop), // the look that is kept
 	moving_cascade: bool,
@@ -153,11 +166,11 @@ crowd_free_view :: proc(d: ^Crowd_Draw) -> ^Crowd_View {
 	return &d.views[oldest]
 }
 
-// Whether the next choice can run beside the frames that are still drawn: only while nothing changes, as they may be waiting
-// for their changes.
+// Whether changes and choices can run beside the frames that are still drawn. All of them then follow each other on the second queue,
+// so not until every frame that did it otherwise is finished.
 @(private)
 crowd_early :: proc(r: ^Renderer) -> bool {
-	return r.crowd_look.early && r.crowd_look.way == .GPU && r.settings.crowd.still > gpu.FRAMES_IN_FLIGHT
+	return r.crowd_look.early && r.settings.crowd.copied > gpu.FRAMES_IN_FLIGHT
 }
 
 @(private)
@@ -199,14 +212,33 @@ crowd_hear :: proc(d: ^Crowd_Draw) {
 	n := &d.numbers
 	last := late[7] + late[9] + late[10] > 0 ? late : first // the second step saw all of it, the first only a part
 	n^ = {
-		drawn = int(first[0] + late[0]), late = int(late[0]), outside = int(last[9]), hidden = int(last[10]), small = int(last[11]), chunks = int(last[7]),
+		triangles = int(first[12] + late[12]), drawn = int(first[0] + late[0]), late = int(late[0]), outside = int(last[9]), hidden = int(last[10]), small = int(last[11]), chunks = int(last[7]),
 		lost = max(0, int(first[0]) - d.room) + max(0, int(late[0]) - d.room),
 	}
+	d.load[int(d.asked[d.frame % HEARD])] = n.triangles + 60 * n.drawn
 	if most := max(int(first[0]), int(late[0])); most > d.room do d.room = most + most / 4
 	profile.counter("crowd drawn", f64(n.drawn))
 	profile.counter("crowd hidden", f64(n.hidden))
 	profile.counter("crowd outside", f64(n.outside))
 	for &w in words do w = 0
+}
+
+// Whether this frame asks what is hidden. Every 128 frames the other way gets eight frames to show what it draws.
+//
+// On an Apple M4, a million triangles and 17,000 things take about the same 0.15 ms, and asking costs what 2.5 million triangles do.
+@(private)
+crowd_decide :: proc(r: ^Renderer) {
+	TRIAL, PERIOD :: 8 + HEARD, 128
+	d := &r.crowd
+	at := d.frame % PERIOD
+	if at == TRIAL do d.pays = d.load[0] - d.load[1] > (d.pays ? 1_500_000 : 2_500_000)
+	switch r.crowd_look.hidden {
+	case .Auto:      d.asking = at < 8 ? !d.pays : d.pays
+	case .Draw:      d.asking = false
+	case .Leave_Out: d.asking = true
+	}
+	d.asking &&= r.crowd_look.way == .GPU && !r.crowd_look.frozen
+	d.asked[d.frame % HEARD] = d.asking
 }
 
 @(private)
@@ -284,7 +316,7 @@ crowd_choose_by_cpu :: proc(c: ^Crowd, v: ^Crowd_View, look: Crowd_Select, eye: 
 	found := make([dynamic][2]u32, context.temp_allocator)
 	crowd_look_at_all(c, look, eye, &found)
 	state := make([]u32, CROWD_STATE, context.temp_allocator)
-	if len(found) > int(look.sizes.x) do resize(&found, int(look.sizes.x))
+	if len(found) > 1_000_000 do resize(&found, 1_000_000) // eight megabytes of the upload ring
 	for f in found do state[f.y & 0xffff] += 1
 	sum := u32(0)
 	for i in 0 ..< MAX_LOTS {
@@ -387,10 +419,12 @@ crowd_look :: proc(r: ^Renderer, planes: [5][3]f64) {
 	d.seen_read = (d.seen_last + (early && !k.frozen ? len(d.seen) + 1 - gpu.FRAMES_IN_FLIGHT : 0)) % len(d.seen)
 	if !k.frozen do d.stopped = nil
 	else {
-		if d.stopped == nil do d.stopped = Crowd_Stop{look, c.eye}
+		if d.stopped == nil {
+			// Whoever was seen last stays, since nobody asks the depth any more.
+			look.kinds.w = d.asked[(d.frame + HEARD - 1) % HEARD] ? 1 : 0
+			d.stopped = Crowd_Stop{look, c.eye}
+		}
 		s := d.stopped.?
-		// Whoever was seen last stays, since nobody asks the depth any more.
-		s.look.kinds.w = k.occlusion && k.way == .GPU ? 1 : 0
 		crowd_choose(r, d.picture, s.look, s.eye, "crowd look", told = 0, early = early)
 		return
 	}
@@ -399,7 +433,7 @@ crowd_look :: proc(r: ^Renderer, planes: [5][3]f64) {
 
 @(private)
 crowd_asks_depth :: proc(r: ^Renderer) -> bool {
-	return with_crowd(r.settings) && r.crowd_look.occlusion && r.crowd_look.way == .GPU && !r.crowd_look.frozen
+	return with_crowd(r.settings) && r.crowd.asking
 }
 
 @(private)

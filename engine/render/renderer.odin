@@ -463,9 +463,9 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	// What the models hide of the ground need not be drawn.
 	if with_things(r.settings) do things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {})
 	if with_crowd(r.settings) do crowd_draw(r, r.crowd.picture, t.moving ? .Crowd_Moving : .Crowd_Solid, r.crowd.solid, r.crowd.fading, frame)
-	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.holes, frame)
+	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.holes, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
-	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.solid, frame)
+	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.solid, frame)
 	gpu.end_render()
 	if crowd_asks_depth(r) do crowd_draw_late(r, view.planes, frame, targets[:t.moving ? 2 : 1])
 	r.lighting.special = has_special(r)
@@ -485,6 +485,8 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		gpu.end_render()
 	}
+	// After the special surfaces, which read what was chosen of the crowd as well.
+	if with_crowd(r.settings) do gpu.mark_drawn()
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
 	if with_pyramid(r.settings) do occlusion_draw(r, frame)
 	// Before the light, because what is mirrored comes from the last picture.

@@ -1,6 +1,7 @@
 package tests
 
 import "../engine/forest"
+import "../engine/gpu"
 import "../engine/planet"
 import "../engine/render"
 import "base:runtime"
@@ -47,4 +48,43 @@ made_up_forests_have_the_wanted_size :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, close(n.standing[.Trees], 3000) && close(n.standing[.Herbs], 30_000) && close(n.standing[.Shrubs], 300), "standing: %v", n.standing)
 	testing.expectf(t, n.lost == 0 && n.drawn > 100 && n.drawn < 20_000 && n.triangles > n.drawn, "drawn: %v", n)
+}
+
+// Plants are chosen beside the frame before while none are being set. Nothing watches what the two share, so a mistake would
+// show as plants that are missing or of another frame.
+@(test)
+plants_chosen_early_are_the_same :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	depths: [2][10][]byte
+	defer for list in depths do for d in list do delete(d)
+	models, problem := forest.make_models({trees = 3000, grass = 30_000, rocks = 300, tree_reach = 500, triangles = 2000}, dry_place(9))
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.destroy_models(&models)
+	for late in 0 ..< 2 {
+		s: Stage
+		settings := clear_air(nil)
+		settings.anti_aliasing, settings.render_scale, settings.weather, settings.models, settings.scatter = .Off, 1, false, &models, true
+		if !testing.expect(t, stage_start(&s, settings, 480, 270, .Clear)) do return
+		defer stage_end(&s)
+		s.r.scatter.late = late == 1
+		stage_settle(&s)
+		for &out, round in depths[late] {
+			// Turning only, and then a walk that brings new plants.
+			for i in 0 ..< 8 {
+				stage_look(&s, f64(round * 35 + i * 4), -5)
+				if round >= 5 do s.camera.position += s.camera.forward * 1.5
+				stage_draw(&s, 1, 0)
+			}
+			if round >= 5 do stage_settle(&s)
+			gpu.wait_idle()
+			out = gpu.fetch_texture(s.r.depth, 4)
+		}
+	}
+	for round in 0 ..< len(depths[0]) {
+		wrong := 0
+		a, b := depths[0][round], depths[1][round]
+		for x, i in a do if x != b[i] do wrong += 1
+		testing.expectf(t, wrong == 0, "round %d: %d bytes of the depth differ", round, wrong)
+	}
 }

@@ -24,7 +24,7 @@ Crowd_Steps :: enum {
 	CPU,       // chosen by the CPU, drawn in the same way
 	Frustum,   // the GPU leaves out what is beside the picture
 	Levels,    // and chooses levels of detail
-	Occlusion, // and leaves out what is hidden; the same as All
+	Occlusion, // and always asks what is hidden; All asks where it pays
 }
 
 Crowds :: struct {
@@ -274,12 +274,14 @@ crowds_step :: proc(k: ^Crowds, frame: int) {
 	}
 }
 
-crowds_look :: proc(r: ^render.Renderer, steps: Crowd_Steps) {
+crowds_look :: proc(r: ^render.Renderer, steps: Crowd_Steps, error: f64) {
 	l := render.DEFAULT_CROWD_LOOK
+	if error > 0 do l.error = error
 	#partial switch steps {
-	case .CPU:     l.way, l.occlusion = .CPU, false
-	case .Frustum: l.error, l.smallest, l.occlusion, l.shadow_error, l.side_error = 0.01, 0, false, 1, 1
-	case .Levels:  l.occlusion = false
+	case .CPU:     l.way, l.hidden = .CPU, .Draw
+	case .Frustum: l.error, l.smallest, l.hidden, l.shadow_error, l.side_error = 0.01, 0, .Draw, 1, 1
+	case .Levels:  l.hidden = .Draw
+	case .Occlusion: l.hidden = .Leave_Out
 	}
 	r.crowd_look = l
 }

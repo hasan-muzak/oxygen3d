@@ -236,12 +236,12 @@ size_panel :: proc(ui: ^mu.Context, p: ^Picture_Panel, r: ^render.Renderer) {
 crowd_panel :: proc(ui: ^mu.Context, r: ^render.Renderer) {
 	k, n, c := &r.crowd_look, r.crowd.numbers, r.settings.crowd
 	choose_one(ui, "Chosen by the", &k.way)
+	choose_one(ui, "Hidden things", &k.hidden)
 	slide(ui, "Error that may show", &k.error, 0.1, 16, "pixels", .Powers)
 	slide(ui, "Smallest thing", &k.smallest, 0, 8, "pixels")
 	slide(ui, "Coarser in shadows", &k.shadow_error, 1, 16, "times", .Powers)
 	slide(ui, "Coarser in mirrors", &k.side_error, 1, 16, "times", .Powers)
 	mu.layout_row(ui, {-1})
-	mu.checkbox(ui, "Leave out what is hidden", &k.occlusion)
 	mu.checkbox(ui, "Hold what is seen, to look at it from elsewhere", &k.frozen)
 	for show in ([3]struct { label: string, view: render.Debug_View }{{"Show levels of detail", .Crowd_Levels}, {"Show chunks", .Crowd_Chunks}, {"Show the farthest depth", .Farthest_Depth}}) {
 		on := r.debug == show.view
@@ -252,7 +252,7 @@ crowd_panel :: proc(ui: ^mu.Context, r: ^render.Renderer) {
 		mu.label(ui, "the CPU tells no numbers")
 		return
 	}
-	mu.label(ui, fmt.tprintf("drawn %d, %d of them in the second step", n.drawn, n.late))
+	mu.label(ui, fmt.tprintf("drawn %d with %d triangles, %d of them in the second step%s", n.drawn, n.triangles, n.late, k.hidden == .Auto ? (r.crowd.pays ? "; hidden ones are left out" : "; not much is hidden") : ""))
 	mu.label(ui, fmt.tprintf("left out: %d beside the picture, %d hidden, %d too small", n.outside, n.hidden, n.small))
 	mu.label(ui, fmt.tprintf("%d chunks looked into; room for %d%s", n.chunks, r.crowd.room, n.lost > 0 ? fmt.tprintf(", %d lost", n.lost) : ""))
 }

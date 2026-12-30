@@ -42,6 +42,8 @@ ctx: struct {
 	early_queue: ^MTL.CommandQueue, // made when first needed
 	early_done: ^MTL.Event,
 	early_count: u64,
+	drawn:      ^MTL.Event, // see mark_drawn
+	drawn_count: u64,
 	layer:      ^CA.MetalLayer,
 	drawable:   ^CA.MetalDrawable,
 	shader_dir: string,
@@ -625,12 +627,21 @@ begin_frame :: proc() {
 // Compute passes until `end_early` run beside the frames that the GPU is still busy with, instead of after all their compute passes.
 // What this frame records after `end_early` waits for them. **Nothing watches what the two share**: they may only read what no frame in
 // flight writes, and only write what none of them uses, so keep FRAMES_IN_FLIGHT sets of it.
-begin_early :: proc() {
+// With `after_drawn` they first wait until the frame before has passed its `mark_drawn`, and may then write what it read until there.
+begin_early :: proc(after_drawn := false) {
 	if ctx.early_queue == nil {
 		ctx.early_queue = ctx.device->newCommandQueue()
 		ctx.early_done = ctx.device->newEvent()
 	}
 	frame().early = ctx.early_queue->commandBuffer()
+	if after_drawn && ctx.drawn_count > 0 do frame().early->encodeWaitForEvent(ctx.drawn, ctx.drawn_count)
+}
+
+// Nothing that this frame records from here on reads what passes with `after_drawn` write.
+mark_drawn :: proc() {
+	if ctx.drawn == nil do ctx.drawn = ctx.device->newEvent()
+	ctx.drawn_count += 1
+	frame().cmd->encodeSignalEvent(ctx.drawn, ctx.drawn_count)
 }
 
 end_early :: proc() {
