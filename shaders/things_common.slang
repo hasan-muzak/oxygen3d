@@ -21,11 +21,19 @@ struct Body {
     float4 color;      // rgb: albedo, a: roughness
     float4 wave;       // xyz: radians per metre along it, w: where it is now
     float4 push;       // xyz: how far it moves a point (m), w: where the wave was
-    uint4  info;       // x: first bone, y: that of the last frame, z: 1 with bones, w: kind of surface, plus 256 when there was no last frame, plus 65536 times the first register of its material
+    uint4  info;       // x: first bone, y: that of the last frame, z: 1 with bones, w: kind of surface, plus 256 when there was no last frame, plus 512 times a number from 0 to 127 that stays with the body, plus 65536 times the first register of its material
     float4 own;        // numbers of this body alone, for its material
 };
 
 float3 turn_by(float4 rows[3], float4 p) { return float3(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p)); }
+
+// Which body an instance is, where a point of the body is now and was in the last frame, and which way a direction of it
+// points. Shaders get all of these from here.
+uint   body_index(uint instance) { return instance; }
+float3 body_now(Body b, float3 p) { return turn_by(b.now, float4(p, 1)); }
+float3 body_before(Body b, float3 p) { return turn_by(b.before, float4(p, 1)); }
+float3 body_turn(Body b, float3 d) { return turn_by(b.now, float4(d, 0)); }
+float  body_size(Body b) { return length(b.now[0].xyz); }  // things grow the same in all directions; members of a crowd need not
 
 float3 octahedral(uint packed) {
     float2 f = float2(int2(int(packed << 16) >> 16, int(packed) >> 16)) / 32767;

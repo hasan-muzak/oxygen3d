@@ -1,0 +1,20 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Color", "kind": "Function_Input", "at": [0, 0], "set": {"Type": "Vec3"}, "in": {"Usual": [0.5, 0.5, 0.5]}},
+		{"name": "Roughness", "kind": "Function_Input", "at": [0, 112], "set": {"Type": "Number"}, "in": {"Usual": 0.7}},
+		{"name": "Wet", "kind": "Function_Input", "at": [0, 224], "set": {"Type": "Number"}, "in": {"Usual": 0}},
+		{"name": "Pores", "kind": "Function_Input", "at": [0, 336], "set": {"Type": "Number"}, "in": {"Usual": 1}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 0], "in": {"A": "Wet.Out", "B": "Pores.Out"}},
+		{"name": "saturate_1", "kind": "Saturate", "at": [460, 0], "in": {"A": "multiply_1.Out"}},
+		{"name": "saturate_2", "kind": "Saturate", "at": [230, 112], "in": {"A": "Color.Out"}},
+		{"name": "square_root_1", "kind": "Square_Root", "at": [460, 112], "in": {"A": "saturate_2.Out"}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [690, 0], "in": {"A": [0.42, 0.42, 0.42], "B": [0.8, 0.8, 0.8], "Share": "square_root_1.Out"}},
+		{"name": "lerp_2", "kind": "Lerp", "at": [920, 0], "in": {"A": 1, "B": "lerp_1.Out", "Share": "saturate_1.Out"}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [1150, 0], "in": {"A": "Color.Out", "B": "lerp_2.Out"}},
+		{"name": "Wet_Color", "kind": "Function_Output", "at": [1380, 0], "set": {"Type": "Vec3"}, "in": {"Value": "multiply_2.Out"}},
+		{"name": "saturate_3", "kind": "Saturate", "at": [230, 224], "in": {"A": "Wet.Out"}},
+		{"name": "lerp_3", "kind": "Lerp", "at": [460, 224], "in": {"A": "Roughness.Out", "B": 0.12, "Share": "saturate_3.Out"}},
+		{"name": "Wet_Roughness", "kind": "Function_Output", "at": [690, 138], "set": {"Type": "Number"}, "in": {"Value": "lerp_3.Out"}}
+	]
+}

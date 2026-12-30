@@ -1,0 +1,17 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "object_place_1", "kind": "Object_Place", "at": [0, 0]},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 0], "in": {"A": "object_place_1.Out", "B": [0.6, 60, 0.6]}},
+		{"name": "noise_1", "kind": "Noise", "at": [460, 0], "set": {"Octaves": "3"}, "in": {"Place": "multiply_1.Out", "Scale": 9}},
+		{"name": "Color", "kind": "Color_Parameter", "at": [0, 112], "in": {"Value": [0.56, 0.57, 0.58]}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [690, 0], "in": {"A": 0.92, "B": 1.05, "Share": "noise_1.Out"}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [920, 0], "in": {"A": "Color.Out", "B": "lerp_1.Out"}},
+		{"name": "Roughness", "kind": "Number_Parameter", "at": [0, 224], "set": {"Low": "0", "High": "1"}, "in": {"Value": 0.34}},
+		{"name": "subtract_1", "kind": "Subtract", "at": [690, 138], "in": {"A": "noise_1.Out", "B": 0.5}},
+		{"name": "multiply_3", "kind": "Multiply", "at": [920, 112], "in": {"A": "subtract_1.Out", "B": 0.12}},
+		{"name": "add_1", "kind": "Add", "at": [1150, 0], "in": {"A": "Roughness.Out", "B": "multiply_3.Out"}},
+		{"name": "Brushed", "kind": "Number_Parameter", "at": [0, 336], "set": {"Low": "-1", "High": "1"}, "in": {"Value": 0.75}},
+		{"name": "out", "kind": "Output", "at": [1380, 0], "set": {"Model": "Anisotropic"}, "in": {"Base_Color": "multiply_2.Out", "Metallic": 1, "Roughness": "add_1.Out", "Anisotropy": "Brushed.Out"}}
+	]
+}

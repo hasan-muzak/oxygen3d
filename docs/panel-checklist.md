@@ -23,4 +23,6 @@ What needs eyes or a moving camera is left. Start with `./build/oxygen --forest=
 | *Size, saving and measuring*: 4K, then *Save PNG* | The same picture, a little sharper; a file of 3840x2160 in `captures/` |
 | *Save*, change something, *Load* | The saved look is back |
 | Close the window and start again without `--fresh` | Everything as it was left |
+| `--scene=Gallery`, F8, type into *Find* | Nodes that fit; the camera does not walk off while typing |
+| F8: Cmd+Z, Shift+Cmd+Z, Cmd+D, Delete, Home | Back, forward, a twin, gone, the whole graph |
 | Esc twice | Panels close; the program stays |

@@ -1,0 +1,30 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "uv_1", "kind": "UV", "at": [0, 0]},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 0], "in": {"A": "uv_1.Out", "B": [160, 80, 0]}},
+		{"name": "split_1", "kind": "Split", "at": [460, 0], "in": {"A": "multiply_1.Out"}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [690, 0], "in": {"A": "split_1.X", "B": 6.2832}},
+		{"name": "sine_1", "kind": "Sine", "at": [920, 0], "in": {"A": "multiply_2.Out"}},
+		{"name": "multiply_3", "kind": "Multiply", "at": [690, 112], "in": {"A": "split_1.Y", "B": 6.2832}},
+		{"name": "sine_2", "kind": "Sine", "at": [920, 112], "in": {"A": "multiply_3.Out"}},
+		{"name": "multiply_4", "kind": "Multiply", "at": [1150, 0], "in": {"A": "sine_1.Out", "B": "sine_2.Out"}},
+		{"name": "multiply_5", "kind": "Multiply", "at": [1380, 0], "in": {"A": "multiply_4.Out", "B": 0.5}},
+		{"name": "add_1", "kind": "Add", "at": [1610, 0], "in": {"A": 0.5, "B": "multiply_5.Out"}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 112], "set": {"Octaves": "4"}, "in": {"Scale": 80}},
+		{"name": "noise_2", "kind": "Noise", "at": [0, 224], "set": {"Octaves": "3"}, "in": {"Scale": 2}},
+		{"name": "Color", "kind": "Color_Parameter", "at": [0, 336], "in": {"Value": [0.16, 0.25, 0.42]}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [1840, 0], "in": {"A": 0.65, "B": 1.1, "Share": "add_1.Out"}},
+		{"name": "lerp_2", "kind": "Lerp", "at": [230, 112], "in": {"A": 0.85, "B": 1.15, "Share": "noise_1.Out"}},
+		{"name": "multiply_6", "kind": "Multiply", "at": [2070, 0], "in": {"A": "lerp_1.Out", "B": "lerp_2.Out"}},
+		{"name": "multiply_7", "kind": "Multiply", "at": [2300, 0], "in": {"A": "Color.Out", "B": "multiply_6.Out"}},
+		{"name": "multiply_8", "kind": "Multiply", "at": [230, 250], "in": {"A": "Color.Out", "B": 0.6}},
+		{"name": "lerp_3", "kind": "Lerp", "at": [460, 112], "in": {"A": 0.04, "B": "multiply_8.Out", "Share": 0.7}},
+		{"name": "multiply_9", "kind": "Multiply", "at": [1840, 138], "in": {"A": "add_1.Out", "B": 0.0012}},
+		{"name": "multiply_10", "kind": "Multiply", "at": [230, 362], "in": {"A": "noise_1.Out", "B": 0.0008}},
+		{"name": "add_2", "kind": "Add", "at": [2070, 112], "in": {"A": "multiply_9.Out", "B": "multiply_10.Out"}},
+		{"name": "bump_from_height_1", "kind": "Bump_From_Height", "at": [2300, 112], "in": {"Height": "add_2.Out", "Strength": 1}},
+		{"name": "lerp_4", "kind": "Lerp", "at": [1840, 250], "in": {"A": 0.7, "B": 1, "Share": "add_1.Out"}},
+		{"name": "out", "kind": "Output", "at": [2530, 0], "set": {"Model": "Cloth"}, "in": {"Base_Color": "multiply_7.Out", "Roughness": 0.92, "Sheen_Color": "lerp_3.Out", "Sheen_Roughness": 0.55, "Normal": "bump_from_height_1.Bump", "Occlusion": "lerp_4.Out"}}
+	]
+}

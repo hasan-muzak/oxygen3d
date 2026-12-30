@@ -1,0 +1,13 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Color", "kind": "Color_Parameter", "at": [0, 0], "in": {"Value": [0.88, 0.94, 0.96]}},
+		{"name": "Roughness", "kind": "Number_Parameter", "at": [0, 112], "set": {"Low": "0", "High": "1"}, "in": {"Value": 0.42}},
+		{"name": "specular_from_index_1", "kind": "Specular_From_Index", "at": [0, 224], "in": {"Index": 1.5}},
+		{"name": "Thickness", "kind": "Number_Parameter", "at": [0, 336], "set": {"Low": "0", "High": "4"}, "in": {"Value": 1}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 448], "set": {"Octaves": "3"}, "in": {"Scale": 40}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 0], "in": {"A": "noise_1.Out", "B": 0.0008}},
+		{"name": "bump_from_height_1", "kind": "Bump_From_Height", "at": [460, 0], "in": {"Height": "multiply_1.Out", "Strength": 1}},
+		{"name": "out", "kind": "Output", "at": [690, 0], "set": {"Model": "Glass"}, "in": {"Base_Color": "Color.Out", "Roughness": "Roughness.Out", "Specular": "specular_from_index_1.Out", "Thickness": "Thickness.Out", "Normal": "bump_from_height_1.Bump"}}
+	]
+}

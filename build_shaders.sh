@@ -22,6 +22,7 @@ for ground in "" "_maps -DMAPS=1" "_flat -DFLAT=1"; do for layers in "" "_layers
 	compile terrain_gen "$name" $defines
 done; done
 compile overlay overlay
+compile test_material_models test_material_models
 for side in "" _side; do
 	x=$([ -n "$side" ] && echo 1 || echo 0)
 	compile terrain "terrain$side" -DLAYERS=0 -DSIDE="$x"
@@ -63,10 +64,11 @@ for weather in "" _weather; do
 		i=$([ -n "$indirect" ] && echo 1 || echo 0)
 		for occlusion in "" _occlusion; do
 			o=$([ -n "$occlusion" ] && echo 1 || echo 0)
-			for local in "" _local; do
+			for local in "" _local _models; do
 				l=$([ -n "$local" ] && echo 1 || echo 0)
-				compile lighting "lighting$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l"
-				compile lighting "lighting_debug$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l"
+				m=$([ "$local" = _models ] && echo 1 || echo 0)
+				compile lighting "lighting$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l" -DMODELS="$m"
+				compile lighting "lighting_debug$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l" -DMODELS="$m"
 			done
 		done
 		compile side_light "side_light_planar$weather$indirect" -DPLANAR=1 -DWEATHER="$w" -DINDIRECT="$i"

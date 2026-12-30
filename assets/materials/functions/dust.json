@@ -1,0 +1,19 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Surface", "kind": "Function_Input", "at": [0, 0], "set": {"Type": "Surface"}},
+		{"name": "Amount", "kind": "Function_Input", "at": [0, 112], "set": {"Type": "Number"}, "in": {"Usual": 0.5}},
+		{"name": "Color", "kind": "Function_Input", "at": [0, 224], "set": {"Type": "Vec3"}, "in": {"Usual": [0.35, 0.29, 0.2]}},
+		{"name": "world_normal_1", "kind": "World_Normal", "at": [0, 336]},
+		{"name": "up_1", "kind": "Up", "at": [0, 448]},
+		{"name": "dot_1", "kind": "Dot", "at": [230, 0], "in": {"A": "world_normal_1.Out", "B": "up_1.Out"}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 560], "set": {"Octaves": "4"}, "in": {"Scale": 5}},
+		{"name": "saturate_1", "kind": "Saturate", "at": [460, 0], "in": {"A": "dot_1.Out"}},
+		{"name": "smoothstep_1", "kind": "Smoothstep", "at": [230, 112], "in": {"From": 0.25, "To": 0.75, "A": "noise_1.Out"}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [690, 0], "in": {"A": "saturate_1.Out", "B": "smoothstep_1.Out"}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [920, 0], "in": {"A": "multiply_1.Out", "B": "Amount.Out"}},
+		{"name": "surface_1", "kind": "Surface", "at": [230, 250], "in": {"Base_Color": "Color.Out", "Roughness": 0.95}},
+		{"name": "mix_surfaces_1", "kind": "Mix_Surfaces", "at": [1150, 0], "in": {"A": "Surface.Out", "B": "surface_1.Surface", "Share": "multiply_2.Out"}},
+		{"name": "Result", "kind": "Function_Output", "at": [1380, 0], "set": {"Type": "Surface"}, "in": {"Value": "mix_surfaces_1.Surface"}}
+	]
+}

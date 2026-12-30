@@ -1,0 +1,31 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "object_place_1", "kind": "Object_Place", "at": [0, 0]},
+		{"name": "cells_1", "kind": "Cells", "at": [0, 112], "in": {"Scale": 2.6}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 224], "set": {"Octaves": "4"}, "in": {"Scale": 3}},
+		{"name": "fresnel_1", "kind": "Fresnel", "at": [0, 336], "in": {"Power": 2.5}},
+		{"name": "time_1", "kind": "Time", "at": [0, 448]},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 0], "in": {"A": "time_1.Out", "B": 1.2}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [230, 112], "in": {"A": "cells_1.Random", "B": 6.28}},
+		{"name": "add_1", "kind": "Add", "at": [460, 0], "in": {"A": "multiply_1.Out", "B": "multiply_2.Out"}},
+		{"name": "sine_1", "kind": "Sine", "at": [690, 0], "in": {"A": "add_1.Out"}},
+		{"name": "multiply_3", "kind": "Multiply", "at": [920, 0], "in": {"A": "sine_1.Out", "B": 0.25}},
+		{"name": "add_2", "kind": "Add", "at": [1150, 0], "in": {"A": 0.75, "B": "multiply_3.Out"}},
+		{"name": "smoothstep_1", "kind": "Smoothstep", "at": [230, 224], "in": {"From": 0, "To": 0.12, "A": "cells_1.Edge"}},
+		{"name": "one_minus_1", "kind": "One_Minus", "at": [460, 112], "in": {"A": "smoothstep_1.Out"}},
+		{"name": "multiply_4", "kind": "Multiply", "at": [690, 112], "in": {"A": "one_minus_1.Out", "B": 1}},
+		{"name": "multiply_5", "kind": "Multiply", "at": [230, 362], "in": {"A": "noise_1.Out", "B": 0.25}},
+		{"name": "add_3", "kind": "Add", "at": [920, 112], "in": {"A": "multiply_4.Out", "B": "multiply_5.Out"}},
+		{"name": "multiply_6", "kind": "Multiply", "at": [1380, 0], "in": {"A": "add_3.Out", "B": "add_2.Out"}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [230, 474], "in": {"A": [0.02, 0.05, 0.09], "B": [0.08, 0.2, 0.3], "Share": "cells_1.Random"}},
+		{"name": "Glow", "kind": "Color_Parameter", "at": [0, 560], "in": {"Value": [0.1, 0.55, 1]}},
+		{"name": "Brightness", "kind": "Number_Parameter", "at": [0, 672], "set": {"Low": "0", "High": "50000"}, "in": {"Value": 9000}},
+		{"name": "multiply_7", "kind": "Multiply", "at": [230, 612], "in": {"A": "Glow.Out", "B": "Brightness.Out"}},
+		{"name": "multiply_8", "kind": "Multiply", "at": [1610, 0], "in": {"A": "multiply_7.Out", "B": "multiply_6.Out"}},
+		{"name": "smoothstep_2", "kind": "Smoothstep", "at": [230, 724], "in": {"From": 0, "To": 0.1, "A": "cells_1.Edge"}},
+		{"name": "multiply_9", "kind": "Multiply", "at": [460, 224], "in": {"A": "smoothstep_2.Out", "B": 0.02}},
+		{"name": "bump_from_height_1", "kind": "Bump_From_Height", "at": [690, 224], "in": {"Height": "multiply_9.Out", "Strength": 1}},
+		{"name": "out", "kind": "Output", "at": [1840, 0], "set": {"Model": "Standard"}, "in": {"Base_Color": "lerp_1.Out", "Roughness": 0.08, "Specular": 0.9, "Emissive": "multiply_8.Out", "Normal": "bump_from_height_1.Bump"}}
+	]
+}

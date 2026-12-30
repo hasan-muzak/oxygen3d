@@ -3,6 +3,9 @@
 #ifndef OXYGEN_LIGHTING_COMMON
 #define OXYGEN_LIGHTING_COMMON
 #include "common.slang"
+#ifndef MODELS
+#define MODELS 0  // 1 where varnish, cloth, brushed metal, skin and light of their own are known; see material_models.slang
+#endif
 
 // What a surface is made of, beyond its colour.
 static const uint SOLID = 0;
@@ -15,6 +18,12 @@ struct Surface {
     float  roughness;  // as painted; its square goes into the formulas
     float  occlusion;  // share of the sky it sees
     uint   kind;
+#if MODELS
+    uint   model;      // of the formulas, see material_models.slang
+    float  specular;   // what other things than metals mirror at right angles, times 8 %
+    float4 extra;      // what the model needs beyond this
+    float3 glow;       // light of its own (cd/m2)
+#endif
 };
 
 // Share of the sky that gets through a forest to something at a height in it, from 0 at the
@@ -52,6 +61,12 @@ GBuffer pack_surface(Surface s) {
 
 Surface unpack_surface(float4 color, float4 normal) {
     Surface s;
+#if MODELS
+    s.model = 0;
+    s.specular = 0.5;
+    s.extra = 0;
+    s.glow = 0;
+#endif
     s.albedo = color.rgb * color.rgb;
     s.occlusion = color.a;
     s.normal = from_octahedron(normal.xy * 2 - 1);
@@ -63,7 +78,11 @@ Surface unpack_surface(float4 color, float4 normal) {
 // ---------------------------------------------------------------- reflection
 
 float3 reflectance(Surface s) {
+#if MODELS
+    return s.kind == METAL ? s.albedo : float3(0.08 * s.specular);
+#else
     return s.kind == METAL ? s.albedo : float3(0.04);
+#endif
 }
 
 float3 body_color(Surface s) {
@@ -190,4 +209,7 @@ float3 reflect_sky(Surface s, float3 v, float3 plane, float3 back, float3 mirror
     float hidden = saturate(pow(nv + s.occlusion, exp2(-16 * s.roughness - 1)) - 1 + s.occlusion);
     return body / PI * (1 - shiny) * plane * bounced_occlusion(s.occlusion, body) + mirror * shiny * hidden;
 }
+#if MODELS
+#include "material_models.slang"
+#endif
 #endif

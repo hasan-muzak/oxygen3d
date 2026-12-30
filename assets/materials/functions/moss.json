@@ -1,0 +1,28 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Surface", "kind": "Function_Input", "at": [0, 0], "set": {"Type": "Surface"}},
+		{"name": "Amount", "kind": "Function_Input", "at": [0, 112], "set": {"Type": "Number"}, "in": {"Usual": 0.5}},
+		{"name": "Height", "kind": "Function_Input", "at": [0, 224], "set": {"Type": "Number"}, "in": {"Usual": 0.5}},
+		{"name": "world_normal_1", "kind": "World_Normal", "at": [0, 336]},
+		{"name": "up_1", "kind": "Up", "at": [0, 448]},
+		{"name": "dot_1", "kind": "Dot", "at": [230, 0], "in": {"A": "world_normal_1.Out", "B": "up_1.Out"}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 560], "set": {"Octaves": "4"}, "in": {"Scale": 2.5}},
+		{"name": "noise_2", "kind": "Noise", "at": [0, 672], "set": {"Octaves": "3"}, "in": {"Scale": 60}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [460, 0], "in": {"A": "dot_1.Out", "B": 0.6}},
+		{"name": "add_1", "kind": "Add", "at": [690, 0], "in": {"A": "multiply_1.Out", "B": "noise_1.Out"}},
+		{"name": "smoothstep_1", "kind": "Smoothstep", "at": [920, 0], "in": {"From": 0.45, "To": 0.95, "A": "add_1.Out"}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [1150, 0], "in": {"A": "smoothstep_1.Out", "B": "Amount.Out"}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [230, 112], "in": {"A": [0.035, 0.06, 0.012], "B": [0.1, 0.14, 0.03], "Share": "noise_2.Out"}},
+		{"name": "lerp_2", "kind": "Lerp", "at": [230, 250], "in": {"A": 0.35, "B": 0.75, "Share": "noise_1.Out"}},
+		{"name": "multiply_3", "kind": "Multiply", "at": [230, 388], "in": {"A": "noise_2.Out", "B": 0.006}},
+		{"name": "noise_3", "kind": "Noise", "at": [0, 784], "set": {"Octaves": "4"}, "in": {"Scale": 14}},
+		{"name": "multiply_4", "kind": "Multiply", "at": [230, 500], "in": {"A": "noise_3.Out", "B": 0.03}},
+		{"name": "add_2", "kind": "Add", "at": [460, 112], "in": {"A": "multiply_3.Out", "B": "multiply_4.Out"}},
+		{"name": "bump_from_height_1", "kind": "Bump_From_Height", "at": [690, 112], "in": {"Height": "add_2.Out", "Strength": 1}},
+		{"name": "lerp_3", "kind": "Lerp", "at": [230, 612], "in": {"A": 0.6, "B": 1, "Share": "noise_2.Out"}},
+		{"name": "surface_1", "kind": "Surface", "at": [920, 138], "in": {"Base_Color": "lerp_1.Out", "Roughness": 0.95, "Height": "lerp_2.Out", "Normal": "bump_from_height_1.Bump", "Occlusion": "lerp_3.Out"}},
+		{"name": "mix_surfaces_1", "kind": "Mix_Surfaces", "at": [1380, 0], "set": {"Heights": "On", "Contrast": "0.25"}, "in": {"A": "Surface.Out", "B": "surface_1.Surface", "Share": "multiply_2.Out"}},
+		{"name": "Result", "kind": "Function_Output", "at": [1610, 0], "set": {"Type": "Surface"}, "in": {"Value": "mix_surfaces_1.Surface"}}
+	]
+}

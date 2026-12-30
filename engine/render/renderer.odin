@@ -6,6 +6,7 @@ package render
 
 import "../environment"
 import "../gpu"
+import "../material"
 import "../planet"
 import "../profile"
 import "core:math"
@@ -22,6 +23,7 @@ Settings :: struct {
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
 	things:       ^Things, // what moves by itself; nil for nothing
+	materials:    ^Materials, // of the things; nil for plain colours
 	crowd:        ^Crowd, // many stiff things that live on the GPU; nil for nothing
 	outdoors:     bool,  // sun, sky and air; off shows plain colours before black
 	shadows:      bool,  // of the sun; needs outdoors and the terrain
@@ -139,6 +141,7 @@ Renderer :: struct {
 	work:       f64, // share of the work that may vary, see budget.odin
 	frame:      u32,
 	camera:     Camera, // of the last frame
+	step:       f64, // seconds since the last frame
 	seconds:    f64, // of real time, for what moves by itself
 }
 
@@ -316,6 +319,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	resize_targets(r, output)
 	r.frame += 1
 	r.seconds += dt
+	r.step = dt
 
 	altitude := linalg.length(camera.position) - EARTH_RADIUS
 	ground := 0.0
@@ -418,7 +422,9 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	}
 
 	if with_shadows && (with_things(r.settings) || with_crowd(r.settings)) do r.things.cascade = place_cascade(camera.position, sun.direction, THING_SHADOWS)
+	if r.settings.materials != nil && (with_things(r.settings) || with_crowd(r.settings)) do materials_frame(r.settings.materials, r, sun_height)
 	if with_crowd(r.settings) {
+		crowd_materials(r)
 		crowd_update(r, camera.position, past.eye)
 		crowd_look(r, view.planes)
 	}
@@ -455,13 +461,32 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	targets := [2]gpu.Texture{r.lighting.normals, t.moved}
 	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = targets[:t.moving ? 2 : 1])
 	// What the models hide of the ground need not be drawn.
-	if with_things(r.settings) do things_draw(r, &r.things.view, r.things.solid, frame, {}, t.moving)
-	if with_crowd(r.settings) do crowd_draw(r, r.crowd.picture, r.crowd.solid, r.crowd.fading, frame)
+	if with_things(r.settings) do things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {})
+	if with_crowd(r.settings) do crowd_draw(r, r.crowd.picture, t.moving ? .Crowd_Moving : .Crowd_Solid, r.crowd.solid, r.crowd.fading, frame)
 	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.holes, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.solid, frame)
 	gpu.end_render()
 	if crowd_asks_depth(r) do crowd_draw_late(r, view.planes, frame, targets[:t.moving ? 2 : 1])
+	r.lighting.special = has_special(r)
+	if r.lighting.special {
+		// Last, so that hardly anything of it is drawn over. What the others cannot say goes into two more targets.
+		l := &r.lighting
+		fit(&l.extra, "special surfaces", r.scene.desc.width, r.scene.desc.height, SPECIAL, {.Sampled, .Target})
+		fit(&l.glow, "special surfaces", r.scene.desc.width, r.scene.desc.height, SPECIAL, {.Sampled, .Target})
+		more := [4]gpu.Texture{l.normals, t.moved, l.extra, l.glow}
+		if !t.moving do more = {l.normals, l.extra, l.glow, {}}
+		gpu.begin_render("special surfaces", l.colors, r.depth, more_colors = more[:t.moving ? 4 : 3], keep = t.moving ? 3 : 2)
+		if with_things(r.settings) do things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {}, special = true)
+		if with_crowd(r.settings) {
+			pass: material.Pass = t.moving ? .Crowd_Moving : .Crowd_Solid
+			crowd_draw(r, r.crowd.picture, pass, r.crowd.solid, r.crowd.fading, frame, special = true)
+			if crowd_asks_depth(r) do crowd_draw(r, r.crowd.late, pass, r.crowd.solid, r.crowd.fading, frame, special = true)
+		}
+		gpu.end_render()
+	}
+	if with_things(r.settings) do decals_draw(r, view.planes, frame, camera.position)
+	// After the special surfaces, which read what was chosen of the crowd as well.
 	if with_crowd(r.settings) do gpu.mark_drawn()
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
 	if with_pyramid(r.settings) do occlusion_draw(r, frame)
@@ -482,6 +507,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		gpu.end_compute()
 	}
 	lighting_draw(r, frame, air, shadows, camera.position)
+	if with_things(r.settings) && r.settings.materials != nil && r.settings.outdoors && r.debug == .None do things_draw_glass(r, frame)
 	if r.settings.weather && r.debug == .None do lightning_draw(&r.lightning, r, frame, camera.position)
 
 	picture := r.scene

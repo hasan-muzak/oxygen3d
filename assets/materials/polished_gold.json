@@ -1,0 +1,11 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Color", "kind": "Color_Parameter", "at": [0, 0], "in": {"Value": [1, 0.78, 0.34]}},
+		{"name": "Roughness", "kind": "Number_Parameter", "at": [0, 112], "set": {"Low": "0", "High": "1"}, "in": {"Value": 0.12}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 224], "set": {"Octaves": "4"}, "in": {"Scale": 5}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 0], "in": {"A": "noise_1.Out", "B": 0.06}},
+		{"name": "add_1", "kind": "Add", "at": [460, 0], "in": {"A": "Roughness.Out", "B": "multiply_1.Out"}},
+		{"name": "out", "kind": "Output", "at": [690, 0], "in": {"Base_Color": "Color.Out", "Metallic": 1, "Roughness": "add_1.Out"}}
+	]
+}

@@ -1,0 +1,20 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "uv", "kind": "UV", "at": [0, 0]},
+		{"name": "split", "kind": "Split", "at": [230, 0], "in": {"A": "uv.Out"}},
+		{"name": "Stripes", "kind": "Number_Parameter", "at": [230, 160], "in": {"Value": 5}},
+		{"name": "along", "kind": "Add", "at": [460, 0], "in": {"A": "split.X", "B": "split.Y"}},
+		{"name": "many", "kind": "Multiply", "at": [690, 0], "in": {"A": "along.Out", "B": "Stripes.Out"}},
+		{"name": "part", "kind": "Fraction", "at": [920, 0], "in": {"A": "many.Out"}},
+		{"name": "stripe", "kind": "Step", "at": [1150, 0], "in": {"Edge": 0.5, "A": "part.Out"}},
+		{"name": "Color", "kind": "Color_Parameter", "at": [920, 160], "in": {"Value": [0.8, 0.55, 0.03]}},
+		{"name": "Second", "kind": "Color_Parameter", "at": [920, 300], "in": {"Value": [0.02, 0.02, 0.02]}},
+		{"name": "paint", "kind": "Lerp", "at": [1380, 0], "in": {"A": "Color.Out", "B": "Second.Out", "Share": "stripe.Out"}},
+		{"name": "noise", "kind": "Noise", "at": [230, 420], "set": {"Octaves": "5"}, "in": {"Scale": 6}},
+		{"name": "Wear", "kind": "Number_Parameter", "at": [230, 560], "set": {"Low": "0", "High": "1"}, "in": {"Value": 0.4}},
+		{"name": "soft", "kind": "Add", "at": [460, 560], "in": {"A": "Wear.Out", "B": 0.05}},
+		{"name": "left", "kind": "Smoothstep", "at": [690, 420], "in": {"From": "Wear.Out", "To": "soft.Out", "A": "noise.Out"}},
+		{"name": "out", "kind": "Output", "at": [1610, 0], "set": {"Model": "Decal"}, "in": {"Base_Color": "paint.Out", "Roughness": 0.45, "Opacity": "left.Out"}}
+	]
+}

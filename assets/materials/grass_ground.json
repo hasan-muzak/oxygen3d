@@ -1,0 +1,18 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "box_look_1", "kind": "Box_Look", "at": [0, 0], "set": {"Way": "Hexagons", "Space": "Object"}, "in": {"Size": 1.6}},
+		{"name": "grass", "kind": "Pictures", "at": [230, 0], "set": {"Folder": "assets/ground/meadow"}, "in": {"Look": "box_look_1.Look", "Bump": 1}},
+		{"name": "box_look_2", "kind": "Box_Look", "at": [0, 112], "set": {"Way": "Hexagons", "Space": "Object"}, "in": {"Size": 1.9}},
+		{"name": "straw", "kind": "Pictures", "at": [230, 112], "set": {"Folder": "assets/ground/dry_grass"}, "in": {"Look": "box_look_2.Look", "Bump": 1}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 224], "set": {"Octaves": "4"}, "in": {"Scale": 0.9}},
+		{"name": "Dry", "kind": "Number_Parameter", "at": [0, 336], "set": {"Low": "0", "High": "1"}, "in": {"Value": 0.4}},
+		{"name": "green", "kind": "Surface", "at": [460, 0], "in": {"Base_Color": "grass.Color", "Roughness": "grass.Roughness", "Normal": "grass.Bump", "Occlusion": "grass.Occlusion", "Height": "grass.Height"}},
+		{"name": "brown", "kind": "Surface", "at": [460, 190], "in": {"Base_Color": "straw.Color", "Roughness": "straw.Roughness", "Normal": "straw.Bump", "Occlusion": "straw.Occlusion", "Height": "straw.Height"}},
+		{"name": "subtract_1", "kind": "Subtract", "at": [230, 224], "in": {"A": "Dry.Out", "B": 0.5}},
+		{"name": "add_1", "kind": "Add", "at": [460, 380], "in": {"A": "noise_1.Out", "B": "subtract_1.Out"}},
+		{"name": "smoothstep_1", "kind": "Smoothstep", "at": [690, 0], "in": {"From": 0.35, "To": 0.65, "A": "add_1.Out"}},
+		{"name": "mix_surfaces_1", "kind": "Mix_Surfaces", "at": [920, 0], "set": {"Heights": "On"}, "in": {"A": "green.Surface", "B": "brown.Surface", "Share": "smoothstep_1.Out"}},
+		{"name": "out", "kind": "Output", "at": [1150, 0], "in": {"Surface": "mix_surfaces_1.Surface"}}
+	]
+}

@@ -1,0 +1,11 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "noise_1", "kind": "Noise", "at": [0, 0], "set": {"Octaves": "3"}, "in": {"Scale": 2}},
+		{"name": "Color", "kind": "Color_Parameter", "at": [0, 112], "in": {"Value": [0.78, 0.77, 0.73]}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [230, 0], "in": {"A": 0.02, "B": 0.07, "Share": "noise_1.Out"}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 138], "in": {"A": "noise_1.Out", "B": 0.002}},
+		{"name": "bump_from_height_1", "kind": "Bump_From_Height", "at": [460, 0], "in": {"Height": "multiply_1.Out", "Strength": 1}},
+		{"name": "out", "kind": "Output", "at": [690, 0], "set": {"Model": "Clear_Coat"}, "in": {"Base_Color": "Color.Out", "Roughness": 0.45, "Clear_Coat": 1, "Clear_Coat_Roughness": "lerp_1.Out", "Normal": "bump_from_height_1.Bump"}}
+	]
+}

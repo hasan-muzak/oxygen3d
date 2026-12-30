@@ -1,0 +1,25 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "object_place_1", "kind": "Object_Place", "at": [0, 0]},
+		{"name": "curl_1", "kind": "Curl", "at": [0, 112], "in": {"Scale": 1.3}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [230, 0], "in": {"A": "curl_1.Out", "B": 0.09}},
+		{"name": "add_1", "kind": "Add", "at": [460, 0], "in": {"A": "object_place_1.Out", "B": "multiply_1.Out"}},
+		{"name": "noise_1", "kind": "Noise", "at": [690, 0], "set": {"Kind": "Ridged", "Octaves": "5"}, "in": {"Place": "add_1.Out", "Scale": 1.5}},
+		{"name": "noise_2", "kind": "Noise", "at": [690, 112], "set": {"Kind": "Ridged", "Octaves": "4"}, "in": {"Place": "add_1.Out", "Scale": 5}},
+		{"name": "noise_3", "kind": "Noise", "at": [0, 224], "set": {"Octaves": "4"}, "in": {"Scale": 1.5}},
+		{"name": "smoothstep_1", "kind": "Smoothstep", "at": [920, 0], "in": {"From": 0.62, "To": 0.95, "A": "noise_1.Out"}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [1150, 0], "in": {"A": "smoothstep_1.Out", "B": 0.8}},
+		{"name": "smoothstep_2", "kind": "Smoothstep", "at": [920, 138], "in": {"From": 0.72, "To": 1, "A": "noise_2.Out"}},
+		{"name": "multiply_3", "kind": "Multiply", "at": [1150, 112], "in": {"A": "smoothstep_2.Out", "B": 0.3}},
+		{"name": "add_2", "kind": "Add", "at": [1380, 0], "in": {"A": "multiply_2.Out", "B": "multiply_3.Out"}},
+		{"name": "saturate_1", "kind": "Saturate", "at": [1610, 0], "in": {"A": "add_2.Out"}},
+		{"name": "Color", "kind": "Color_Parameter", "at": [0, 336], "in": {"Value": [0.84, 0.82, 0.78]}},
+		{"name": "Veins", "kind": "Color_Parameter", "at": [0, 448], "in": {"Value": [0.22, 0.23, 0.25]}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [1840, 0], "in": {"A": "Color.Out", "B": "Veins.Out", "Share": "saturate_1.Out"}},
+		{"name": "lerp_2", "kind": "Lerp", "at": [230, 112], "in": {"A": 0.86, "B": 1.06, "Share": "noise_3.Out"}},
+		{"name": "multiply_4", "kind": "Multiply", "at": [2070, 0], "in": {"A": "lerp_1.Out", "B": "lerp_2.Out"}},
+		{"name": "lerp_3", "kind": "Lerp", "at": [1840, 138], "in": {"A": 0.12, "B": 0.22, "Share": "saturate_1.Out"}},
+		{"name": "out", "kind": "Output", "at": [2300, 0], "set": {"Model": "Subsurface"}, "in": {"Base_Color": "multiply_4.Out", "Roughness": "lerp_3.Out", "Subsurface_Color": [0.35, 0.3, 0.24], "Thickness": 1}}
+	]
+}

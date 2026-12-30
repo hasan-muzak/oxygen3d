@@ -6,6 +6,8 @@ import "../gpu"
 import "../profile"
 import "../render"
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:mem"
 import "core:strings"
 import mu "vendor:microui"
@@ -14,7 +16,7 @@ MAX_RECTS :: 16384
 
 @(private)
 Rect :: struct {
-	area, uv, color: [4]f32,
+	area, uv, color, more: [4]f32, // more: x a kind, y its width or layer; see shaders/overlay.slang
 }
 
 // A feature the user can switch while the program runs.
@@ -27,6 +29,7 @@ Overlay :: struct {
 	ui:       mu.Context,
 	pipeline: gpu.Render_Pipeline,
 	atlas:    gpu.Texture,
+	blank:    gpu.Texture, // stands for pictures of nodes as long as there are none
 	rects:    [dynamic]Rect,
 	scale:    f32, // pixels per interface unit
 	visible:  bool,
@@ -35,6 +38,8 @@ Overlay :: struct {
 	message:  string,
 	outdoors: Outdoors_Panel,
 	picture:  Picture_Panel,
+	editor:   Material_Editor,
+	items:    [dynamic]Item, // what the interface has no commands for
 
 	// Tables are refreshed a few times per second so they can be read.
 	rows:     []profile.Row,
@@ -66,6 +71,7 @@ init :: proc(o: ^Overlay, scale: f32) -> bool {
 		label = "overlay font", width = mu.DEFAULT_ATLAS_WIDTH, height = mu.DEFAULT_ATLAS_HEIGHT,
 		format = .R8, usage = {.Sampled}, cpu_read = true,
 	})
+	o.blank = gpu.create_texture({label = "overlay font", width = 1, height = 1, layers = 1, format = .BGRA8, usage = {.Sampled}})
 	gpu.write_texture(o.atlas, mu.default_atlas_alpha[:], 1)
 	o.pipeline = gpu.create_render_pipeline({
 		shader = "overlay", vertex = "vertex_main", fragment = "fragment_main", color = .BGRA8, blend = .Alpha,
@@ -73,13 +79,22 @@ init :: proc(o: ^Overlay, scale: f32) -> bool {
 	return true
 }
 
+destroy :: proc(o: ^Overlay) {
+	destroy_editor(&o.editor)
+	gpu.destroy_texture(&o.atlas)
+	gpu.destroy_texture(&o.blank)
+	gpu.destroy_render_pipeline(&o.pipeline)
+	mem.dynamic_arena_destroy(&o.arena)
+}
+
 PROFILER_TITLE :: "Profiler   F1 hide   F2 freeze   F3 save trace"
 OUTDOORS_TITLE :: "Outdoors   F5 hide"
 PICTURE_TITLE  :: "Picture   F6 hide"
+EDITOR_TITLE   :: "Materials   F8 hide"
 
 // Whether any panel is on the screen, so the pointer is needed.
 any_panel :: proc(o: ^Overlay) -> bool {
-	return o.visible || o.outdoors.visible || o.picture.visible
+	return o.visible || o.outdoors.visible || o.picture.visible || o.editor.visible
 }
 
 // Whether a panel lies under a place, which then gets the mouse instead of the game. Asks for the areas themselves:
@@ -89,7 +104,7 @@ wants_mouse :: proc(o: ^Overlay, x, y: i32) -> bool {
 	panels := [?]struct {
 		visible: bool,
 		title:   string,
-	}{{o.visible, PROFILER_TITLE}, {o.outdoors.visible, OUTDOORS_TITLE}, {o.picture.visible, PICTURE_TITLE}}
+	}{{o.visible, PROFILER_TITLE}, {o.outdoors.visible, OUTDOORS_TITLE}, {o.picture.visible, PICTURE_TITLE}, {o.editor.visible, EDITOR_TITLE}}
 	for p in panels {
 		if !p.visible do continue
 		c := mu.get_container(&o.ui, p.title)
@@ -345,12 +360,14 @@ panel :: proc(o: ^Overlay, switches: []Switch) -> (action: Action) {
 draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []Switch) -> (action: Action) {
 	profiler := o.visible && profile.ENABLED
 	settings := o.outdoors.visible && r.settings.outdoors
-	if !profiler && !settings && !o.picture.visible do return
+	if !profiler && !settings && !o.picture.visible && !o.editor.visible do return
 	profile.zone("overlay")
+	clear(&o.items)
 	mu.begin(&o.ui)
 	if profiler do action = panel(o, switches)
 	if settings do outdoors_panel(o, &o.outdoors, r)
 	if o.picture.visible do picture_panel(o, &o.picture, r)
+	if o.editor.visible do material_editor(o, &o.editor, r)
 	mu.end(&o.ui)
 
 	clear(&o.rects)
@@ -363,6 +380,10 @@ draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []
 		case ^mu.Command_Rect:
 			push(o, clip, c.rect, mu.default_atlas[mu.DEFAULT_ATLAS_WHITE], c.color, true)
 		case ^mu.Command_Icon:
+			if int(c.id) >= FIRST_ITEM {
+				push_item(o, clip, &o.items[int(c.id) - FIRST_ITEM])
+				continue
+			}
 			src := mu.default_atlas[int(c.id)]
 			push(o, clip, {c.rect.x + (c.rect.w - src.w) / 2, c.rect.y + (c.rect.h - src.h) / 2, src.w, src.h}, src, c.color, false)
 		case ^mu.Command_Text:
@@ -380,7 +401,7 @@ draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []
 	gpu.begin_render("overlay", target, load = .Keep)
 	gpu.draw(o.pipeline, {
 		buffers  = {gpu.upload(&size), gpu.upload_slice(o.rects[:])},
-		textures = {o.atlas},
+		textures = {o.atlas, o.editor.large.native != nil ? o.editor.large : o.atlas, o.editor.small.native != nil ? o.editor.small : o.blank},
 	}, 6, len(o.rects))
 	gpu.end_render()
 	return
@@ -404,6 +425,80 @@ push :: proc(o: ^Overlay, clip: [4]f32, r, src: mu.Rect, color: mu.Color, solid:
 		uv    = uv,
 		color = {f32(color.r), f32(color.g), f32(color.b), f32(color.a)} / 255,
 	})
+}
+
+// Something that the interface has no command for. It goes through it as an icon with a number above all real ones, so it
+// is cut off and covered like everything else.
+@(private)
+Item :: struct {
+	kind:  enum u8 { Wire, Text, Large, Small },
+	a, b:  [2]f32, // both ends of a wire, or two corners
+	width: f32, // of a wire, or the size of a text
+	layer: int,
+	text:  string,
+	color: mu.Color,
+}
+
+@(private)
+FIRST_ITEM :: 1000
+
+@(private)
+add_item :: proc(o: ^Overlay, item: Item) {
+	low, high := linalg.min(item.a, item.b), linalg.max(item.a, item.b)
+	if item.kind == .Wire {
+		// It leaves and arrives level, so it may reach beyond its ends.
+		low -= {wire_bow(item.a, item.b), 4}
+		high += {wire_bow(item.a, item.b), 4}
+	}
+	append(&o.items, item)
+	mu.draw_icon(&o.ui, mu.Icon(FIRST_ITEM + len(o.items) - 1), {i32(low.x), i32(low.y), i32(high.x - low.x) + 1, i32(high.y - low.y) + 1}, item.color)
+}
+
+@(private)
+wire_bow :: proc(a, b: [2]f32) -> f32 { return clamp(abs(b.x - a.x) * 0.5, 20, 120) }
+
+@(private)
+push_item :: proc(o: ^Overlay, clip: [4]f32, item: ^Item) {
+	color := [4]f32{f32(item.color.r), f32(item.color.g), f32(item.color.b), f32(item.color.a)} / 255
+	// `uv` belongs to the whole area and is cut like it.
+	part :: proc(o: ^Overlay, clip, area, uv, color, more: [4]f32) {
+		low, high := linalg.max(area.xy, clip.xy), linalg.min(area.xy + area.zw, clip.zw)
+		if len(o.rects) >= MAX_RECTS || high.x <= low.x || high.y <= low.y do return
+		step := uv.zw / area.zw
+		from, wide := low * o.scale, (high - low) * o.scale
+		at, room := uv.xy + (low - area.xy) * step, (high - low) * step
+		append(&o.rects, Rect{area = {from.x, from.y, wide.x, wide.y}, uv = {at.x, at.y, room.x, room.y}, color = color, more = more})
+	}
+	switch item.kind {
+	case .Wire:
+		STEPS :: 14
+		bow := [2]f32{wire_bow(item.a, item.b), 0}
+		before := item.a
+		for i in 1 ..= STEPS {
+			t := f32(i) / STEPS
+			u := 1 - t
+			p := u * u * u * item.a + 3 * u * u * t * (item.a + bow) + 3 * u * t * t * (item.b - bow) + t * t * t * item.b
+			low := linalg.max(linalg.min(before, p) - item.width - 1, clip.xy)
+			high := linalg.min(linalg.max(before, p) + item.width + 1, clip.zw)
+			if len(o.rects) < MAX_RECTS && high.x > low.x && high.y > low.y {
+				s := o.scale
+				append(&o.rects, Rect{area = {low.x, low.y, high.x - low.x, high.y - low.y} * s, uv = {before.x, before.y, p.x, p.y} * s, color = color, more = {1, item.width * s, 0, 0}})
+			}
+			before = p
+		}
+	case .Text:
+		// On whole pixels, or letters in their own size would be blurred.
+		x, y := math.round(item.a.x * o.scale) / o.scale, math.round(item.a.y * o.scale) / o.scale
+		for ch in transmute([]u8)item.text {
+			if ch & 0xc0 == 0x80 do continue
+			src := mu.default_atlas[mu.DEFAULT_ATLAS_FONT + min(int(ch), 127)]
+			w, h := f32(src.w), f32(src.h)
+			part(o, clip, {x, y, w * item.width, h * item.width}, {f32(src.x), f32(src.y), w, h}, color, {2, 0, 0, 0})
+			x += w * item.width
+		}
+	case .Large: part(o, clip, {item.a.x, item.a.y, item.b.x - item.a.x, item.b.y - item.a.y}, {0, 0, 1, 1}, color, {3, 0, 0, 0})
+	case .Small: part(o, clip, {item.a.x, item.a.y, item.b.x - item.a.x, item.b.y - item.a.y}, {0, 0, 1, 1}, color, {4, f32(item.layer), 0, 0})
+	}
 }
 
 set_message :: proc(o: ^Overlay, text: string) {
