@@ -112,3 +112,20 @@ load :: proc(path: string) -> (l: ^Landscape, problem: string) {
 	ok = true
 	return
 }
+
+// How wide the landscape in a file is, in metres, without reading all of it. 0 when it is none.
+width_in_file :: proc(path: string) -> f64 {
+	f, err := os.open(path)
+	if err != nil do return 0
+	defer os.close(f)
+	// Both kinds of files begin alike: a sign, a version, the size, one more number, the spacing.
+	head: struct #packed {
+		magic, version, size, more: u32,
+		spacing:                    f64,
+	}
+	#assert(offset_of(Head, spacing) == 16 && offset_of(Store_Head, spacing) == 16)
+	n, _ := os.read_at(f, mem.ptr_to_bytes(&head), 0)
+	if n != size_of(head) || head.magic != MAGIC && head.magic != STORE_MAGIC do return 0
+	width := f64(head.size) * head.spacing
+	return width > 0 && width < 1e7 ? width : 0
+}

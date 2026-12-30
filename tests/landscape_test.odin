@@ -422,6 +422,7 @@ landscapes_survive_a_file :: proc(t: ^testing.T) {
 	defer os.remove(path)
 	problem := landscape.save(l, path)
 	if !testing.expect(t, problem == "", problem) do return
+	testing.expect(t, landscape.width_in_file(path) == f64(l.size) * l.spacing, "the head of the file tells another width")
 	k, wrong := landscape.load(path)
 	if !testing.expect(t, wrong == "", wrong) do return
 	defer landscape.destroy(k)
@@ -617,6 +618,7 @@ large_landscapes_come_from_files :: proc(t: ^testing.T) {
 	defer os.remove(path)
 	problem := landscape.store(&made, path)
 	if !testing.expect(t, problem == "", problem) do return
+	testing.expect(t, landscape.width_in_file(path) == f64(l.size) * l.spacing, "the head of the store tells another width")
 	read, wrong := landscape.open_source(path)
 	if !testing.expect(t, wrong == "", wrong) do return
 	N :: 200

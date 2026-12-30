@@ -9,8 +9,11 @@ import "core:time"
 
 with_landscape :: proc(o: Options) -> bool { return o.landscape > 0 || o.landscape_file != "" }
 
-// In metres. That of a file is known only once it is read; until then the usual width finds a place for it.
-landscape_width :: proc(o: Options) -> f64 { return o.landscape_size > 0 ? o.landscape_size * 1000 : 8000 }
+// In metres. It decides which plain of the planet the landscape lies on, so a file has to say it before it is read.
+landscape_width :: proc(o: Options) -> f64 {
+	if o.landscape_file != "" do if width := landscape.width_in_file(o.landscape_file); width > 0 do return width
+	return o.landscape_size > 0 ? o.landscape_size * 1000 : 8000
+}
 
 make_landscape :: proc(o: Options, maps: ^render.Maps) -> (shown: ^render.Shown_Landscape, problem: string) {
 	size := landscape_width(o)
