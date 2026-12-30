@@ -113,6 +113,7 @@ struct Varyings {
 Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     uint2 chosen = list[state[OFFSETS + draw[0].bucket] + instance];
     Instance o = instances[chosen.x];
+    o.place.w *= grown_of(chosen.y);
     Vertex v = vertices[vertex];
     float4 turn = unpack_turn(o.turn);
     float3 foot = centers[chosen.x / CELL_SPOTS].xyz + o.place.xyz;

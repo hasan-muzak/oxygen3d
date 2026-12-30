@@ -11,6 +11,7 @@ Branch `vegetation`, from `texture-streaming-2`. "Done" means there is code in u
 | What grows where, from the layers of the ground: `"grass"` in `assets/ground/material.json` | `engine/render/material.odin` | pictures; wrong numbers are refused, without a test yet |
 | One field of gusts for grass, trees and the material node `wind_bend` | `shaders/wind.slang` | `grass_remembers_the_wind` for grass; trees and materials only by the tests they had before |
 | Movement by the wind for the filters over time | `shaders/grass.slang` | the same test compares the wind of two frames; ghosts were not measured |
+| Trees, bushes and stones are never half transparent: with distance the last ones get smaller instead. Before, one in twelve was a ghost even beside the camera | `shaders/scatter_select.slang` | `plants_are_never_ghosts`: 712 of 5519 before, 0 of 5784 now |
 | Wetness and snow | come from the lighting, as for every leaf | not looked at yet |
 
 Off by default; `--blades` or the switch "grass" turns it on.
@@ -34,6 +35,11 @@ Making the blades takes 0.5 ms of that. Grass holds 18.5 MB. The trees are compu
 
 ## Not started
 
-Interaction (bending, trampling, recovery), impostors and their baking, wind for separate branches, species with presets and seasons, distribution by ecology,
+Impostors and their baking, wind for separate branches, species with presets and seasons, distribution by ecology,
 persistent changes and streaming of them, painting plants in the editor, the vegetation part of F6 and its debug views, the stress tests
 (1M and 5M blades, 10k to 100k trees, 1440p and 4K).
+
+## Put off on purpose
+
+- Grass that bends where something touches it: until there are physics and scripts. A first version that passes its test is on the branch `grass-interaction`.
+- Collision with trees, felling them: the same. The engine has no physics yet.

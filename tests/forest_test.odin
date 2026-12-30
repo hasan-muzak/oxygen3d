@@ -6,7 +6,9 @@ import "../engine/planet"
 import "../engine/render"
 import "base:runtime"
 import "core:math"
+import "core:log"
 import "core:math/linalg"
+import "core:mem"
 import "core:testing"
 
 @(test)
@@ -87,4 +89,34 @@ plants_chosen_early_are_the_same :: proc(t: ^testing.T) {
 		for x, i in a do if x != b[i] do wrong += 1
 		testing.expectf(t, wrong == 0, "round %d: %d bytes of the depth differ", round, wrong)
 	}
+}
+
+// Nothing stands there half transparent. Whatever is seen is there as a whole, or two levels of detail share its pixels between them.
+@(test)
+plants_are_never_ghosts :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	models, problem := forest.make_models({trees = 3000, grass = 30_000, rocks = 300, tree_reach = 500, triangles = 2000}, dry_place(9))
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.destroy_models(&models)
+	s: Stage
+	settings := clear_air(nil)
+	settings.weather, settings.models, settings.scatter = false, &models, true
+	if !testing.expect(t, stage_start(&s, settings, 480, 270, .Clear)) do return
+	defer stage_end(&s)
+	stage_settle(&s)
+	gpu.wait_idle()
+	v := s.r.scatter.view
+	state := gpu.fetch_buffer(v.state, v.state.size)
+	defer delete(state)
+	total := int(mem.slice_data_cast([]u32, state)[3 * 256])
+	list := gpu.fetch_buffer(v.list, v.list.size)
+	defer delete(list)
+	shown := make(map[u32]int)
+	defer delete(shown)
+	for x in mem.slice_data_cast([][2]u32, list)[:total] do shown[x[0]] += int(x[1] & 255)
+	ghosts := 0
+	for _, much in shown do ghosts += int(much < 253)
+	log.infof("%d of %d plants are partly transparent", ghosts, len(shown))
+	testing.expect(t, len(shown) > 100 && ghosts == 0)
 }

@@ -102,7 +102,7 @@ wet_ground_mirrors_the_picture :: proc(t: ^testing.T) {
 	W, H :: 960, 540
 	pictures: [3][][4]u8
 	defer for p in pictures do delete(p)
-	mask: [][4]u8 // roughness
+	mask: []bool // where puddles are
 	defer delete(mask)
 	place: render.Camera
 	for steps, i in ([3]int{0, 48, 256}) {
@@ -111,48 +111,61 @@ wet_ground_mirrors_the_picture :: proc(t: ^testing.T) {
 		if !testing.expect(t, stage_start(&s, settings, W, H, .Clear, rough = 1)) do return
 		defer stage_end(&s)
 		s.r.env.weather.fixed_ground, s.r.env.weather.wet = true, 1
-		smooth_of :: proc(p: [][4]u8) -> (n: int) {
-			for x in p do if x[1] < 40 && x[1] > 0 do n += 1
-			return
+		// Smooth ground. The edges of trees against the sky, which has no roughness, look the same but for the sky beside them.
+		puddles_of :: proc(p: [][4]u8) -> []bool {
+			out := make([]bool, len(p))
+			for y in 4 ..< H - 4 do next: for x in 4 ..< W - 4 {
+				if p[y * W + x][1] >= 110 do continue
+				for v in -4 ..= 4 do for u in -4 ..= 4 do if p[(y + v) * W + x + u][1] == 0 do continue next
+				out[y * W + x] = true
+			}
+			return out
 		}
 		if i == 0 {
-			// Puddles stand in few places: walk around and look for the most of them.
-			best := -1
+			// Puddles stand in few places. From this one, plants stand behind them, so there is something to mirror. A search for the
+			// most puddles found another place whenever plants changed a little, and there they mirrored only the sky.
 			ground := render.make_ground(settings)
-			start := s.camera.position
-			for k in 0 ..< 24 {
-				up := s.place
-				east := [3]f64{-up.y, up.x, 0}
-				at := start + east * f64(k * 25)
-				length := math.sqrt(at.x * at.x + at.y * at.y + at.z * at.z)
-				d := at / length
-				s.camera.position = d * (render.EARTH_RADIUS + render.surface_height(&ground, d * render.EARTH_RADIUS) + 1.7)
-				stage_look(&s, f64(k) * 75, -8)
-				stage_settle(&s)
-				seen := stage_view(&s, .Roughness)
-				defer delete(seen)
-				if n := smooth_of(seen); n > best do best, place = n, s.camera
-			}
-			log.infof("%.1f%% of the picture is puddles", f64(best) / (W * H) * 100)
+			up := s.place
+			at := s.camera.position + [3]f64{-up.y, up.x, 0} * (9 * 25)
+			d := at / math.sqrt(at.x * at.x + at.y * at.y + at.z * at.z)
+			s.camera.position = d * (render.EARTH_RADIUS + render.surface_height(&ground, d * render.EARTH_RADIUS) + 1.7)
+			stage_look(&s, 9 * 75, -8)
+			stage_settle(&s)
+			place = s.camera
+			seen := stage_view(&s, .Roughness)
+			defer delete(seen)
+			mask = puddles_of(seen)
+			share := 0.0
+			for m in mask do share += m ? 1.0 / (W * H) : 0
+			log.infof("%.1f%% of the picture is puddles", share * 100)
+			testing.expect(t, share > 0.002, "no puddles to look at")
 		}
 		s.camera = place
 		stage_settle(&s)
-		if i == 0 do mask = stage_view(&s, .Roughness)
 		stage_draw(&s, 60, 0)
 		pictures[i] = stage_picture(&s)
 		save_ppm(&s, pictures[i], i == 0 ? "mirror_off" : i == 1 ? "mirror_on" : "mirror_far")
 	}
-	in_puddles :: proc(mask, a, b: [][4]u8) -> f64 {
-		sum, n := 0.0, 0
-		for m, i in mask do if m[1] < 40 && m[1] > 0 {
-			for c in 0 ..< 3 do sum += (f64(a[i][c]) - f64(b[i][c])) * (f64(a[i][c]) - f64(b[i][c]))
-			n += 3
+	// How alike they are there, and which share of the pixels anybody can see change. The first alone says little about whether something is
+	// mirrored: noise anywhere in it counts, and calm puddles beside a mirroring one hide it.
+	in_puddles :: proc(mask: []bool, a, b: [][4]u8) -> (alike, changed: f64) {
+		sum, n, many := 0.0, 0, 0
+		for m, i in mask do if m {
+			most := 0
+			for c in 0 ..< 3 {
+				d := int(a[i][c]) - int(b[i][c])
+				sum += f64(d * d)
+				most = max(most, abs(d))
+			}
+			many += int(most > 8)
+			n += 1
 		}
-		return 10 * math.log10(255 * 255 / max(sum / f64(max(n, 1)), 1e-6))
+		return 10 * math.log10(255 * 255 / max(sum / f64(max(n, 1) * 3), 1e-6)), f64(many) / f64(max(n, 1))
 	}
-	with, enough := in_puddles(mask, pictures[0], pictures[1]), in_puddles(mask, pictures[1], pictures[2])
-	log.infof("in puddles: %.1f dB against no rays, %.1f dB against 256 steps", with, enough)
-	testing.expect(t, with < 41, "nothing is mirrored")
+	with, mirrored := in_puddles(mask, pictures[0], pictures[1])
+	enough, unlike := in_puddles(mask, pictures[1], pictures[2])
+	log.infof("in puddles: %.1f dB against no rays, %.1f%% changed; %.1f dB against 256 steps, %.2f%% changed", with, mirrored * 100, enough, unlike * 100)
+	testing.expect(t, mirrored > 0.1 && unlike < 0.01, "nothing is mirrored")
 	testing.expect(t, enough > 45, "rays end too early")
 }
 

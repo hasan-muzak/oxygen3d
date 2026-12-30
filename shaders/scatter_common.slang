@@ -76,9 +76,11 @@ float random_of(uint info) {
     return float(info >> 8) / 16777216.0;
 }
 
-// An instance chosen for a view: its number and how much of it shows. Two levels
+// An instance chosen for a view: its number, how much of it shows, and how much of its size it has. Two levels
 // of detail that change over cover each other's holes.
-uint pack_fade(float fade, bool holes) {
-    return uint(saturate(fade) * 255 + 0.5) | (holes ? 256u : 0u);
+uint pack_fade(float fade, bool holes, float grown) {
+    return uint(saturate(fade) * 255 + 0.5) | (holes ? 256u : 0u) | uint(saturate(grown) * 127 + 0.5) << 9;
 }
+
+float grown_of(uint fade) { return float(fade >> 9 & 127u) / 127; }
 #endif
