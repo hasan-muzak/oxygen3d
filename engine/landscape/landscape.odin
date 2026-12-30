@@ -50,6 +50,7 @@ Landscape :: struct {
 	layers:  [dynamic]^Layer, // later ones lie on top
 	height:  []f32, // all of it together
 	paint:   []Paint,
+	bounds:  [][2]f32, // lowest and highest ground of each block
 	changed: Region, // since somebody last took it
 	undo:    [dynamic]Step,
 	redo:    [dynamic]Step,
@@ -63,6 +64,8 @@ make_landscape :: proc(size: int, spacing: f64, most_undo := 256 << 20) -> ^Land
 	l := new(Landscape)
 	l.size, l.spacing, l.most = size, spacing, most_undo
 	l.base, l.height, l.paint = make([]f32, size * size), make([]f32, size * size), make([]Paint, size * size)
+	blocks := (size + BLOCK - 1) / BLOCK
+	l.bounds = make([][2]f32, blocks * blocks)
 	l.changed = whole(l)
 	return l
 }
@@ -79,6 +82,7 @@ destroy :: proc(l: ^Landscape) {
 	delete(l.base)
 	delete(l.height)
 	delete(l.paint)
+	delete(l.bounds)
 	free(l)
 }
 
@@ -235,6 +239,7 @@ compose :: proc(l: ^Landscape, area: Region) {
 			}
 		}
 	}
+	find_bounds(l, r)
 	l.changed = join(l.changed, r)
 }
 

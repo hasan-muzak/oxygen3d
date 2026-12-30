@@ -4,9 +4,11 @@ import "../engine/landscape"
 import "../engine/planet"
 import "../engine/render"
 import "base:runtime"
+import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:slice"
 import "core:testing"
 import "core:time"
@@ -280,4 +282,204 @@ shaped_ground_is_made_again :: proc(t: ^testing.T) {
 	back := stage_picture(&s)
 	defer delete(back)
 	testing.expectf(t, likeness(before, back) > 45, "undone, it looks %.1f dB like before", likeness(before, back))
+}
+
+// Lines through mountains, against walking along them in tiny steps.
+@(test)
+rays_find_the_ground :: proc(t: ^testing.T) {
+	l := hilly(512)
+	defer landscape.destroy(l)
+	wide := f64(l.size - 1) * l.spacing
+	state := u32(1)
+	next :: proc(s: ^u32) -> f64 {
+		s^ = s^ * 1664525 + 1013904223
+		return f64(s^ >> 8) / f64(1 << 24)
+	}
+	hits, wrong := 0, 0
+	for _ in 0 ..< 400 {
+		from := [3]f64{(next(&state) * 1.4 - 0.2) * wide, (next(&state) * 1.4 - 0.2) * wide, 0}
+		to := [3]f64{(next(&state) * 1.4 - 0.2) * wide, (next(&state) * 1.4 - 0.2) * wide, 0}
+		from.z, to.z = 900 * next(&state), 700 * next(&state) - 100
+		share, hit := landscape.raycast(l, from, to)
+		// Every tenth of a sample.
+		n := int(linalg.length(to.xy - from.xy) / l.spacing * 10) + 1
+		slow, found := 0.0, false
+		for i in 0 ..= n {
+			p := math.lerp(from, to, f64(i) / f64(n))
+			if min(p.x, p.y) < 0 || max(p.x, p.y) > wide do continue
+			if p.z <= f64(landscape.height_at(l, p.xy)) {
+				slow, found = f64(i) / f64(n), true
+				break
+			}
+		}
+		hits += int(hit)
+		// The slow way may miss a peak it steps over, but never finds one earlier.
+		if found && (!hit || share > slow + 1e-6) do wrong += 1
+		if hit {
+			p := math.lerp(from, to, share)
+			if p.z > f64(landscape.height_at(l, p.xy)) + 0.01 do wrong += 1
+			if found && slow - share > 3 / f64(n) {
+				// Then it must really be under the ground a little farther on.
+				q := math.lerp(from, to, share + 1e-7)
+				if q.z > f64(landscape.height_at(l, q.xy)) + 0.01 do wrong += 1
+			}
+		}
+	}
+	testing.expectf(t, wrong == 0, "%d of 400 lines are wrong", wrong)
+	testing.expectf(t, hits > 100 && hits < 400, "%d of 400 lines hit", hits)
+	start := time.tick_now()
+	sum: f64
+	for i in 0 ..< 10_000 {
+		s, _ := landscape.raycast(l, {0, f64(i % 500) * 4, 1500}, {wide, wide - f64(i % 500) * 4, 0})
+		sum += s
+	}
+	log.infof("a line takes %.2f microseconds, over %.0f m on average", time.duration_microseconds(time.tick_since(start)) / 10_000, sum / 10_000 * wide)
+}
+
+// Straight up after a stroke, lines must know the new ground.
+@(test)
+rays_know_new_hills :: proc(t: ^testing.T) {
+	l := landscape.make_landscape(256, 4)
+	defer landscape.destroy(l)
+	landscape.compose(l, landscape.whole(l))
+	_, before := landscape.raycast(l, {0, 512, 10}, {1000, 512, 10})
+	b := landscape.DEFAULT_BRUSH
+	b.radius, b.strength, b.tool, b.step = 80, 1, .Stamp, 40
+	layer := landscape.add_layer(l, "hill")
+	s := landscape.start_stroke(l, layer, b, {500, 512})
+	landscape.finish_stroke(l, &s)
+	share, after := landscape.raycast(l, {0, 512, 10}, {1000, 512, 10})
+	testing.expect(t, !before && after)
+	testing.expectf(t, share > 0.4 && share < 0.5, "it meets the hill at %.0f m", share * 1000)
+}
+
+@(test)
+roads_are_flat_and_rivers_fall :: proc(t: ^testing.T) {
+	l := hilly(512)
+	defer landscape.destroy(l)
+	before := slice.clone(l.height)
+	defer delete(before)
+	road := landscape.add_layer(l, "road")
+	points := []landscape.Path_Point{{at = {200, 300}}, {at = {800, 700}}, {at = {1300, 600}}, {at = {1800, 1500}}}
+	landscape.lay_path(l, road, {points = points, width = 24, side = 40, paint = 3})
+	for p in points[1:3] {
+		// Across the road, whichever way it runs, the flat part has hardly any slope sideways.
+		testing.expectf(t, landscape.slope_at(l, p.at) < 25, "%.0f degrees on the road", landscape.slope_at(l, p.at))
+		k := int(p.at.y / 4) * l.size + int(p.at.x / 4)
+		testing.expect(t, l.paint[k] == {3, 255}, "the road is not painted")
+	}
+	far := 0
+	for h, i in l.height do if h != before[i] {
+		at := [2]f64{f64(i % l.size), f64(i / l.size)} * 4
+		if at.x < 140 || at.x > 1860 do far += 1
+	}
+	testing.expect(t, far == 0, "ground far from the road has changed")
+	// Laid elsewhere, the old way is as it was.
+	landscape.lay_path(l, road, {points = {{at = {200, 1800}}, {at = {900, 1900}}}, width = 24, side = 40, paint = 3})
+	k := 700 / 4 * l.size + 800 / 4
+	testing.expect(t, l.height[k] == before[k] && l.paint[k].amount == 0, "the old road is still there")
+	landscape.undo(l)
+	testing.expect(t, l.paint[k] == {3, 255}, "the road did not come back")
+	landscape.undo(l)
+	testing.expect(t, slice.equal(before, l.height))
+
+	river := landscape.add_layer(l, "river")
+	landscape.lay_path(l, river, {points = points, width = 24, side = 40, depth = 3, falls = true})
+	raised := 0
+	for h, i in l.height do if h > before[i] + 1e-3 do raised += 1
+	testing.expectf(t, raised == 0, "a riverbed raised %d samples", raised)
+	last := math.INF_F32
+	for p in points {
+		h := landscape.height_at(l, p.at)
+		testing.expectf(t, h <= last + 0.1, "the river climbs from %.2f to %.2f m", last, h)
+		last = h
+	}
+}
+
+@(test)
+landscapes_survive_a_file :: proc(t: ^testing.T) {
+	l := hilly(300)
+	defer landscape.destroy(l)
+	a, b := landscape.add_layer(l, "hills"), landscape.add_layer(l, "Wege und Bäche")
+	landscape.set_layer(l, b, 0.7, true)
+	for tool in ([?]landscape.Tool{.Raise, .Paint}) {
+		brush := landscape.DEFAULT_BRUSH
+		brush.tool, brush.kind = tool, 4
+		s := landscape.start_stroke(l, tool == .Raise ? a : b, brush, {500, 600})
+		landscape.continue_stroke(l, &s, {800, 640})
+		landscape.finish_stroke(l, &s)
+	}
+	b.locked = true
+	path := fmt.tprintf("build/landscape_test_%d.land", os.get_pid())
+	defer os.remove(path)
+	problem := landscape.save(l, path)
+	if !testing.expect(t, problem == "", problem) do return
+	k, wrong := landscape.load(path)
+	if !testing.expect(t, wrong == "", wrong) do return
+	defer landscape.destroy(k)
+	testing.expect(t, slice.equal(l.height, k.height) && slice.equal(l.paint, k.paint) && slice.equal(l.bounds, k.bounds))
+	testing.expect(t, len(k.layers) == 2 && k.layers[1].name == "Wege und Bäche" && k.layers[1].locked && k.layers[1].opacity == 0.7)
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	// Cut off, or one bit wrong, anywhere.
+	for i in 0 ..< 8 {
+		broken := slice.clone(data, context.temp_allocator)
+		if i % 2 == 0 do broken = broken[:len(broken) * i / 8]
+		else do broken[len(broken) * i / 8] ~= 4
+		_ = os.write_entire_file(path, broken)
+		_, wrong = landscape.load(path)
+		testing.expectf(t, wrong != "", "damage %d was not noticed", i)
+	}
+}
+
+// Asked and drawn must be the same ground.
+@(test)
+ground_answers_questions :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	l := landscape.make_landscape(512, 4)
+	defer landscape.destroy(l)
+	recipe := landscape.DEFAULT_RECIPE
+	recipe.width, recipe.low = 1500, 200
+	landscape.generate(l, recipe)
+	maps: render.Maps
+	defer render.destroy_maps(&maps)
+	land, problem := render.show_landscape(&maps, l, landscape.DEFAULT_CLIMATE, dry_place(9))
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.hide_landscape(land)
+	material, wrong := render.load_material("assets/ground/material.json")
+	if !testing.expect(t, wrong == "", wrong) do return
+	defer render.destroy_material(&material)
+	settings := render.DEFAULT_SETTINGS
+	settings.maps = &maps
+	ground := render.make_ground(settings)
+	steep, rocky := 0, 0
+	for i in 0 ..< 200 {
+		at := [2]f64{f64(300 + i * 7 % 1400), f64(300 + i * 131 % 1400)}
+		foot := render.landscape_position(land, at)
+		a := render.ask_ground(land, &ground, &material, foot)
+		sum, shares: f32
+		for x in a.layers do sum += x
+		for x in a.place.biomes do shares += x
+		testing.expectf(t, abs(sum - 1) < 1e-3 && abs(shares - 1) < 1e-3, "layers make %.3f, biomes %.3f", sum, shares)
+		if a.slope > 45 {
+			steep += 1
+			rocky += int(a.layer == 4 || a.layer == 3)
+		}
+		// Straight down, and slanted.
+		up := linalg.normalize(foot)
+		top := foot + up * 3000
+		p, hit := render.raycast_ground(land, &ground, top, foot - up * 100)
+		testing.expectf(t, hit && abs(linalg.length(p) - render.EARTH_RADIUS - a.height) < 0.01, "a line down finds %.2f m, the ground is at %.2f m", linalg.length(p) - render.EARTH_RADIUS, a.height)
+		p, hit = render.raycast_ground(land, &ground, top + {900, -300, 200}, foot - up * 100)
+		if hit do testing.expectf(t, abs(linalg.length(p) - render.EARTH_RADIUS - planet.ground_height(&ground, linalg.normalize(p))) < 0.02, "a slanted line ends in the air")
+		else do testing.expect(t, false, "a slanted line finds nothing")
+	}
+	testing.expectf(t, steep > 5 && rocky * 10 >= steep * 9, "%d of %d steep places are rock or scree", rocky, steep)
+	// Painted ground is what was painted.
+	b := landscape.DEFAULT_BRUSH
+	b.tool, b.kind, b.strength, b.hardness = .Paint, 5, 1, 0.9
+	s := landscape.start_stroke(l, landscape.add_layer(l, "paint"), b, {1000, 1000})
+	landscape.finish_stroke(l, &s)
+	a := render.ask_ground(land, &ground, &material, render.landscape_position(land, {1000, 1000}))
+	testing.expectf(t, a.layer == 5 && a.layers[5] > 0.95, "painted with 5, found %d (%.2f)", a.layer, a.layers[a.layer])
 }

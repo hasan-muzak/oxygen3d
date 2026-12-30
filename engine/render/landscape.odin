@@ -108,3 +108,76 @@ landscape_position :: proc(s: ^Shown_Landscape, place: [2]f64) -> [3]f64 {
 	up := linalg.normalize(center)
 	return linalg.normalize(up * math.sqrt(max(EARTH_RADIUS * EARTH_RADIUS - linalg.dot(p, p), 0)) + flat) * EARTH_RADIUS
 }
+
+// What the ground is at a place, for steps, wheels, plants, sounds and tools. Known to the CPU, without waiting for the GPU.
+Ground_Answer :: struct {
+	height: f64, // metres above zero, as it is drawn
+	normal: [3]f64,
+	slope:  f32, // degrees
+	layers: [MAX_LAYERS]f32, // shares of the auto material, together 1; without the frayed borders that are drawn
+	layer:  int, // the strongest
+	place:  landscape.Place,
+}
+
+ask_ground :: proc(s: ^Shown_Landscape, ground: ^planet.Ground, m: ^Material, position: [3]f64) -> (a: Ground_Answer) {
+	up := linalg.normalize(position)
+	east := linalg.normalize(linalg.cross(abs(up.z) < 0.9 ? [3]f64{0, 0, 1} : [3]f64{1, 0, 0}, up))
+	north := linalg.cross(up, east)
+	at :: proc(g: ^planet.Ground, p: [3]f64) -> f64 { return planet.ground_height(g, linalg.normalize(p)) }
+	foot := up * EARTH_RADIUS
+	a.height = at(ground, foot)
+	STEP :: 0.5
+	de := (at(ground, foot + east * STEP) - at(ground, foot - east * STEP)) / (2 * STEP)
+	dn := (at(ground, foot + north * STEP) - at(ground, foot - north * STEP)) / (2 * STEP)
+	a.normal = linalg.normalize(up - east * de - north * dn)
+	a.slope = f32(math.to_degrees(math.acos(clamp(linalg.dot(a.normal, up), 0, 1))))
+	a.place = landscape.place_at(&s.signs, s.ground, s.climate, landscape_place(s, position))
+	if m == nil do return
+	pole := [3]f64{0, 0, up.z < 0 ? -1 : 1}
+	shade := f32(linalg.dot(a.normal, linalg.normalize(pole - up * linalg.dot(pole, up) + 1e-6)))
+	p := &a.place
+	a.layers = ground_layers(m, {.Slope = a.slope, .Height = f32(a.height), .Forest = p.forest, .Moisture = p.wet, .Cold = p.cold, .Sand = p.sand, .Hollow = p.hollow, .Flow = p.flow, .Shade = shade})
+	if share := f32(p.paint.amount) / 255; share > 0 && int(p.paint.kind) < MAX_LAYERS {
+		for &x in a.layers do x *= 1 - share
+		a.layers[p.paint.kind] += share
+	}
+	for x, i in a.layers do if x > a.layers[a.layer] do a.layer = i
+	return
+}
+
+// Where a straight line in space meets the ground of the landscape.
+raycast_ground :: proc(s: ^Shown_Landscape, ground: ^planet.Ground, from, to: [3]f64) -> (position: [3]f64, hit: bool) {
+	flat :: proc(s: ^Shown_Landscape, p: [3]f64) -> [3]f64 {
+		at := landscape_place(s, p)
+		return {at.x, at.y, linalg.length(p) - EARTH_RADIUS}
+	}
+	above :: proc(g: ^planet.Ground, p: [3]f64) -> f64 { return linalg.length(p) - EARTH_RADIUS - planet.ground_height(g, linalg.normalize(p)) }
+	// The planet is round: over pieces of this length, a line bends away from it by less than a centimetre.
+	PIECE :: 500.0
+	pieces := clamp(int(linalg.length(to - from) / PIECE) + 1, 1, 4096)
+	for i in 0 ..< pieces {
+		a, b := math.lerp(from, to, f64(i) / f64(pieces)), math.lerp(from, to, f64(i + 1) / f64(pieces))
+		share := landscape.raycast(s.ground, flat(s, a), flat(s, b)) or_continue
+		// What is drawn is finer than the samples: look for it around this place.
+		way := linalg.length(b - a)
+		reach := min(4 * s.ground.spacing / way, 1)
+		low, high := max(share - reach, 0), min(share + reach, 1)
+		STEPS :: 32
+		last := low
+		for k in 0 ..= STEPS {
+			t := math.lerp(low, high, f64(k) / STEPS)
+			if above(ground, math.lerp(a, b, t)) > 0 {
+				last = t
+				continue
+			}
+			for _ in 0 ..< 24 {
+				middle := (last + t) / 2
+				if above(ground, math.lerp(a, b, middle)) > 0 do last = middle
+				else do t = middle
+			}
+			return math.lerp(a, b, t), true
+		}
+		return math.lerp(a, b, share), true
+	}
+	return
+}

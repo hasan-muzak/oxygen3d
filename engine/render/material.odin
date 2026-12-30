@@ -250,3 +250,19 @@ material_frame :: proc(m: ^Material, plane: ^[3][3]f64, camera: [3]f64) -> gpu.B
 wrap :: proc(a, size: f64) -> f64 {
 	return a - math.floor(a / size) * size
 }
+
+// The same as ground_weights in shaders/material.slang, without the noise at the borders.
+ground_layers :: proc(m: ^Material, inputs: [Input]f32) -> (w: [MAX_LAYERS]f32) {
+	rules := &(^Material_Rules)(m.rules.mapped).rules
+	for &rule in rules[:int(rules[0].ramps[11].x)] {
+		weight: f32 = 1
+		for value, k in inputs {
+			ramp := rule.ramps[k]
+			if ramp.x < -1e8 do continue
+			t := clamp((value - ramp.x) * ramp.y, 0, 1)
+			weight *= t * t * (3 - 2 * t)
+		}
+		for &x, k in w do x = math.lerp(x, k == int(rule.info.x) ? 1 : 0, weight)
+	}
+	return
+}
