@@ -79,6 +79,14 @@ init :: proc(o: ^Overlay, scale: f32) -> bool {
 	return true
 }
 
+destroy :: proc(o: ^Overlay) {
+	destroy_editor(&o.editor)
+	gpu.destroy_texture(&o.atlas)
+	gpu.destroy_texture(&o.blank)
+	gpu.destroy_render_pipeline(&o.pipeline)
+	mem.dynamic_arena_destroy(&o.arena)
+}
+
 PROFILER_TITLE :: "Profiler   F1 hide   F2 freeze   F3 save trace"
 OUTDOORS_TITLE :: "Outdoors   F5 hide"
 PICTURE_TITLE  :: "Picture   F6 hide"

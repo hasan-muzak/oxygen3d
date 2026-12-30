@@ -64,11 +64,13 @@ float simplex_noise(float3 p) {
 // How much of a wave is left when pixels are this far apart: all up to a third of its length, nothing beyond one.
 float wave_left(float pixel) { return saturate(1.5 - 1.5 * pixel); }
 
-float fractal_noise(float3 p, float3 px, float3 py, float octaves, float rough, float finer) {
+// Layers after the first `drawn` count with what they are on average, so that leaving them out makes nothing brighter
+// or darker.
+float fractal_noise(float3 p, float3 px, float3 py, float octaves, float drawn, float rough, float finer) {
     float pixel = max(length(px), length(py)), sum = 0, all_ = 0, part = 1;
     int   count = int(octaves);
     for (int i = 0; i < count; i++) {
-        float left = wave_left(pixel);
+        float left = i < int(drawn) ? wave_left(pixel) : 0;
         all_ += part;
         sum += part * (left > 0 ? lerp(0.5, gradient_noise(p + float(i) * 13.7), left) : 0.5);
         p *= finer; pixel *= finer; part *= rough;
@@ -76,11 +78,11 @@ float fractal_noise(float3 p, float3 px, float3 py, float octaves, float rough, 
     return sum / max(all_, 1e-6);
 }
 
-float ridged_noise(float3 p, float3 px, float3 py, float octaves, float rough, float finer) {
+float ridged_noise(float3 p, float3 px, float3 py, float octaves, float drawn, float rough, float finer) {
     float pixel = max(length(px), length(py)), sum = 0, all_ = 0, part = 1, above = 1;
     int   count = int(octaves);
     for (int i = 0; i < count; i++) {
-        float left = wave_left(pixel), r = 0.6;
+        float left = i < int(drawn) ? wave_left(pixel) : 0, r = 0.6;
         if (left > 0) r = lerp(0.6, 1 - abs(gradient_noise(p + float(i) * 13.7) * 2 - 1), left);
         r *= r;
         all_ += part;

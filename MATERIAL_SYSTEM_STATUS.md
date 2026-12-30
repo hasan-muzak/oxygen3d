@@ -21,18 +21,18 @@ breaks. **Seen**: pictures of it were looked at. **Measured**: timed on the GPU.
 | Standard, metal, leaves, varnish, brushed, cloth, skin, unlit | Tested, seen | Light given back in even light: 0.83 to 1.02 of what came |
 | Glass, clear and frosted | Tested, seen | Limits in docs/materials.md |
 | Hexagons, boxes, scattered cells, parallax, detail bumps, height blending | Compiled, seen in some materials | No test compares their pictures |
-| Weather in graphs, wet and snow over all materials | Seen | No test of materials through a day or in rain |
-| Bending in the wind | Seen | Its motion between frames is not tested |
-| Near and far level | Compiled | The change from one to the other was not looked at |
-| Members of crowds with materials | Tested, seen | Not mirrored or unevenly stretched ones; no glass |
+| Weather in graphs, wet and snow over all materials | Seen | In heavy rain; no test of materials through a day |
+| Bending in the wind | Seen, motion tested | A wave made by a material is written down to 0.01 pixel; plants in wind were only looked at |
+| Near and far level | Tested | Ten materials where the shader changes: colours differ by under 0.5 % on average |
+| Members of crowds with materials | Tested, seen | Also stretched and mirrored ones; no glass |
 | Cooking (`--cook-materials`) | Run by hand | 333 shaders, 12.8 MB, 16 s from nothing, 0.2 s when all are there |
 | 25 materials | Tested, seen | Made from patterns; nine use CC0 pictures |
 | Scenes: Gallery, Cliff, Vegetation, Wet | Seen | |
-| Scene: Stress | Implemented | Not looked at |
+| Scene: Stress | Seen | 6000 single bodies |
 | Editor (F8): graph, wires, undo, search, previews, parameters, shaders, memory, Slang | Tested, seen | By simulated clicks; typing in the real window was not tried |
 | Debug views of metal, model, special, own light, wrong numbers | Compiled | |
 | Metal API validation | Clean | For the tests of materials, crowds, models and the editor |
-| Metal Shader Validation | Not started | |
+| Metal Shader Validation | Clean | Materials, glass, crowds, models and editor |
 | Benchmarks A to F at 1080p, 1440p and 4K | Blocked | Needs a free GPU |
 | Comparison with stored pictures | Not started | |
 

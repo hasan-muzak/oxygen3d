@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:log"
 import "core:math"
 import "core:math/linalg"
+import "core:os"
 import "core:testing"
 
 // Things that move by themselves. The first test knows for every pixel which point of the thing it shows, works out
@@ -18,6 +19,7 @@ Way_To_Move :: enum {
 	Bones,     // stands still, its bones move
 	Wave,      // a wave runs through it
 	New_Shape, // gets new vertices every frame
+	Material,  // the same wave, made by its material
 }
 
 @(private)
@@ -31,6 +33,7 @@ Actor :: struct {
 	home:   [3]f64,
 	pose:   [3]render.Bone,
 	sheet:  []render.Thing_Vertex,
+	materials: render.Materials,
 }
 
 @(private)
@@ -40,7 +43,7 @@ actor_start :: proc(a: ^Actor, way: Way_To_Move, home: [3]f64) {
 	switch way {
 	case .Stiff: mesh = render.add_box(&a.things, {2, 1, 0.6})
 	case .Bones: mesh = render.add_limb(&a.things, LIMB, 0.4, 3)
-	case .Wave:  mesh = render.add_sheet(&a.things, {4, 2}, 80, 4)
+	case .Wave, .Material: mesh = render.add_sheet(&a.things, {4, 2}, 80, 4)
 	case .New_Shape:
 		sheet: [dynamic]render.Thing_Vertex
 		indices: [dynamic]u32
@@ -54,11 +57,23 @@ actor_start :: proc(a: ^Actor, way: Way_To_Move, home: [3]f64) {
 		mesh = render.add_mesh(&a.things, a.sheet, indices[:], true)
 	}
 	append(&a.things.bodies, render.make_body(mesh, home, {0.8, 0.3, 0.1}))
+	if way == .Material do a.things.bodies[0].material, _ = render.use_material(&a.materials, "wave")
 }
+
+// 0.3 sin(2 x - 3 t) along z, as WAVE.
+@(private = "file")
+WAVING :: `{version: 1, nodes: [
+	{name: "place", kind: "Object_Place"}, {name: "x", kind: "Split", in: {A: "place.Out"}}, {name: "time", kind: "Time"},
+	{name: "a", kind: "Multiply", in: {A: "x.X", B: 2}}, {name: "b", kind: "Multiply", in: {A: "time.Out", B: 3}},
+	{name: "c", kind: "Subtract", in: {A: "a.Out", B: "b.Out"}}, {name: "d", kind: "Sine", in: {A: "c.Out"}},
+	{name: "e", kind: "Multiply", in: {A: "d.Out", B: 0.3}}, {name: "f", kind: "Join", in: {X: 0, Y: 0, Z: "e.Out"}},
+	{name: "out", kind: "Output", in: {Base_Color: [0.8, 0.3, 0.1], World_Offset: "f.XYZ"}},
+]}`
 
 @(private)
 actor_end :: proc(a: ^Actor) {
 	render.destroy_things(&a.things)
+	render.close_materials(&a.materials)
 	delete(a.sheet)
 	a^ = {}
 }
@@ -81,6 +96,7 @@ actor_at :: proc(a: ^Actor, t: f64) {
 		render.bend_limb(a.pose[:], LIMB, {f32(math.sin(t * 2)), 0, 0})
 		b.pose = a.pose[:]
 	case .Wave: b.wave = WAVE
+	case .Material:
 	case .New_Shape:
 		for &v in a.sheet do v.place.z = f32(0.3 * math.sin(2 * f64(v.place.x) - 3 * t))
 		render.change_mesh(&a.things, 0, a.sheet)
@@ -98,7 +114,7 @@ actor_past :: proc(a: ^Actor, p: [3]f64, now, before: f64) -> [3]f64 {
 	case .Bones:
 		s, c := math.sincos(math.sin(before * 2) - math.sin(now * 2))
 		local = {c * local.x - s * local.y, s * local.x + c * local.y, local.z}
-	case .Wave, .New_Shape: local.z = 0.3 * math.sin(2 * local.x - 3 * before)
+	case .Wave, .New_Shape, .Material: local.z = 0.3 * math.sin(2 * local.x - 3 * before)
 	}
 	return place + linalg.quaternion_mul_vector3(turn, local)
 }
@@ -120,12 +136,24 @@ every_way_to_move_is_written_down :: proc(t: ^testing.T) {
 	for way in Way_To_Move {
 		s: Stage
 		a: Actor
-		if !testing.expect(t, stage_start(&s, plain_settings(&a.things), 640, 360, .Clear)) do return
+		settings := plain_settings(&a.things)
+		folder := fmt.tprintf("build/test_waving_%d", os.get_pid())
+		defer os.remove_all(folder)
+		if way == .Material {
+			testing.expect(t, os.make_directory_all(folder) == nil)
+			testing.expect(t, os.write_entire_file(fmt.tprintf("%s/wave.json", folder), transmute([]byte)string(WAVING)) == nil)
+			problem := render.open_materials(&a.materials, folder)
+			testing.expectf(t, problem == "", "%s", problem)
+			settings.materials = &a.materials
+		}
+		if !testing.expect(t, stage_start(&s, settings, 640, 360, .Clear)) do return
 		defer stage_end(&s)
 		stage_look(&s, 30, 10)
 		actor_start(&a, way, s.camera.position + s.camera.forward * 6)
 		defer actor_end(&a)
 		stage_settle(&s)
+		for i := 0; way == .Material && i < 2000 && (i < 8 || render.materials_pending(&a.materials) > 0); i += 1 do stage_draw(&s, 1, 0)
+		for g in a.materials.groups do testing.expectf(t, g.problem == "", "%s", g.problem)
 		STEP :: 1.0 / 60
 		start := s.r.seconds
 		eye: [3]f64

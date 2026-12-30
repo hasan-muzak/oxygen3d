@@ -142,8 +142,8 @@ CALLS := [?]Call {
 	{name = "value_noise", result = .Number, args = 1, work = 60},
 	{name = "gradient_noise", result = .Number, args = 1, work = 100},
 	{name = "simplex_noise", result = .Number, args = 1, work = 80},
-	{name = "fractal_noise", result = .Number, args = 4, gradients = true, work = 420},
-	{name = "ridged_noise", result = .Number, args = 4, gradients = true, work = 440},
+	{name = "fractal_noise", result = .Number, args = 5, gradients = true, work = 105},
+	{name = "ridged_noise", result = .Number, args = 5, gradients = true, work = 110},
 	{name = "cell_noise", result = .Vec3, args = 2, work = 600},
 	{name = "curl_noise", result = .Vec3, args = 1, work = 300},
 	{name = "random_number", result = .Number, args = 1, work = 12},
@@ -641,13 +641,13 @@ scaled_place :: proc(b: ^Builder, n: ^Node) -> Id {
 build_noise :: proc(b: ^Builder, n: ^Node, outs: []Slot) {
 	p := scaled_place(b, n)
 	octaves := clamp(int(setting_number(n, "Octaves")), 1, 8)
-	if by_chance(b) do octaves = (octaves + 1) / 2
+	drawn := by_chance(b) ? (octaves + 1) / 2 : octaves // the others count with their average
 	switch setting(n, "Kind") {
 	case "Value":    outs[0].id = call(b, "value_noise", p)
 	case "Gradient": outs[0].id = call(b, "gradient_noise", p)
 	case "Simplex":  outs[0].id = call(b, "simplex_noise", p)
-	case "Ridged":   outs[0].id = call(b, "ridged_noise", p, number(b, f32(octaves)), get(b, n, "Rough"), number(b, 2.03))
-	case:            outs[0].id = call(b, "fractal_noise", p, number(b, f32(octaves)), get(b, n, "Rough"), number(b, 2.03))
+	case "Ridged":   outs[0].id = call(b, "ridged_noise", p, number(b, f32(octaves)), number(b, f32(drawn)), get(b, n, "Rough"), number(b, 2.03))
+	case:            outs[0].id = call(b, "fractal_noise", p, number(b, f32(octaves)), number(b, f32(drawn)), get(b, n, "Rough"), number(b, 2.03))
 	}
 }
 

@@ -252,7 +252,9 @@ generate :: proc(b: ^Builder, model: Model, offset: Id, s: Surface) -> (c: Code)
 		c.values += 1
 		if v.op == .Call {
 			info := CALLS[v.index]
-			c.work += info.work
+			// The third argument of these is how many layers they draw, and the work is that of one.
+			layered := info.name == "fractal_noise" || info.name == "ridged_noise"
+			c.work += info.work * (layered ? int(b.values[v.args[2]].k.x) : 1)
 			c.reads += info.extra
 			if strings.has_prefix(info.name, "read_") || info.name == "look_sharpen" do c.reads += taps_of(b, v.args[0])
 		} else if v.op != .Constant && v.op != .Input && v.op != .Parameter do c.work += max(size_of_type(v.type), 1)

@@ -5,7 +5,9 @@ import "../engine/material"
 import "../engine/render"
 import "base:runtime"
 import "core:fmt"
+import "core:log"
 import "core:math"
+import "core:math/linalg"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -386,4 +388,140 @@ crowds_wear_the_same_materials :: proc(t: ^testing.T) {
 	}
 	fmt.printfln("different numbers: %d of %d; with the same things again: %d", apart, len(things), noise)
 	testing.expectf(t, apart < len(things) / 1000, "%d of %d numbers differ; %d for the same things again", apart, len(things), noise)
+}
+
+// Where a body changes from the near shader to the far one, both look about the same.
+@(test)
+far_materials_look_like_near_ones :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	b: Bench
+	names := [?]string{"rocky_cliff", "mossy_rock", "bark", "weathered_brick", "natural_wood", "leather", "rusted_metal", "marble", "grass_ground", "dry_soil"}
+	if !bench_start(t, &b, "assets/materials", names[:]) do return
+	defer bench_end(&b)
+	settle(t, &b)
+	// So far away that the shader would change here.
+	c := &b.stage.camera
+	away := 1.0
+	for away < 1000 && b.stage.r.look_scale / away > f64(b.materials.groups[0].far_size) do away *= 1.01
+	for &body, i in b.things.bodies {
+		body.place = c.position + c.forward * away + c.right * (f64(i) - f64(len(names) - 1) / 2) * 2.2
+		body.jumped = true
+	}
+	take :: proc(t: ^testing.T, b: ^Bench, size: f32) -> []byte {
+		for &g in b.materials.groups do g.far_size = size
+		settle(t, b)
+		stage_draw(&b.stage, 4, 0)
+		return gpu.fetch_texture(b.stage.r.lighting.colors, 4)
+	}
+	near := take(t, &b, 0)
+	defer delete(near)
+	far := take(t, &b, 1e9)
+	defer delete(far)
+	expect_fine(t, &b.materials)
+	w, h := b.stage.r.lighting.colors.desc.width, b.stage.r.lighting.colors.desc.height
+	step, radius := 2.2 / away / 0.5463 * f64(h) / 2, 1 / away / 0.5463 * f64(h) / 2
+	for name, i in names {
+		x, y := f64(w) / 2 + (f64(i) - f64(len(names) - 1) / 2) * step, f64(h) / 2
+		sum: [2][3]f64
+		apart, n := 0.0, 0.0
+		for py in int(y - radius) ..= int(y + radius) do for px in int(x - radius) ..= int(x + radius) {
+			if math.hypot(f64(px) + 0.5 - x, f64(py) + 0.5 - y) > radius * 0.9 do continue
+			for k in 0 ..< 3 {
+				p, q := f64(near[(py * w + px) * 4 + k]) / 255, f64(far[(py * w + px) * 4 + k]) / 255
+				sum[0][k] += p
+				sum[1][k] += q
+				apart += abs(p - q) / 3
+			}
+			n += 1
+		}
+		mean := (sum[1] - sum[0]) / n
+		log.infof("%s: %.0f pixels, each %.4f apart, all together %.4f", name, n, apart / n, mean)
+		testing.expectf(t, n > 100, "%s: only %.0f pixels", name, n)
+		testing.expectf(t, max(abs(mean.x), abs(mean.y), abs(mean.z)) < 0.02 && apart / n < 0.04, "%s: %.4f for each pixel, %.4f all together", name, apart / n, mean)
+	}
+}
+
+// A member that is stretched or turned inside out looks like a thing that was made in that shape.
+@(test)
+stretched_members_keep_their_material :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	folder := fmt.tprintf("build/test_stretched_%d", os.get_pid())
+	defer os.remove_all(folder)
+	testing.expect(t, os.make_directory_all(folder) == nil)
+	TEXT :: `{version: 1, nodes: [
+		{name: "place", kind: "World_Place"}, {name: "noise", kind: "Noise", in: {Place: "place.Out", Scale: 3}},
+		{name: "high", kind: "Multiply", in: {A: "noise.Out", B: 0.05}}, {name: "bump", kind: "Bump_From_Height", in: {Height: "high.Out", Strength: 1}},
+		{name: "color", kind: "Lerp", in: {A: [0.7, 0.2, 0.1], B: [0.1, 0.3, 0.7], Share: "noise.Out"}},
+		{name: "out", kind: "Output", in: {Base_Color: "color.Out", Roughness: 0.4, Normal: "bump.Bump"}},
+	]}`
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/bumps.json", folder), transmute([]byte)string(TEXT)) == nil)
+	b: Bench
+	problem := render.open_materials(&b.materials, folder)
+	testing.expectf(t, problem == "", "%s", problem)
+	b.crowd = render.make_crowd()
+	defer {
+		stage_end(&b.stage)
+		render.destroy_things(&b.things)
+		render.destroy_crowd(&b.crowd)
+		render.close_materials(&b.materials)
+	}
+	settings := render.DEFAULT_SETTINGS
+	settings.quality, settings.things, settings.materials, settings.crowd = .Low, &b.things, &b.materials, &b.crowd
+	settings.anti_aliasing, settings.render_scale = .Off, 1
+	if !testing.expect(t, stage_start(&b.stage, settings, 640, 360, .Clear)) do return
+	number: int
+	number, problem = render.use_material(&b.materials, "bumps")
+	testing.expectf(t, problem == "", "%s", problem)
+	v, n := round_mesh()
+	defer delete(v)
+	defer delete(n)
+	shape := render.add_crowd_shape(&b.crowd, {{v[:], n[:], 0}})
+	c := &b.stage.camera
+	away := c.position - c.forward * 300
+	stretches := [?][3]f64{{1, 1, 1}, {1.5, 0.5, 0.8}, {-1, 1, 1}, {0.6, -1.4, 0.9}}
+	members: [len(stretches)]render.Member
+	places: [len(stretches)][3]f64
+	for s, i in stretches {
+		// The same shape, made that way.
+		made, order := make([]render.Thing_Vertex, len(v)), make([]u32, len(n))
+		defer delete(made)
+		defer delete(order)
+		f := [3]f32{f32(s.x), f32(s.y), f32(s.z)}
+		for p, k in v {
+			made[k] = p
+			made[k].place = p.place * f
+			made[k].normal = render.pack_normal(linalg.normalize(p.place / f)) // the round one is a ball around 0
+		}
+		copy(order, n[:])
+		if s.x * s.y * s.z < 0 do for k := 0; k < len(order); k += 3 do order[k], order[k + 1] = order[k + 1], order[k]
+		places[i] = c.position + c.forward * 8 + c.right * (f64(i) - f64(len(stretches) - 1) / 2) * 2.7
+		body := render.make_body(render.add_mesh(&b.things, made, order), places[i], {0, 0, 1})
+		body.material = number
+		append(&b.things.bodies, body)
+		members[i] = render.add_member(&b.crowd, {shape = shape, place = away, turn = body.turn, stretch = s, color = body.color, roughness = body.roughness, material = number, flags = {.Moves}})
+	}
+	pictures: [2][2][]byte
+	defer for p in pictures do for q in p do delete(q)
+	for &p, round in pictures {
+		if round == 1 do for i in 0 ..< len(stretches) {
+			b.things.bodies[i].place = away
+			render.move_member(&b.crowd, members[i], places[i], b.things.bodies[i].turn, stretches[i])
+		}
+		settle(t, &b)
+		stage_draw(&b.stage, 4, 0)
+		p = {gpu.fetch_texture(b.stage.r.lighting.colors, 4), gpu.fetch_texture(b.stage.r.lighting.normals, 4)}
+		save_target(b.stage.target, fmt.tprintf("build/pictures/stretched_%d.ppm", round))
+	}
+	expect_fine(t, &b.materials)
+	testing.expect_value(t, b.crowd.problem, "")
+	apart := 0
+	for i := 0; i < len(pictures[0][0]); i += 4 {
+		one, other := (^u32)(&pictures[0][1][i])^, (^u32)(&pictures[1][1][i])^
+		off := max(abs(int(one & 1023) - int(other & 1023)), abs(int(one >> 10 & 1023) - int(other >> 10 & 1023)))
+		for k in 0 ..< 3 do off = max(off, 4 * abs(int(pictures[0][0][i + k]) - int(pictures[1][0][i + k])))
+		if off > 24 do apart += 1
+	}
+	log.infof("%d of %d pixels differ", apart, len(pictures[0][0]) / 4)
+	testing.expectf(t, apart < len(pictures[0][0]) / 4 / 1000, "%d pixels differ", apart)
 }
