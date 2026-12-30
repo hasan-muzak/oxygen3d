@@ -1,5 +1,21 @@
 // Draws things that move by themselves, to the G-buffer or into a shadow map. Every vertex is put where it is now and
 // where it was in the last frame, whatever moved it: the thing as a whole, its bones, a wave, or a new shape.
+//
+// With MATERIAL, the code that engine/material makes stands around this file and says what the surface is. It defines
+//   MASKED   material_opacity: parts are not there      MOVES    material_offset: its points move by themselves
+//   MODEL    see material_models.slang                  THIN     without thickness
+//   SPECIAL  writes the third and fourth target         ROOM     these are bound, whoever writes them
+//   PREVIEW  lit in one go, for the editor
+#ifndef MATERIAL
+#define MATERIAL 0
+#define MASKED 0
+#define MOVES 0
+#define SPECIAL 0
+#define PREVIEW 0
+#endif
+#if PREVIEW || SPECIAL
+#define MODELS 1
+#endif
 #include "things_common.slang"
 #include "lighting_common.slang"
 
@@ -17,53 +33,232 @@ StructuredBuffer<Thing_Vertex> vertices_before;
 #endif
 StructuredBuffer<Bone>         bones;
 StructuredBuffer<Body>         bodies;
+#if MATERIAL
+// Must match Material_World in engine/render/materials.odin.
+struct Material_World {
+    float4 time;         // seconds, starting again every hour. x: now, y: in the last frame
+    float4 weather;      // rain (mm/h), wetness, snow (m), storm
+    float4 air;          // temperature (C), humidity, share of the year, sine of the sun's height
+    float4 wind;         // xyz: m/s
+    float4 wind_before;  // of the last frame
+};
+StructuredBuffer<float4>       numbers;  // parameters of all materials; the first registers belong to all of them
+ConstantBuffer<Material_World> world;
+Texture2DArray<float4>         pictures;
+SamplerState                   tiling;
+#include "material_library.slang"
+#endif
 
 struct Varyings {
     float4 position : SV_Position;
 #if SIDE
     float  clip     : SV_ClipDistance;
 #endif
-#if !SHADOW
+#if !SHADOW || MASKED
     float3 world    : TEXCOORD0;
     float3 normal   : TEXCOORD1;
     nointerpolation uint body : TEXCOORD2;
 #if MOVING
     float4 was      : TEXCOORD3;  // on the screen, in the last frame
 #endif
+#if MATERIAL
+    float2 uv       : TEXCOORD4;
+    float3 rest     : TEXCOORD5;
+    float3 rest_normal : TEXCOORD6;
+#endif
 #endif
 };
 
+#if MATERIAL
+// All that does not need neighbouring pixels.
+Material_In material_point(Body b, float3 at, float3 normal, float3 rest, float3 rest_normal, float2 uv, bool now) {
+    Material_In m;
+    m.place = frame.place.xyz * 512 + at;
+    m.rest = rest * body_size(b);
+    m.rest_normal = rest_normal;
+    m.normal = normal;
+    m.up = normalize(frame.up.xyz + at / 6371000);
+    m.distance = max(length(at - frame.eye.xyz), 1e-3);
+    m.view = (frame.eye.xyz - at) / m.distance;
+    m.sun = frame.sun.xyz;
+    m.tangent = 0; m.dx = 0; m.dy = 0;
+    for (int i = 0; i < 3; i++) m.turn[i] = b.now[i].xyz / body_size(b);
+    m.uv = uv;
+    m.screen = 0;
+    m.own = b.own;
+    m.color = b.color.rgb;
+    m.wind = now ? world.wind.xyz : world.wind_before.xyz;
+    m.height = frame.view.x + dot(at, m.up);
+    m.random = float(b.info.w >> 9 & 127u) / 128;
+    m.time = now ? world.time.x : world.time.y;
+    m.noise = 0;
+    m.sharper = 1;
+    m.first = b.info.w >> 16;
+    return m;
+}
+#endif
+
 [shader("vertex")]
 Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
-    Body b = bodies[instance];
+    uint index = body_index(instance);
+    Body b = bodies[index];
     Thing_Vertex v = vertices[vertex];
-    float3 n = octahedral(v.normal);
-    float3 world = turn_by(b.now, float4(shape(b, bones, v, float3(v.x, v.y, v.z), true, n), 1));
+    float3 rest = float3(v.x, v.y, v.z), rest_normal = octahedral(v.normal), n = rest_normal;
+    float3 at = body_now(b, shape(b, bones, v, rest, true, n));
+    float3 normal = body_turn(b, n);
+#if MOVES
+    at += material_offset(material_point(b, at, safe_normalize(normal), rest, rest_normal, v.uv, true));
+#endif
     Varyings o;
 #if SHADOW
-    o.position = mul(view.view_proj, float4(world, 1));
+    o.position = mul(view.view_proj, float4(at, 1));
 #else
-    o.position = mul(frame.view_proj, float4(world, 1));
+    o.position = mul(frame.view_proj, float4(at, 1));
 #if SIDE
-    o.clip = dot(frame.clip.xyz, world) + frame.clip.w;
+    o.clip = dot(frame.clip.xyz, at) + frame.clip.w;
 #endif
-    o.world = world;
-    o.normal = turn_by(b.now, float4(n, 0));  // things grow the same in all directions, so this is enough
-    o.body = instance;
+#endif
+#if !SHADOW || MASKED
+    o.world = at;
+    o.normal = normal;
+    o.body = index;
+#if MATERIAL
+    o.uv = v.uv;
+    o.rest = rest;
+    o.rest_normal = rest_normal;
+#endif
 #if MOVING
     Thing_Vertex w = vertices_before[vertex];
-    float3 unused = n;
-    o.was = mul(frame.previous_view_proj, float4(turn_by(b.before, float4(shape(b, bones, w, float3(w.x, w.y, w.z), false, unused), 1)), 1));
+    float3 before_rest = float3(w.x, w.y, w.z), n_before = octahedral(w.normal);
+    float3 was = body_before(b, shape(b, bones, w, before_rest, false, n_before));
+#if MOVES
+    // Relative to where the camera was; what a material can see of the difference is nothing.
+    was += material_offset(material_point(b, was - frame.camera_step.xyz, safe_normalize(body_turn(b, n_before)), before_rest, octahedral(w.normal), v.uv, false));
+#endif
+    o.was = mul(frame.previous_view_proj, float4(was, 1));
 #endif
 #endif
     return o;
 }
 
+#if MATERIAL && (!SHADOW || MASKED)
+Material_In material_pixel(Varyings i, Body b, float3 n) {
+    Material_In m = material_point(b, i.world, n, i.rest, safe_normalize(i.rest_normal), i.uv, true);
+    m.dx = ddx(i.world); m.dy = ddy(i.world);
+    float2 ux = ddx(i.uv), uy = ddy(i.uv);
+    float3 y;
+    surface_axes(m, ux, uy, m.tangent, y);
 #if !SHADOW
+    m.screen = i.position.xy / float2(frame.size.xy);
+    m.noise = pixel_noise(i.position.xy, frame.size.z);
+    m.sharper = frame.jitter.w;
+#endif
+    return m;
+}
+#endif
+
+#if SHADOW && MASKED
+[shader("fragment")]
+void fragment_main(Varyings i) {
+    if (material_opacity(material_pixel(i, bodies[i.body], safe_normalize(i.normal))) < CUTOFF) discard;
+}
+#endif
+
+#if !SHADOW
+#if MATERIAL
+// What the graph says, as the light wants it.
+Surface material_result(Material_In m, Material_Out o, Body b) {
+    Surface s;
+    s.albedo = saturate(o.base_color);
+    s.normal = bumped_normal(m, o.normal);
+    // Bumps smaller than a pixel are roughness, or they would sparkle (Tokuyoshi and Kaplanyan 2019).
+    float3 nx = ddx(s.normal), ny = ddy(s.normal);
+    float  rough = saturate(o.roughness), a2 = rough * rough;
+    a2 = sqrt(saturate(a2 * a2 + min(0.32 * (dot(nx, nx) + dot(ny, ny)), 0.18)));
+    s.roughness = sqrt(a2);
+    s.occlusion = saturate(o.occlusion);
+    // The G-buffer only knows metals and others. A share of the pixels stands for what lies between.
+    bool metal = o.metallic > (frame.size.z == 0 ? 0.5 : clamp(frac(m.noise * 3.7 + 0.13), 0.01, 0.99));
+    s.kind = metal ? METAL : MODEL == 1 || MODEL == 5 && o.thickness < 0.9 ? LEAF : SOLID;
+#if MODELS
+    s.model = MODEL;
+    s.specular = saturate(o.specular);
+    s.glow = max(o.emissive, 0);
+#if MODEL == 2
+    s.extra = float4(saturate(o.clear_coat), saturate(max(o.clear_coat_roughness, sqrt(sqrt(min(0.32 * (dot(ddx(m.normal), ddx(m.normal)) + dot(ddy(m.normal), ddy(m.normal))), 0.18))))), octahedron(m.normal));
+#elif MODEL == 3
+    float3 along = m.tangent * cos(o.anisotropy_angle * 2 * PI) + cross(s.normal, m.tangent) * sin(o.anisotropy_angle * 2 * PI);
+    s.extra = float4(clamp(o.anisotropy, -0.95, 0.95), pack_tangent(s.normal, along), 0, 0);
+#elif MODEL == 4
+    s.extra = float4(saturate(o.sheen_color), saturate(o.sheen_roughness));
+#elif MODEL == 5
+    s.extra = float4(saturate(o.subsurface_color), saturate(o.thickness));
+#else
+    s.extra = 0;
+#endif
+#endif
+    return s;
+}
+#endif
+
+#if PREVIEW
+// Lights the thing by itself: a sun, and a sky that is brighter towards it. Must match Preview_Light in materials.odin,
+// which puts it into fields of the frame that a preview does not need otherwise.
+float3 preview_sky(float3 d, float roughness) {
+    float  up = dot(d, frame.up.xyz), soft = 0.05 + roughness;
+    float3 sky = lerp(float3(0.75, 0.82, 0.95), float3(0.25, 0.42, 0.8), saturate(up)), ground = float3(0.16, 0.14, 0.12);
+    float  near_sun = pow(saturate(dot(d, frame.sun.xyz)), 8 / soft) / soft * 0.4;
+    return (lerp(ground, sky, smoothstep(-soft, soft, up)) + near_sun) * frame.air.x;
+}
+
+float3 preview_shown(float3 c) {
+    c *= frame.air.y;
+    c = saturate(c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14));  // Narkowicz 2015
+    return select(c <= 0.0031308, c * 12.92, 1.055 * pow(max(c, 1e-6), 1 / 2.4) - 0.055);
+}
+
+[shader("fragment")]
+float4 fragment_main(Varyings i) : SV_Target0 {
+    Body   b = bodies[i.body];
+    float3 facing_ = cross(ddx(i.world), ddy(i.world)), n = safe_normalize(i.normal);
+    if (dot(facing_, i.world - frame.eye.xyz) > 0) facing_ = -facing_;
+    if (dot(n, facing_) < 0) n = -n;
+    Material_In m = material_pixel(i, b, n);
+#if MASKED
+    if (material_opacity(m) < CUTOFF) discard;
+#endif
+    Material_Out o = material_surface(m);
+    Surface s = material_result(m, o, b);
+    switch (int(frame.debug.x)) {
+    case 1:  return float4(sqrt(s.albedo), 1);
+    case 2:  return float4(s.normal * 0.5 + 0.5, 1);
+    case 3:  return float4(float3(s.roughness), 1);
+    case 4:  return float4(float3(saturate(o.metallic)), 1);
+    case 5:  return float4(float3(s.occlusion), 1);
+    case 6:  return float4(sqrt(saturate(s.glow * frame.air.y)), 1);
+    case 7:  return float4(frac(m.uv), 0, 1);
+    case 8:  return float4(abs(s.extra.rgb), 1);
+    }
+    if (s.kind == LEAF && MODEL == 5) s.kind = SOLID;
+    float3 r = reflect(-m.view, mirror_normal(s, m.view)), over = MODEL == 2 ? preview_sky(reflect(-m.view, m.normal), s.extra.y) : float3(0);
+    float3 plane = preview_sky(s.normal, 1) * PI, back = preview_sky(-s.normal, 1) * PI;
+    float3 c = reflect_light_special(s, m.view, frame.sun.xyz, 0.02) * frame.sun_color.rgb
+             + reflect_sky_special(s, m.view, plane, back, preview_sky(r, s.roughness), over) + s.glow;
+    return float4(preview_shown(c), 1);
+}
+#else
+
 struct Target {
     GBuffer surface;
 #if MOVING
     float4  moved : SV_Target2;  // see motion.slang
+#endif
+#if SPECIAL && MOVING
+    float4  extra : SV_Target3;
+    float4  glow  : SV_Target4;
+#elif SPECIAL
+    float4  extra : SV_Target2;
+    float4  glow  : SV_Target3;
 #endif
 };
 
@@ -71,16 +266,32 @@ struct Target {
 Target fragment_main(Varyings i) {
     Body b = bodies[i.body];
     Surface s;
+    // Both sides are drawn; the normal is for the one that is seen.
+    float3 facing = cross(ddx(i.world), ddy(i.world)), n = normalize(i.normal);
+    if (dot(facing, i.world - frame.eye.xyz) > 0) facing = -facing;
+    if (dot(n, facing) < 0) n = -n;
+#if MATERIAL
+    Material_In m = material_pixel(i, b, n);
+#if MASKED
+    float opacity = material_opacity(m);
+    // Soft edges: the filter over time averages the noise. Without one they are hard.
+    if (frame.size.z == 0 ? opacity < CUTOFF : saturate((opacity - CUTOFF) / max(fwidth(opacity), 1e-3) + 0.5) <= m.noise) discard;
+#endif
+    s = material_result(m, material_surface(m), b);
+#else
     s.albedo = b.color.rgb;
     s.roughness = b.color.a;
     s.occlusion = 1;
     s.kind = b.info.w & 255u;
-    // Both sides are drawn; the normal is for the one that is seen.
-    float3 facing = cross(ddx(i.world), ddy(i.world)), n = normalize(i.normal);
-    if (dot(facing, i.world - frame.eye.xyz) > 0) facing = -facing;
-    s.normal = dot(n, facing) < 0 ? -n : n;
+    s.normal = n;
+#endif
     Target o;
     o.surface = pack_surface(s);
+#if SPECIAL
+    Special special = pack_special(s);
+    o.extra = special.extra;
+    o.glow = special.glow;
+#endif
 #if MOVING
     bool fresh = (b.info.w & 256u) != 0 || i.was.w < frame.view.y;
     // Where the same spot would have been without its own movement; the motion pass adds that of the camera.
@@ -90,4 +301,5 @@ Target fragment_main(Varyings i) {
 #endif
     return o;
 }
+#endif
 #endif

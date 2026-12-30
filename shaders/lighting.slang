@@ -73,6 +73,10 @@ Texture2DArray<float4>  planar;
 Texture2DArray<float>   planar_far;
 Texture2DArray<float4>  local_probes;
 #endif
+#if MODELS
+Texture2D<float4>       extras;  // see Special in material_models.slang
+Texture2D<float4>       glows;
+#endif
 #if DEBUG
 Texture2DArray<float>   shadow_maps;
 #endif
@@ -287,7 +291,12 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
 
     float3 up = normalize(frame.up.xyz * (R + h) + world);
     float3 plane, back, seen;
-    float3 r = reflect(d, s.normal), open = s.normal;  // open: where most of the light from all around comes from
+#if MODELS
+    float3 r = reflect(d, mirror_normal(s, -d)), over = 0;  // over: what varnish mirrors
+#else
+    float3 r = reflect(d, s.normal);
+#endif
+    float3 open = s.normal;  // open: where most of the light from all around comes from
     float  mirror_open = 1;
 #if OCCLUSION
     float4 near = near_occlusion(pixel, world);
@@ -308,6 +317,13 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
         back = sky_on_plane(harmonics, -s.normal) * scale;
         seen = sky_in_mirror(mirror, linear_clamp, r, s.roughness) * scale;
         float3 open_sky = seen;
+#if MODELS
+        float3 way_over = s.normal;
+        if (s.model == COAT_MODEL) {
+            way_over = reflect(d, from_octahedron(s.extra.zw));
+            over = sky_in_mirror(mirror, linear_clamp, way_over, s.extra.y) * scale;
+        }
+#endif
 #if INDIRECT
         Bounced around = bounced_at(relief, relief_heights, probes, linear_clamp, tiling, world, s.normal);
         float3 more = bounced_on_plane(relief, around, open);
@@ -317,6 +333,16 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
         // What a rough surface mirrors is blurred so much that the probes can tell.
         float smooth = smoothstep(0.38, 0.2, s.roughness);
         if (smooth < 1) seen = max(seen + bounced_on_plane(relief, around, r) / PI * (1 - smooth), 0);
+#if MODELS
+        if (s.model == COAT_MODEL && dot(way_over, up) < 0.1) over = max(over + bounced_on_plane(relief, around, way_over) / PI * smoothstep(0.1, -0.1, dot(way_over, up)), 0);
+#endif
+#endif
+#if LOCAL && MODELS
+        if (s.model == COAT_MODEL) {
+            Found g = {float3(0), 0, 1};
+            look_probes(reflections, local_probes, linear_clamp, world, way_over, s.extra.y, 1, g);
+            over = g.light + over * (g.sky + max(g.left, 0));
+        }
 #endif
         seen *= mirror_open;
 #if WEATHER || LOCAL
@@ -363,8 +389,13 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
     }
 #endif
     o.sky = plane * frame.sun_color.rgb * s.occlusion;
+#if MODELS
+    o.color = reflect_light_special(s, -d, l, frame.sun.w) * o.sun
+            + reflect_sky_special(s, -d, plane, back, seen, over) * frame.sun_color.rgb + s.glow;
+#else
     o.color = reflect_light(s, -d, l, frame.sun.w) * o.sun
             + reflect_sky(s, -d, plane, back, seen) * frame.sun_color.rgb;
+#endif
     return o;
 }
 #endif
@@ -373,7 +404,8 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
 // Must match Debug_View in engine/render/lighting.odin.
 static const uint SHOW_SUN = 1, SHOW_SKY = 2, SHOW_TRANSMITTANCE = 3, SHOW_AIR = 7, SHOW_CASCADES = 8, SHOW_MAP = 9,
                   SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16, SHOW_BOUNCED = 17,
-                  SHOW_WEATHER = 18, SHOW_CLOUDS = 19, SHOW_FOG = 20, SHOW_PROBES = 21, SHOW_RELIEF = 22, SHOW_SOURCES = 29, SHOW_LOCAL = 30;
+                  SHOW_WEATHER = 18, SHOW_CLOUDS = 19, SHOW_FOG = 20, SHOW_PROBES = 21, SHOW_RELIEF = 22, SHOW_SOURCES = 29, SHOW_LOCAL = 30,
+                  SHOW_METAL = 31, SHOW_MODEL = 32, SHOW_EXTRA = 33, SHOW_GLOW = 34, SHOW_WRONG = 35;
 
 // Black, blue, green, yellow, red, white.
 float3 heat(float x) {
@@ -520,6 +552,18 @@ float3 debug_color(uint2 id, float3 usual, Surface s, Lit lit, float3 world, flo
         return k < 0 ? usual : squared(relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, k, at), k), 0).rgb) * frame.sun_color.rgb * e;
     }
 #endif
+    case SHOW_METAL:     return solid ? float3(s.kind == METAL ? 1 : s.kind == LEAF ? 0.4 : 0.05) : float3(0);
+#if MODELS
+    case SHOW_MODEL:     return solid ? 0.1 + 0.9 * frac(float3(0.2, 0.5, 0.8) + 0.618 * float(s.model)) * (s.model > 0 ? 1.0 : 0.2) : float3(0);
+    case SHOW_EXTRA:     return solid ? abs(s.extra.rgb) : float3(0);
+    case SHOW_GLOW:      return s.glow * e;
+#endif
+    // Numbers that are none, or cannot be: red in the surface, yellow in the light.
+    case SHOW_WRONG: {
+        bool bad = any(isnan(s.normal)) || any(isinf(s.albedo)) || abs(length(s.normal) - 1) > 0.02;
+        bool lost = any(isnan(usual)) || any(isinf(usual));
+        return bad ? float3(1, 0, 0) : lost ? float3(1, 1, 0) : float3(dot(min(usual, 1), LUMA) * 0.2);
+    }
     case SHOW_VISIBLE:   return solid ? float3(sun_visible.Load(int3(int2(id), 0))) : float3(0);
     case SHOW_SOURCES: {
         if (!solid) return float3(0);
@@ -568,13 +612,21 @@ void light(uint3 id : SV_DispatchThreadID) {
 #else
     float3 ray = view_ray(frame, uv), color;
     Surface s = unpack_surface(colors.Load(p), normals.Load(p));
+#if MODELS
+    unpack_special(s, extras.Load(p), glows.Load(p));
+#endif
     Lit lit = {float3(0), float3(0), float3(0), float3(0), 0, float4(0)};
     float3 world = ray * (frame.view.y / max(z, 1e-12));
     float distance = length(world);
     if (z > 0) {
 #if WEATHER
         float3 up = normalize(frame.up.xyz * (air.shape.x + frame.view.x) + world);
-        weather_surface(s, weather, weather_map, detail, linear_clamp, tiling, world, up, height_of(weather, frame, world), distance * frame.view.w);
+        Ground_Weather covered = weather_surface(s, weather, weather_map, detail, linear_clamp, tiling, world, up, height_of(weather, frame, world), distance * frame.view.w);
+#if MODELS
+        // Whatever is under snow or water shines and glows no more.
+        s.glow *= 1 - covered.snow;
+        if (max(covered.snow, covered.puddle) > 0.5) s.model = STANDARD_MODEL;
+#endif
 #endif
         lit = light_surface(s, world, distance, sun_visible.Load(p), float2(id.xy));
         color = lit.color;
