@@ -35,7 +35,7 @@ real units and the exposure adapts by itself.
     ./build/oxygen --time=18:50 --date=2026-06-21      # local time
     ./build/oxygen --time=6:00 --time-speed=600        # ten minutes per second
     ./build/oxygen --haze=5000                         # see 5 km through morning mist
-    ./build/oxygen --quality=Ultra                     # Low, Medium, High, Ultra, Cinematic
+    ./build/oxygen --quality=Ultra                     # Low, Medium, High, Ultra, Cinematic, Custom
 
 F5 opens the settings: time, place, sun, air, exposure, shadow distance and quality, all of
 which change the picture at once. Save writes them to `captures/environment.json`, or to the file given
@@ -43,8 +43,24 @@ with `--environment=`. "Look inside", or `--show=` followed by a name, shows one
 alone, such as `Sunlight`, `Skylight`, `Transmittance`, `Rayleigh`, `Mie`, `Multiple`, `Air`, `Cascades`,
 `Shadow_Map`, `Exposure` or `Tables`. `--no-shadows` and `--no-outdoors` turn things off.
 
-Nights are black: there is no moon and there are no stars yet. Clouds and water are missing as well.
+Nights are black: there is no moon and there are no stars yet. Water is missing as well.
 [docs/outdoor-lighting.md](docs/outdoor-lighting.md) explains how it works and what it costs.
+
+## Weather
+
+Clouds, wind, rain, snow, fog, storms and wet or white ground follow from the place, the date and a seed,
+so the same moment always has the same weather. It can also be chosen; it then comes over gradually.
+
+    ./build/oxygen --weather=Thunderstorm      # also Clear, Fair, Broken, Overcast, Drizzle, Heavy_Rain,
+                                               # Mist, Dense_Fog, Snow, Dusty
+    ./build/oxygen --seed=7                    # other natural weather
+    ./build/oxygen --custom=quality.json       # own numbers for the quality, as saved in the F5 panel
+    ./build/oxygen --budget=8                  # do less in clouds and light when the GPU needs over 8 ms
+
+F5 has everything else: amounts, wind, clouds, wet and snow by hand, and a button for lightning.
+`--show=Weather_Map`, `Clouds`, `Fog`, `Probes`, `Relief` and `Bounced` look inside; `--no-weather` and
+`--no-indirect` turn things off. [docs/clouds-gi-weather.md](docs/clouds-gi-weather.md) explains how it
+works, what it costs and what is missing.
 
 ## Height maps
 
@@ -143,10 +159,10 @@ GPU's work; passes overlap, so they can add up to more. Build with
 | Path             | Contents                                                    |
 |------------------|-------------------------------------------------------------|
 | `engine/gpu`     | GPU layer; the only place that knows Metal                  |
-| `engine/environment` | Date, place, sun and air; knows nothing about the GPU  |
+| `engine/environment` | Date, place, sun, air and weather; knows nothing about the GPU |
 | `engine/planet`  | Planet quadtree, tile streaming, ground height on the CPU   |
 | `engine/heightmap` | Height map file readers                                   |
-| `engine/render`  | Frame, terrain, models, air, light, shadows, exposure       |
+| `engine/render`  | Frame, terrain, models, air, light, shadows, clouds, weather |
 | `engine/profile` | Timings, counters, hitches, traces and reports              |
 | `engine/overlay` | The profiler and the settings on screen                     |
 | `shaders`        | Slang shaders, compiled to `build/shaders`                  |

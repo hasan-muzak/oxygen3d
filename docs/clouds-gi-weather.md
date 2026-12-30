@@ -1,7 +1,7 @@
 # Clouds, indirect light and weather
 
-Design of the three systems that build on [outdoor-lighting.md](outdoor-lighting.md): what was
-found, what was chosen and why, and what each part may cost.
+The three systems that build on [outdoor-lighting.md](outdoor-lighting.md): what was found, what was
+chosen and why, how it works, and what each part costs.
 
 ## What the engine offers, and what it lacks
 
@@ -23,8 +23,9 @@ found, what was chosen and why, and what each part may cost.
 one that eats at the edges. A coarse field of the weather says how much cloud there is, of
 which kind, and how high it grows. Noise is looked up in planet coordinates shifted by the wind.
 
-**Marching** happens for a quarter of the pixels of a half-size picture per frame; the rest comes from
-the frames before. Steps grow with distance and through empty air.
+**Marching** happens in a picture of half the size; Low and Medium take one pixel in four of that per
+frame. Earlier frames smooth it, moved along with the wind. Steps grow with distance and
+through empty air.
 
 **Light on clouds.** Marching towards the sun from every sample is what makes clouds expensive.
 Instead, two volumes around the camera hold how much cloud lies towards the sun and towards the
@@ -72,15 +73,92 @@ Wetness and snow on the ground are sums over the past hours of the same function
 A grid around the camera is filled from it a few rows per frame and goes to the GPU, where everything
 reads it. Weather can also be set by hand; it then changes over gradually.
 
-## Budgets
+## Fog, rain, snow and lightning
 
-High, M1 Pro, 2560 x 1440 at 67% (1715 x 965 rendered, about 1080p's 80%).
+**Fog** has a volume of its own that reaches 24 km, with slices from 1 m on. The air volume of the
+atmosphere is too coarse near the camera for rays between trees, and its tables must not contain
+weather. Mist, dust and the veil of rain are lit by the sun through shadow maps and clouds, by the
+sky and by the probes. Mist collects where the ground lies lower than the land around it, and
+under trees. It is put in front of air, clouds and scene once, so nothing counts twice.
 
-| Part                                     | GPU budget |
-|------------------------------------------|------------|
-| Clouds: marching, history, light volumes | 2.0 ms     |
-| Shadows of clouds                        | 0.3 ms     |
-| Indirect light                           | 2.0 ms     |
-| Fog in the air volume                    | 0.8 ms     |
-| Rain or snow                             | 0.4 ms     |
-| Weather field, wetness, snow             | 0.3 ms     |
+**Rain and snow** near the camera are drops without memory: a number and the distance all of them
+have fallen give the place. They are drawn in the last pass, after the temporal filter, so they stay
+sharp and leave no trails. The ground maps keep them from falling through the ground, and forests hold part
+of the rain back. Splashes find their place in the depth of the picture.
+
+**Surfaces** get wet, muddy and white in the lighting pass, so whatever is drawn takes part. Puddles stand
+on flat ground and show rings while it rains. Smooth surfaces mirror what is in the picture, else the
+ground maps, else the sky; rough ones use the probes.
+
+**Lightning** strikes where and when the storm says; the same moment shows the same strike. The flash
+lights clouds, fog, rain and ground by itself. Shadow maps and probes take no note of it, so
+it causes no extra work. `render.thunder` returns what is heard in a frame, after the time sound
+takes; `render.strike_lightning` makes one strike.
+
+**Wind** is one field: it moves clouds, mist, rain, snow and plants. In space, time and strength it
+is that of the weather; gusts run over the land.
+
+## Who owns what
+
+| Part                              | Written by           | How often                                    | Read by                                   |
+|-----------------------------------|----------------------|----------------------------------------------|-------------------------------------------|
+| Weather grid, 64 x 64             | `weather_update`, CPU | one row per frame; all at once after a jump | the weather map, lightning                |
+| Weather map, 256 x 256 x 4 layers | `weather_update`, GPU | every frame                                 | clouds, fog, rain, surfaces, ground light |
+| Light in the clouds, 3 volumes    | `clouds_light`       | a sixteenth per frame, more when the sun or the clouds move fast | clouds, sun shadows, air, fog, ground light |
+| Ground maps, 5 levels             | `indirect_update`    | one when the camera has moved on             | probes, fog, rain, mirrors                |
+| Light of the ground maps          | `indirect_update`    | one level per frame                          | probes, mirrors                           |
+| Probes, 4 grids                   | `indirect_update`    | one grid per frame                           | lighting, fog, ground light               |
+| Fog volume                        | `fog_update`         | every frame, while there is any              | lighting, lightning                       |
+
+All of a frame reads the same constants, made once in `weather_update`.
+
+## Quality
+
+The presets differ in sizes and counts only. `Custom` opens each of them in the F5 panel, or takes them
+from a file with `--custom=`. `--budget=8` keeps the GPU below 8 ms if it can: it lowers steps in clouds, rays of
+probes and drops of rain in four stages, down quickly and up slowly, with a gap in between so that it does
+not swing. **It can only save about 1 ms**, because most of a frame is terrain and models. To
+save more, lower `--scale`.
+
+## Measured
+
+M1 Pro, 200 frames each, one run each, while other programs were running, so single worst frames may be
+theirs. The canyon of the demo world at 10:00, High, 2560 x 1440 at 67%; milliseconds of the GPU.
+
+| Scene                    | Median | 95%  | Worst | Clouds | Light in clouds, 95% | Indirect | Fog |
+|--------------------------|--------|------|-------|--------|----------------------|----------|-----|
+| No weather, no indirect  | 6.2    | 7.3  | 8.5   |        |                      |          |     |
+| Broken clouds            | 10.1   | 11.3 | 12.9  | 1.2    | 0.4                  | 0.9      |     |
+| Thunderstorm             | 10.7   | 11.8 | 14.3  | 0.9    | 0.3                  | 1.1      | 0.8 |
+| Heavy rain               | 9.4    | 10.7 | 13.3  | 0.8    | 0.2                  | 1.2      | 0.9 |
+| Snow                     | 9.5    | 10.4 | 13.8  | 0.9    | 0.2                  | 1.2      | 0.9 |
+| Mist at 7:30             | 9.2    | 10.4 | 11.0  | 0.8    | 0.2                  | 1.0      | 1.4 |
+| Flying at 60 m/s         | 10.9   | 12.8 | 15.0  | 1.1    | 0.5                  | 1.0      |     |
+| Flying at 600 m/s        | 11.6   | 14.4 | 17.3  | 1.7    | 0.4                  | 1.3      |     |
+| Time at 600 x            | 11.6   | 13.9 | 17.2  | 1.0    | 2.7                  | 0.7      |     |
+| Forest                   | 10.7   | 11.8 | 14.0  | 0.6    | 0.7                  | 1.1      |     |
+
+| Quality, broken clouds | Median | 95%  | Worst | GPU memory |
+|------------------------|--------|------|-------|------------|
+| Low                    | 8.0    | 8.9  | 9.8   | 960 MB     |
+| Medium                 | 8.3    | 9.0  | 11.8  | 997 MB     |
+| High                   | 9.7    | 10.6 | 12.5  | 1067 MB    |
+| Ultra                  | 11.7   | 13.6 | 15.1  | 1118 MB    |
+| Cinematic              | 16.6   | 18.6 | 20.7  | 1610 MB    |
+| High at 1920 x 1080    | 7.0    | 7.8  | 8.8   | 1008 MB    |
+| Low at 1920 x 1080     | 5.6    | 6.3  | 8.4   | 902 MB     |
+
+Rain and snow add 0.4 ms to the last pass. Reading the probes and the weather adds 0.6 to 0.9 ms to
+lighting. The CPU spends 0.1 ms on the weather. Passes overlap on this GPU, so they do not add up to the frame.
+
+## Limits
+
+- Ground maps cannot hold rooms: there is no indoor light, and no roof keeps rain out. Buildings
+  need both.
+- Nothing in the engine glows yet, so indirect light knows the sun, the sky and the ground only.
+- Shadow maps keep the nearest thing towards the sun. In the soft edge of a mountain's shadow, trees
+  lose theirs for about two minutes while the sun goes behind the ridge.
+- Plants sway, but their shadows stand still, and their motion is not known to the temporal filter.
+- Trees are not part of the ground maps except as a dark, rough cover.
+- Puddles are the only water. Nights are black apart from lightning.
+- Thunder is reported, not played: there is no sound.

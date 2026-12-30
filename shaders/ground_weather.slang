@@ -55,7 +55,7 @@ Ground_Weather weather_surface(inout Surface s, Weather w, Texture2DArray<float4
         float porous = saturate((s.roughness - 0.25) * 1.6) * (s.kind == LEAF ? 0.35 : 1);
         s.albedo *= lerp(1, lerp(float3(0.42), float3(0.8), sqrt(saturate(s.albedo))), o.wet * porous);
     }
-    s.roughness = lerp(s.roughness, s.kind == LEAF ? 0.32 : 0.30 + 0.25 * fine, o.wet * 0.9);
+    s.roughness = lerp(s.roughness, s.kind == LEAF ? 0.42 : 0.30 + 0.25 * fine, o.wet * 0.9);
     // Puddles stand in hollows of flat ground.
     if (s.kind == SOLID && wet > 0.55) {
         float level_ground = smoothstep(0.965, 0.993, flat_);

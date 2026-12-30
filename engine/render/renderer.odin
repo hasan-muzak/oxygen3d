@@ -368,7 +368,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		planet.select(&r.terrain.planet, &view)
 		if with_shadows do shadows_plan(&r.shadows, &r.terrain, &view, sun.direction, altitude - ground, r.env.shadow_distance)
-		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_plan(&r.indirect, &r.terrain, &view)
+		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_plan(&r.indirect, &r.terrain, &view, dt)
 		planet.load(&r.terrain.planet)
 		terrain_update(&r.terrain)
 		if r.settings.scatter {

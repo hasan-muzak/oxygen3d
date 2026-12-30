@@ -135,16 +135,13 @@ scene, and its clock runs on while it waits; alone it takes 0.3 ms.
 ## Limits
 
 - Nights are black. Without a moon, stars and airglow there is nothing to see by.
-- Ground and hills send no light to each other; only the ground under the air does, as an average.
 - When time runs hundreds of times faster than real, wide shadow maps lag some frames behind the sun.
 - Where sunlight only grazes a slope, small specks of false shadow remain in `Sun_Visible`. There is
   hardly any light in them to miss.
 
 ## Where later features attach
 
-- **Clouds, fog volumes:** the air pass writes light and transmittance per froxel; a medium
-  is added in `medium_at`, clouds are composited between the sky and the air in the lighting pass.
-- **Cloud shadows:** one more factor in the sun visibility texture.
+- **Clouds, fog, light from the ground:** done, see [clouds-gi-weather.md](clouds-gi-weather.md).
 - **Moon, stars:** a second light uses the same tables with its own direction; stars belong in `sky_radiance`.
-- **Global illumination, ray tracing:** replace the ambient term or the sun visibility texture; nothing else reads them.
+- **Ray tracing:** replace what the probes trace, or the sun visibility texture; nothing else reads them.
 - **Water, glass:** draw after lighting, using `lighting_common.slang` and `aerial.slang`.

@@ -65,6 +65,9 @@ void scatter(uint3 id : SV_DispatchThreadID) {
             lower -= q.z - above;
         }
         float  deep = lerp(lerp(0.25, 2.0, smoothstep(-80, 160, lower)), 1, saturate(ground.x * 1.4 - 0.4));
+        // Under trees, the air stays damp.
+        float  forest = k < 0 ? 0 : relief_colors.SampleLevel(linear_clamp, float3(relief_uv(relief, k, q.xy), k), 0).a;
+        deep *= 1 + 1.5 * forest;
         f.height += clamp(lower, 0, 300) * 0.25;
         float  mist = f.mist * deep * exp(-max(above, 0) / (f.height * lerp(0.6 + a, 1, ground.x))) * lerp(1, banks, 0.9);
         float  dust = f.dust * exp(-max(height, 0) / 900) * lerp(0.6, 1.4, a);
@@ -86,12 +89,10 @@ void scatter(uint3 id : SV_DispatchThreadID) {
             float3 light = sun * (phase * clear + (1 - clear) * 0.55 * saturate(mu_s + 0.1) / (4 * PI) * 4);
             // The sky, less of it below trees, and what the land around sends.
             float3 round = harmonics[0].rgb;
-            float  forest = 0;
             if (relief.info.z > 0) {
                 Bounced b = bounced_at(relief, relief_heights, probes, linear_clamp, tiling, p, frame.up.xyz);
                 round = max(round + float3(b.c[0].x, b.c[1].x, b.c[2].x), 0);
             }
-            if (k >= 0) forest = relief_colors.SampleLevel(linear_clamp, float3(relief_uv(relief, k, q.xy), k), 0).a;
             light += round / PI * canopy_light(forest, saturate(above / 18));
             const float3 SAND = float3(1.0, 0.78, 0.52);
             light *= (mist + rain + dust * SAND * 0.95) / sigma;

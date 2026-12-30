@@ -60,6 +60,9 @@ Indirect :: struct {
 	eyes:     [PROBE_GRIDS][3]f64, // camera at the last update of each grid
 	known:    [PROBE_GRIDS]bool,
 	turn:     int,
+	redrawn:  int, // turn in which a map had to be drawn
+	eye:      [3]f64, // camera in the last frame
+	speed:    f64, // m/s
 	round:    int, // of light
 	rays:     int, // of a probe, in this frame
 	fresh:    bool, // nothing in the probes is right
@@ -104,7 +107,7 @@ indirect_destroy :: proc(n: ^Indirect) {
 
 // Chooses one map to look at and collects the ground in it. Between planet.select and planet.load.
 @(private)
-indirect_plan :: proc(n: ^Indirect, t: ^Terrain, view: ^planet.View) {
+indirect_plan :: proc(n: ^Indirect, t: ^Terrain, view: ^planet.View, dt: f64) {
 	profile.zone("relief plan")
 	up := linalg.normalize(view.position)
 	if n.plane.z == {} || linalg.dot(n.plane.z, up) < math.cos(60_000 / EARTH_RADIUS) {
@@ -112,22 +115,32 @@ indirect_plan :: proc(n: ^Indirect, t: ^Terrain, view: ^planet.View) {
 		for &v in n.views do v.drawn = false
 		n.fresh = true
 	}
+	step := linalg.length(view.position - n.eye)
+	n.speed = step > 5000 ? 0 : step / max(dt, 1e-3) // more than that is a jump, not flight
+	n.eye = view.position
 	n.must = false
 	n.chosen = n.turn % RELIEF_MAPS // look whether something new stands in it
 	for i in 0 ..< RELIEF_MAPS {
 		v := &n.views[i]
+		// In fast flight, the smallest maps would be old before they are of use; the next larger ones do.
+		if RELIEF_RADIUS[i] < n.speed * 0.5 {
+			v.drawn = false
+			continue
+		}
 		d := view.position - v.center
-		reach := v.radius * 0.18
+		// Maps are good for a while after they should be renewed, which spreads the work.
+		reach := v.radius * (n.turn - n.redrawn < 6 ? 0.34 : 0.18)
 		if !v.drawn || abs(linalg.dot(d, v.right)) > reach || abs(linalg.dot(d, v.up)) > reach || abs(linalg.dot(d, v.sun)) > 10_000 {
 			n.chosen, n.must = i, true
 			break
 		}
 	}
+	if !n.must && !n.views[n.chosen].drawn do n.chosen = RELIEF_MAPS - 1
 	w := n.must ? place_relief(n, view.position, RELIEF_RADIUS[n.chosen]) : n.views[n.chosen]
 	towards, behind := cascade_depth(w.radius)
 	box := planet.Caster_View{center = w.center, right = w.right, up = w.up, sun = w.sun, radius = w.radius, towards_sun = towards, behind = behind}
 	planet.collect_casters(&t.planet, view, &box, &n.casters)
-	if n.must do n.views[n.chosen] = w
+	if n.must do n.views[n.chosen], n.redrawn = w, n.turn
 }
 
 @(private)
@@ -243,7 +256,7 @@ indirect_update :: proc(n: ^Indirect, r: ^Renderer, frame, air, shadows: gpu.Buf
 	}
 	gpu.end_compute()
 	ready := true
-	for v in n.views do ready &= v.drawn
+	for v, i in n.views do ready &= v.drawn || RELIEF_RADIUS[i] < n.speed * 0.5
 	if ready do n.fresh = false
 	n.round += 1
 }
