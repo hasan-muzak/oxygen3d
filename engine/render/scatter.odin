@@ -38,6 +38,7 @@ GRIDS := [Grid]Grid_Info {
 	.Trees  = {17, 1500, 420},
 	.Shrubs = {18, 320, 120},
 	.Herbs  = {19, 100, 60},
+	.Grass  = {21, 45, 12},
 }
 
 @(private)
@@ -171,6 +172,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 		s.searched = camera
 		s.missing = false
 		for grid in Grid {
+			if s.models.tallest[grid] <= 0 do continue // no rule plants anything there
 			if linalg.length(camera) - ground.radius - ground_height > s.models.grids[grid].reach do continue
 			for face in 0 ..< i32(6) do search(s, ground, {face = face}, grid, camera, ground_height)
 		}

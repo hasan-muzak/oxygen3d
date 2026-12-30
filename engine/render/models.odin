@@ -27,6 +27,7 @@ Grid :: enum {
 	Trees,  // places 5 m apart
 	Shrubs, // 2.4 m
 	Herbs,  // 1.2 m
+	Grass,  // 0.3 m, for tufts that together cover the ground
 }
 
 // Must match Spread in shaders/scatter_common.slang.
@@ -205,7 +206,8 @@ plan_models :: proc(name: string, set: Model_Set, rules: []Model_Rule) -> (p: Mo
 		case "trees":  grid = .Trees
 		case "shrubs": grid = .Shrubs
 		case "herbs":  grid = .Herbs
-		case: return {}, fmt.tprintf("%s: the grid of \"%s\" must be trees, shrubs or herbs", name, rule.model)
+		case "grass":  grid = .Grass
+		case: return {}, fmt.tprintf("%s: the grid of \"%s\" must be trees, shrubs, herbs or grass", name, rule.model)
 		}
 		model := set.models[at]
 		scale := rule.scale.? or_else {1, 1}

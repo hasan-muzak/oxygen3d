@@ -31,7 +31,16 @@ Making the blades takes 0.5 ms of that. Grass holds 18.5 MB. The trees are compu
 Pictures of far trees instead of boards, 20,000 made-up trees: 6.96 ms instead of 6.93 ms level, 5.45 ms instead of 5.53 ms from above, so no
 difference beyond that between two runs.
 
+Plants from files (a bought package, not in git; `assets/models/forest.json` lists 38 models of it, among them grass, ferns, ivy, lilies and
+young trees), 1080p, scale 0.67, single runs: edge of a forest 8.48 ms, inside it 7.37 ms, open slope 7.90 ms. The same slope with blades
+made by the GPU instead was 9.44 ms.
+
+Blades behind hills are not made (`hills_hide_only_hidden_grass`: 2 to 210 of about 665 cells left out in eight directions, no pixel
+differs). Where no hill hides anything, asking costs 0.3 ms.
+
 ## Known faults
+
+- Grass from files ends at 45 m, and beyond that the ground has another colour.
 
 - Pictures of far trees are flat: where the shadow of another tree falls on one, it does not follow the crown. Broad-leaved trees look a
   little darker than the mesh that takes over nearer by.

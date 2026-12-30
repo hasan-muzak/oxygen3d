@@ -409,6 +409,8 @@ def read_prefab(package, name):
     def of(body):
         return re.search(r"m_GameObject: \{fileID: (-?\d+)", body).group(1)
 
+    if any("m_Name:" not in b for b in blocks.get("1", {"": ""}).values()):
+        raise SystemExit(f"{name} is a variant of another prefab; name that one instead")
     names = {k: re.search(r"m_Name: (.*)", b).group(1).strip() for k, b in blocks["1"].items()}
     filters = {of(b): re.search(r"m_Mesh: \{fileID: (-?\d+), guid: (\w+)", b) for b in blocks.get("33", {}).values()}
     places = {of(b): b for b in blocks["4"].values()}
