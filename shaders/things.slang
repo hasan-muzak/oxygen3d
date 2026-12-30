@@ -2,14 +2,14 @@
 // where it was in the last frame, whatever moved it: the thing as a whole, its bones, a wave, or a new shape.
 //
 // With MATERIAL, the code that engine/material makes stands around this file and says what the surface is. It defines
-//   MASKED   material_opacity: parts are not there      MOVES    material_offset: its points move by themselves
+//   MASKED   material_opacity: parts are not there      BENDS    material_offset: its points move by themselves
 //   MODEL    see material_models.slang                  THIN     without thickness
 //   SPECIAL  writes two more targets
 //   PREVIEW  lit in one go, for the editor
 #ifndef MATERIAL
 #define MATERIAL 0
 #define MASKED 0
-#define MOVES 0
+#define BENDS 0
 #define SPECIAL 0
 #define PREVIEW 0
 #endif
@@ -18,6 +18,9 @@
 #endif
 #include "things_common.slang"
 #include "lighting_common.slang"
+#if CROWD
+#include "crowd_common.slang"
+#endif
 
 struct Shadow_View {
     float4x4 view_proj;  // from positions relative to the camera to the map
@@ -28,6 +31,27 @@ ConstantBuffer<Frame>          frame;
 ConstantBuffer<Shadow_View>    view;
 #endif
 StructuredBuffer<Thing_Vertex> vertices;
+#if CROWD
+// Places that stay on the GPU; see crowd_common.slang. They are stiff.
+ConstantBuffer<Crowd_Eye>      eye;
+StructuredBuffer<Chunk>        chunks;
+StructuredBuffer<Placed>       placed;
+StructuredBuffer<Placed>       before;
+StructuredBuffer<Paint>        paints;
+StructuredBuffer<uint>         state;
+StructuredBuffer<uint2>        list;
+StructuredBuffer<Lot>          lot;
+
+// What a fragment needs to know about the thing it belongs to.
+Body body_of(uint place) {
+    Paint  p = paints[place];
+    Body   b = {};
+    b.color = float4(f16tof32(p.color.x), f16tof32(p.color.x >> 16), f16tof32(p.color.y), f16tof32(p.color.y >> 16));
+    b.info.w = p.info;
+    b.own = p.own;
+    return b;
+}
+#else
 #if MOVING
 StructuredBuffer<Thing_Vertex> vertices_before;
 #endif
@@ -49,6 +73,9 @@ SamplerState                   tiling;
 #include "material_library.slang"
 #endif
 
+Body body_of(uint place) { return bodies[place]; }
+#endif
+
 struct Varyings {
     float4 position : SV_Position;
 #if SIDE
@@ -65,6 +92,9 @@ struct Varyings {
     float2 uv       : TEXCOORD4;
     float3 rest     : TEXCOORD5;
     float3 rest_normal : TEXCOORD6;
+#endif
+#if FADE
+    nointerpolation uint fade : TEXCOORD7;
 #endif
 #endif
 };
@@ -98,6 +128,42 @@ Material_In material_point(Body b, float3 at, float3 normal, float3 rest, float3
 }
 #endif
 
+#if CROWD
+[shader("vertex")]
+Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    uint2  chosen = list[state[OFFSETS + lot[0].lot] + instance];
+    Placed p = placed[chosen.x];
+    int3   cell = chunks[chosen.x / CHUNK].cell;
+    Thing_Vertex v = vertices[vertex];
+    float4 turn = placed_turn(p.turn);
+    float3 stretch = placed_stretch(p), at = float3(v.x, v.y, v.z);
+    float3 world = from_cell(cell, p.at + turned(turn, at * stretch), eye.cell, eye.spot);
+    Varyings o;
+#if SHADOW
+    o.position = mul(view.view_proj, float4(world, 1));
+#else
+    o.position = mul(frame.view_proj, float4(world, 1));
+#if SIDE
+    o.clip = dot(frame.clip.xyz, world) + frame.clip.w;
+#endif
+    o.world = world;
+    o.normal = turned(turn, octahedral(v.normal) / stretch);
+    o.body = chosen.x;
+#if FADE
+    o.fade = chosen.y;
+#endif
+#if MOVING
+    if (eye.spot.w > 0) {
+        Placed q = before[chosen.x];
+        // One that was not there before has kind 0; the fragments ask for that.
+        o.was = (q.kind & 4095u) == 0 ? float4(0) : mul(frame.previous_view_proj, float4(from_cell(cell, q.at + turned(placed_turn(q.turn), at * placed_stretch(q)), eye.cell_before, eye.spot_before), 1));
+    } else o.was = mul(frame.previous_view_proj, float4(world + frame.camera_step.xyz, 1));
+#endif
+#endif
+    return o;
+}
+#else
+
 [shader("vertex")]
 Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     uint index = body_index(instance);
@@ -106,7 +172,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float3 rest = float3(v.x, v.y, v.z), rest_normal = octahedral(v.normal), n = rest_normal;
     float3 at = body_now(b, shape(b, bones, v, rest, true, n));
     float3 normal = body_turn(b, n);
-#if MOVES
+#if BENDS
     at += material_offset(material_point(b, at, safe_normalize(normal), rest, rest_normal, v.uv, true));
 #endif
     Varyings o;
@@ -131,7 +197,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Thing_Vertex w = vertices_before[vertex];
     float3 before_rest = float3(w.x, w.y, w.z), n_before = octahedral(w.normal);
     float3 was = body_before(b, shape(b, bones, w, before_rest, false, n_before));
-#if MOVES
+#if BENDS
     // Relative to where the camera was; what a material can see of the difference is nothing.
     was += material_offset(material_point(b, was - frame.camera_step.xyz, safe_normalize(body_turn(b, n_before)), before_rest, octahedral(w.normal), v.uv, false));
 #endif
@@ -140,6 +206,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 #endif
     return o;
 }
+#endif
 
 #if MATERIAL && (!SHADOW || MASKED)
 Material_In material_pixel(Varyings i, Body b, float3 n) {
@@ -264,7 +331,13 @@ struct Target {
 
 [shader("fragment")]
 Target fragment_main(Varyings i) {
-    Body b = bodies[i.body];
+#if FADE
+    // Two levels of detail that change over cover each other's holes.
+    float noise = pixel_noise(i.position.xy, frame.size.z);
+    if ((i.fade & 256u) != 0) noise = 1 - noise;
+    if (float(i.fade & 255u) / 255 <= noise) discard;
+#endif
+    Body b = body_of(i.body);
     Surface s;
     // Both sides are drawn; the normal is for the one that is seen.
     float3 facing = cross(ddx(i.world), ddy(i.world)), n = normalize(i.normal);

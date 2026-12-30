@@ -42,7 +42,7 @@ view_is_cut :: proc "contextless" (p: Past, c: Camera, above: f64) -> bool {
 // Whether things that move by themselves write how.
 @(private)
 with_moving :: proc(s: Settings) -> bool {
-	return (s.scatter && s.weather || with_things(s)) && with_history(s)
+	return (s.scatter && s.weather || with_things(s) || with_crowd(s)) && with_history(s)
 }
 
 // Whether pictures are put together from several frames, by whatever filter.

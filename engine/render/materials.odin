@@ -768,14 +768,14 @@ material_reach :: proc(m: ^Materials, b: ^Body, radius: f64) -> f64 {
 
 // ---------------------------------------------------------------- previews
 
-Preview_Shape :: enum {
+Material_Shape :: enum {
 	Ball,
 	Box,
 	Sheet,
 }
 
 // What to show of the material instead of its light; the numbers are in things.slang.
-Preview_Look :: enum {
+Material_Look :: enum {
 	Lit,
 	Base_Color,
 	Normal,
@@ -787,25 +787,25 @@ Preview_Look :: enum {
 	Special,
 }
 
-Preview :: struct {
+Material_Preview :: struct {
 	things: Things, // the shapes
-	meshes: [Preview_Shape]int,
+	meshes: [Material_Shape]int,
 	depth:  gpu.Texture,
-	shape:  Preview_Shape,
-	look:   Preview_Look,
+	shape:  Material_Shape,
+	look:   Material_Look,
 	turn:   f64, // radians
 	pitch:  f64,
 	sun:    f64, // which way the light comes from, radians
 	exposure: f32,
 }
 
-make_preview :: proc() -> (p: Preview) {
+make_material_preview :: proc() -> (p: Material_Preview) {
 	p.meshes = {.Ball = add_ball(&p.things, 96), .Box = add_box(&p.things, {1.3, 1.3, 1.3}), .Sheet = add_sheet(&p.things, {1.8, 1.8}, 32, 32)}
 	p.turn, p.pitch, p.sun, p.exposure = 0.6, 0.35, 0.9, 1
 	return
 }
 
-destroy_preview :: proc(p: ^Preview) {
+destroy_material_preview :: proc(p: ^Material_Preview) {
 	destroy_things(&p.things)
 	gpu.destroy_texture(&p.depth)
 	p^ = {}
@@ -813,7 +813,7 @@ destroy_preview :: proc(p: ^Preview) {
 
 // Draws a shape with a material into a texture (BGRA8), outside of any other pass and after `render`. Says no while its
 // shader is not there yet, and leaves the texture as it was.
-draw_preview :: proc(m: ^Materials, r: ^Renderer, p: ^Preview, number: int, target: gpu.Texture) -> bool {
+draw_material_preview :: proc(m: ^Materials, r: ^Renderer, p: ^Material_Preview, number: int, target: gpu.Texture) -> bool {
 	if number <= 0 || number > len(m.states) || m.world.buffer.native == nil do return false
 	s := &m.states[number - 1]
 	if s.group < 0 || m.groups[s.group].shown == nil do return false

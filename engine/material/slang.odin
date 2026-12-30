@@ -367,7 +367,7 @@ shader_text :: proc(c: ^Compiled, level: Level, pass: Pass) -> (text: string, fi
 	code := &c.code[level]
 	// Mirrors and probes light everything the plain way.
 	special := c.special && (pass == .Solid || pass == .Moving)
-	fmt.sbprintf(&b, "// Made by engine/material; do not edit.\n#define MATERIAL 1\n#define MASKED %d\n#define MOVES %d\n#define MODEL %d\n#define THIN %d\n#define SPECIAL %d\n",
+	fmt.sbprintf(&b, "// Made by engine/material; do not edit.\n#define MATERIAL 1\n#define MASKED %d\n#define BENDS %d\n#define MODEL %d\n#define THIN %d\n#define SPECIAL %d\n",
 		int(c.masked), int(c.moves), int(c.model), int(c.thin), int(special))
 	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n",
 		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview))

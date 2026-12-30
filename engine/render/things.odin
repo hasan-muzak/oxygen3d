@@ -292,7 +292,6 @@ things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f
 	rf := &r.reflections
 	beside: [len(rf.views)][dynamic]Seen_Body
 	for &b in beside do b.allocator = context.temp_allocator
-	d.cascade = place_cascade(camera, sun, THING_SHADOWS)
 	towards, behind := cascade_depth(d.cascade.radius)
 	for &b, i in t.bodies {
 		if b.hidden || b.mesh < 0 || b.mesh >= len(t.meshes) || b.size <= 0 do continue
@@ -440,10 +439,15 @@ things_draw :: proc(r: ^Renderer, list: ^Thing_List, pass: material.Pass, p: gpu
 @(private)
 things_draw_shadows :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, camera: [3]f64) {
 	d, s := &r.things, &r.shadows
-	d.cascade.drawn = d.casting > 0
-	if d.casting == 0 do return
+	crowd := with_crowd(r.settings) && r.settings.crowd.count > 0
+	casting := with_things(r.settings) && d.casting > 0
+	d.cascade.drawn = casting || crowd
+	if !d.cascade.drawn do return
+	if crowd do crowd_look_from_sun(r, &d.cascade, camera, 2 * d.cascade.radius / f64(s.quality.shadow_size), true)
 	view := shadow_view(cascade_constants(&d.cascade, camera, s.quality.shadow_size))
 	gpu.begin_render("thing shadows", {}, s.maps, layer = len(s.cascades))
-	things_draw(r, &d.sun, .Shadow, d.shadow, frame, gpu.upload(&view))
+	view_slice := gpu.upload(&view)
+	if casting do things_draw(r, &d.sun, .Shadow, d.shadow, frame, view_slice)
+	if crowd do crowd_draw(r, &r.crowd.sun, r.crowd.shadow, {}, frame, view_slice)
 	gpu.end_render()
 }

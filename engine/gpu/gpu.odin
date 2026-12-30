@@ -118,3 +118,12 @@ Memory :: struct {
 	bytes: int,
 	count: int,
 }
+
+// A texture that exists now.
+Held_Texture :: struct {
+	native:        rawptr,
+	label:         string,
+	width, height: int,
+	bytes:         int,
+	flat:          bool, // neither 3D nor an array
+}

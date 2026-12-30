@@ -44,6 +44,7 @@ Cascade :: struct {
 	drawn:          bool,
 	ground:         u64, // signature of the patches in it
 	plants:         int, // version of the models in it
+	crowd:          int, // and of the crowd
 	frame:          u64,
 }
 
@@ -73,7 +74,7 @@ shadows_init :: proc(s: ^Shadows, settings: Settings, q: Quality_Settings) -> bo
 	s.casters = make([]planet.Casters, q.cascades)
 	s.first = q.first_radius
 	s.maps = gpu.create_texture({
-		label = "shadow maps", width = q.shadow_size, height = q.shadow_size, layers = q.cascades + (with_things(settings) ? 1 : 0), format = .D32F, usage = {.Sampled, .Target},
+		label = "shadow maps", width = q.shadow_size, height = q.shadow_size, layers = q.cascades + (with_things(settings) || with_crowd(settings) ? 1 : 0), format = .D32F, usage = {.Sampled, .Target},
 	})
 	s.terrain = gpu.create_render_pipeline({
 		shader = "terrain_shadow", vertex = "vertex_main", depth = .D32F, depth_write = true, depth_clamp = true,
@@ -191,7 +192,7 @@ shadows_draw :: proc(s: ^Shadows, r: ^Renderer, frame: gpu.Buffer_Slice, camera:
 		c := &s.cascades[i]
 		if k >= s.must {
 			texel := 2 * c.radius / f64(s.quality.shadow_size)
-			if c.ground == s.casters[i].signature && (!casts_models(s, r, texel) || c.plants == r.scatter.version) {
+			if c.ground == s.casters[i].signature && (!casts_models(s, r, texel) || c.plants == r.scatter.version) && (!with_crowd(r.settings) || c.crowd == r.settings.crowd.version) {
 				s.calm += 1
 				continue
 			}
@@ -227,6 +228,10 @@ draw_cascade :: proc(s: ^Shadows, r: ^Renderer, frame: gpu.Buffer_Slice, i: int,
 		scatter_look_from_sun(&r.scatter, &s.selection, c, camera, r.look_scale, finest, texel * 3)
 	}
 
+	crowd := with_crowd(r.settings) && r.settings.crowd.count > 0
+	if with_crowd(r.settings) do c.crowd = r.settings.crowd.version
+	if crowd do crowd_look_from_sun(r, c, camera, texel, false)
+
 	gpu.begin_render("shadow maps", {}, s.maps, layer = i)
 	t := &r.terrain
 	draw_patches :: proc(s: ^Shadows, t: ^Terrain, frame, view: gpu.Buffer_Slice, patches: []planet.Patch, first, count: int) {
@@ -237,6 +242,7 @@ draw_cascade :: proc(s: ^Shadows, r: ^Renderer, frame: gpu.Buffer_Slice, i: int,
 	draw_patches(s, t, frame, view_slice, s.casters[i].whole[:], 0, t.index_count)
 	for q, k in s.casters[i].quarters do draw_patches(s, t, frame, view_slice, q[:], k * quarter, quarter)
 	if models do scatter_draw_shadow(&r.scatter, &s.selection, s.models, frame, view_slice)
+	if crowd do crowd_draw(r, &r.crowd.sun, r.crowd.shadow, {}, frame, view_slice)
 	gpu.end_render()
 }
 

@@ -1,6 +1,7 @@
 #+build darwin
 package gpu
 
+import "base:runtime"
 import "../profile"
 import NS "core:sys/darwin/Foundation"
 import CA "vendor:darwin/QuartzCore"
@@ -42,6 +43,7 @@ ctx: struct {
 	shader_dir: string,
 	frames:     [FRAMES_IN_FLIGHT]Frame,
 	index:      int,
+	textures:   [dynamic]Held_Texture,
 	memory:     [dynamic]Memory,
 	gpu_ms:     f64,
 	gpu_end:    f64, // when the last finished frame ended, seconds
@@ -64,6 +66,8 @@ init :: proc(layer: rawptr, shader_dir: string) -> bool {
 	}
 	ctx.queue = ctx.device->newCommandQueue()
 	ctx.shader_dir = shader_dir
+	// Not left to the first texture, which may be made while memory for one frame is in use.
+	ctx.textures = make([dynamic]Held_Texture)
 
 	if layer != nil {
 		ctx.layer = (^CA.MetalLayer)(layer)
@@ -184,6 +188,7 @@ create_texture :: proc(desc: Texture_Desc) -> Texture {
 	defer name->release()
 	t->setLabel(name)
 	track(desc.label, int(t->allocatedSize()), 1)
+	append(&ctx.textures, Held_Texture{t, desc.label, desc.width, desc.height, int(t->allocatedSize()), desc.depth <= 1 && desc.layers == 0})
 	return {native = t, desc = desc}
 }
 
@@ -248,11 +253,26 @@ memory :: proc() -> []Memory {
 	return ctx.memory[:]
 }
 
+// Every texture there is now.
+textures :: proc() -> []Held_Texture {
+	return ctx.textures[:]
+}
+
+// Pixels a texture may be wide and high at most. Metal has no call for it, so this follows Apple's table of features; newer
+// families may allow more, but no less.
+largest_texture :: proc() -> int {
+	return ctx.device->supportsFamily(.Apple3) || ctx.device->supportsFamily(.Mac2) ? 16_384 : 8192
+}
+
 // Safe while frames are in flight: command buffers retain what they use.
 destroy_texture :: proc(t: ^Texture) {
 	if t.native != nil {
 		native := (^MTL.Texture)(t.native)
 		track(t.desc.label, -int(native->allocatedSize()), -1)
+		for held, i in ctx.textures do if held.native == t.native {
+			unordered_remove(&ctx.textures, i)
+			break
+		}
 		native->release()
 	}
 	t^ = {}
@@ -441,8 +461,9 @@ shader_library :: proc(shader: string) -> ^MTL.Library {
 		}
 	}
 	if ctx.library != nil do ctx.library->release()
-	delete(ctx.library_name)
-	ctx.library, ctx.library_name = library, strings.clone(shader)
+	// Outlives whatever allocator the caller has at the moment.
+	delete(ctx.library_name, runtime.default_allocator())
+	ctx.library, ctx.library_name = library, strings.clone(shader, runtime.default_allocator())
 	return library
 }
 
@@ -797,6 +818,13 @@ end_compute :: proc() {
 }
 
 // Fills the mips of textures from their full size.
+// In the frame that is being recorded.
+copy_buffer :: proc(from, to: Buffer, bytes: int) {
+	e := frame().cmd->blitCommandEncoder()
+	e->copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size((^MTL.Buffer)(from.native), 0, (^MTL.Buffer)(to.native), 0, NS.UInteger(bytes))
+	e->endEncoding()
+}
+
 generate_mips :: proc(textures: ..Texture) {
 	e := frame().cmd->blitCommandEncoder()
 	for t in textures do e->generateMipmapsForTexture((^MTL.Texture)(t.native))
@@ -814,7 +842,7 @@ copy_layers :: proc(from, to: Texture, layers: int) {
 // `more_colors` are drawn to together with `color`. `layer` is the one to draw to in
 // every target that is an array. With `keep`, that many of the first colors and the depth go on where an earlier pass
 // left them, and only the others are cleared.
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0, keep := 0) {
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0, keep_depth := false, keep := 0) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	for i in 0 ..= len(more_colors) {
 		texture := i == 0 ? color : more_colors[i - 1]
@@ -834,7 +862,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
 		z->setSlice(NS.UInteger(layer))
-		z->setLoadAction(keep > 0 ? .Load : .Clear)
+		z->setLoadAction(keep_depth || keep > 0 ? .Load : .Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
 	}

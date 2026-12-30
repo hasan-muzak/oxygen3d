@@ -23,12 +23,15 @@ import mu "vendor:microui"
 import "vendor:sdl3"
 
 Options :: struct {
-	shot:          string `usage:"Render without a window and save a PNG or BMP here."`,
+	shot:          string `usage:"Render without a window and save a PNG or BMP here, or an EXR with the light before the camera changes it."`,
 	frames:        int    `usage:"With --shot, save this many frames in a row, numbered, to look for flicker."`,
 	bench:         int    `usage:"Render this many frames without a window and print GPU times."`,
 	suite:         string `usage:"Measure all ways to make edges and to scale up along fixed paths, and save the numbers here as JSON."`,
-	suite_sizes:   string `usage:"With --suite, sizes of the picture (default 1280x720,1920x1080,2560x1440)."`,
+	suite_sizes:   string `usage:"With --suite, sizes of the picture, such as 1080p,4K,7680x4320, or all from 720p to 8K (default 720p,1080p,1440p). The display does not matter."`,
+	memory_limit:  f64    `usage:"With --suite or --size, gigabytes the GPU may hold; larger sizes are left out (default 80 % of what the system advises)."`,
+	size:          string `usage:"Size of the picture, such as 4K or 3840x2160, whatever the display; the window shows it scaled to fit."`,
 	suite_path:    string `usage:"With --suite, only this path: Walk, Flight or Turn."`,
+	suite_steps:   string `usage:"With --suite and --crowd, ways to compare, such as Bodies,CPU,Frustum,Levels,Occlusion, or all (default All, the whole of the new way)."`,
 	suite_mode:    string `usage:"With --suite, only modes with this in their name, such as Temporal."`,
 	report:        string `usage:"Save the --bench results here as JSON."`,
 	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,
@@ -65,6 +68,9 @@ Options :: struct {
 	grass_reach:   f64    `usage:"With --forest, metres up to which grass stands (default from its number)."`,
 	tree_triangles: int   `usage:"With --forest, triangles of a tree near the camera (default 6000)."`,
 	plain_forest:  bool   `usage:"With --forest, one picture per surface instead of two."`,
+	crowd:         Crowd_Scene `usage:"A made-up place full of stiff things: Rocks, City, Open or Dynamic."`,
+	crowd_count:   int    `usage:"With --crowd, how many (default 100000)."`,
+	crowd_steps:   Crowd_Steps `usage:"With --crowd, how much is done in the new way: All (default), Bodies, CPU, Frustum, Levels or Occlusion."`,
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	mirrors:       int    `usage:"Put this many mirrors in front of the camera, the first of them lying like a pond."`,
 	probes:        int    `usage:"Put this many probes for reflections in front of the camera, with a shiny ball in each."`,
@@ -378,7 +384,7 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera) 
 	_ = sdl3.SetWindowTitle(window, fmt.ctprint(message))
 }
 
-run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
+run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^Crowds) -> bool {
 	ground := render.make_ground(r.settings)
 	camera := make_camera(o, &ground)
 	target := gpu.create_texture({
@@ -397,7 +403,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 		render.render(r, view, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
-		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) do break
+		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) && render.crowd_pending(r) == 0 do break
 	}
 	r.debug = show
 	if show != .None do for _ in 0 ..< 40 {
@@ -415,6 +421,10 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 	if o.forest > 0 {
 		n := render.scatter_count(r, camera.position)
 		fmt.printfln("made-up forest: %d trees, %d stones, %d tufts of grass around the camera; %d drawn with %d triangles, %d left out", n.standing[.Trees], n.standing[.Shrubs], n.standing[.Herbs], n.drawn, n.triangles, n.lost)
+	}
+	if o.crowd != .None && o.crowd_steps != .Bodies {
+		n := render.crowd_count(r)
+		fmt.printfln("crowd: %d drawn with %d triangles, levels %v; %v", n.drawn, n.triangles, n.levels, r.crowd.numbers)
 	}
 	if o.capture != "" {
 		gpu.wait_idle()
@@ -440,6 +450,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 		}
 		environment.advance(&r.env.clock, 1.0 / 60)
 		if o.things > 0 do movers_step(movers, f64(i) / 60)
+		crowds_step(crowds, i)
 		if o.strike > 0 && i == 10 do render.strike_lightning(r, camera.position + camera.heading * o.strike)
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
@@ -470,15 +481,18 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 		if o.trace != "" do ok &= profile.write_trace(o.trace)
 		if o.compare != "" do ok &= profile.compare_report(o.compare, report)
 	}
-	if o.shot != "" do ok &= save_picture(target, o.shot)
+	if strings.has_suffix(o.shot, ".exr") {
+		problem := render.save_light(r, o.shot, {o.width, o.height})
+		if problem != "" do fmt.eprintln(problem)
+		ok &= problem == ""
+	} else if o.shot != "" do ok &= save_picture(target, o.shot)
 	return ok
 }
 
 save_picture :: proc(t: gpu.Texture, file: string) -> bool {
 	w, h := t.desc.width, t.desc.height
-	pixels := make([]byte, w * h * 4)
+	pixels := gpu.fetch_texture(t, 4)
 	defer delete(pixels)
-	gpu.read_texture(t, pixels, 4)
 	path := strings.clone_to_cstring(file, context.temp_allocator)
 	surface := sdl3.CreateSurfaceFrom(c.int(w), c.int(h), .BGRX32, raw_data(pixels), c.int(w * 4))
 	defer sdl3.DestroySurface(surface)
@@ -487,13 +501,23 @@ save_picture :: proc(t: gpu.Texture, file: string) -> bool {
 	return saved
 }
 
+// Saves the last frame in the size it was drawn in.
+save_view :: proc(r: ^render.Renderer, picture: gpu.Texture, exr: bool) -> string {
+	_ = os.make_directory("captures")
+	size := [2]int{picture.desc.width, picture.desc.height}
+	name := fmt.tprintf("captures/picture-%dx%d-%d.%s", size.x, size.y, time.to_unix_seconds(time.now()), exr ? "exr" : "png")
+	if exr do if problem := render.save_light(r, name, size); problem != "" do return problem
+	if !exr && !save_picture(picture, name) do return "could not save the picture"
+	return fmt.tprintf("saved %s", name)
+}
+
 save_trace :: proc(panel: ^overlay.Overlay) {
 	_ = os.make_directory("captures")
 	name := fmt.tprintf("captures/trace-%d.json", time.to_unix_seconds(time.now()))
 	overlay.set_message(panel, profile.write_trace(name) ? fmt.tprintf("saved %s", name) : "could not save the trace")
 }
 
-run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers) {
+run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers, crowds: ^Crowds) {
 	settings := r.settings
 	surface := render.make_ground(settings)
 	camera := make_camera(o, &surface)
@@ -507,6 +531,11 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 	previous := time.tick_now()
 	title_time: f64
 	title_frames: int
+	preview: render.Preview
+	defer render.preview_destroy(&preview)
+	wanted := panel.picture.size // of the picture; zero for that of the window
+	if o.size != "" do panel.picture.size, _ = parse_size(o.size)
+	drawn := [2]int{1280, 720} // of the last picture
 	kept := what_is_set(r)
 	kept.saved = true
 
@@ -549,6 +578,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 				case .F3: save_trace(panel)
 				case .F5: panel.outdoors.visible = !panel.outdoors.visible
 				case .F6: panel.picture.visible = !panel.picture.visible
+				case .F7: panel.picture.wish = .Save_PNG
 				case .F4:
 					copy_view(window, panel, camera)
 					title_time, title_frames = -3, 0 // leave the message up for a while
@@ -587,12 +617,53 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 		w, h: c.int
 		_ = sdl3.GetWindowSizeInPixels(window, &w, &h)
 		gpu.resize_surface(int(w), int(h))
+		if panel.picture.size != wanted {
+			// Only after it is known to fit, so the size is refused and not made smaller.
+			problem := panel.picture.size == {} || r.scene.native == nil ? "" : render.size_problem(r, drawn, panel.picture.size, int(o.memory_limit * 1e9))
+			if r.scene.native == nil && panel.picture.size != {} && max(panel.picture.size.x, panel.picture.size.y) > gpu.largest_texture() do problem = "this GPU has no textures as large as that"
+			if problem != "" {
+				panel.picture.size = wanted
+				delete(panel.picture.told)
+				panel.picture.told = strings.clone(problem)
+				fmt.eprintln(problem)
+			} else if r.scene.native != nil || panel.picture.size == {} do wanted = panel.picture.size // at the start, one frame comes first to know its memory
+			if wanted == {} do render.preview_destroy(&preview)
+		}
+		wish := panel.picture.wish
+		panel.picture.wish = .None
+		size := wanted
+		if size == {} do size = {int(w), int(h)}
+		if wish != .None && min(size.x, size.y) > 0 {
+			// Between two frames of the window, which keeps what it shows. So none of this is in the times of a frame.
+			delete(panel.picture.told)
+			if wish == .Measure do panel.picture.told = strings.clone(measure_view(r, camera_basis(&camera), size, "captures"))
+			else {
+				picture := render.preview_picture(&preview, size)
+				gpu.begin_frame()
+				render.render(r, camera_basis(&camera), picture, dt)
+				gpu.end_frame()
+				panel.picture.told = strings.clone(save_view(r, picture, wish == .Save_EXR))
+			}
+			fmt.println(panel.picture.told)
+			if wanted == {} do render.preview_destroy(&preview)
+			profile.reset(10)
+			_ = time.tick_lap_time(&previous)
+			continue
+		}
 		gpu.begin_frame()
 		action: overlay.Action
 		if output, ok := gpu.acquire_surface(); ok {
 			environment.advance(&r.env.clock, dt)
 			if o.things > 0 do movers_step(movers, r.seconds + dt)
-			render.render(r, camera_basis(&camera), output, dt)
+			crowds_step(crowds, int(r.seconds * 60))
+			if wanted != {} {
+				render.render(r, camera_basis(&camera), render.preview_picture(&preview, wanted), dt)
+				render.preview_draw(&preview, output)
+				drawn = wanted
+			} else {
+				render.render(r, camera_basis(&camera), output, dt)
+				drawn = {output.desc.width, output.desc.height}
+			}
 			action = overlay.draw(panel, r, output, {
 				{"terrain", &settings.terrain},
 				{"models", &settings.scatter},
@@ -613,12 +684,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			// The picture stays as it was set, and its volumes change owner.
 			picture, tone, volumes := r.picture, r.tone, r.volumes
 			r.volumes = {}
-			choices := render.choices_of(r)
+			choices, crowd_look := render.choices_of(r), r.crowd_look
 			mirrors, probes := slice.clone_to_dynamic(r.reflections.mirrors[:]), slice.clone(r.reflections.probes[:], context.temp_allocator)
 			render.destroy(r)
 			if !render.init(r, settings, env, anchor) do return
 			r.picture, r.tone, r.volumes = picture, tone, volumes
 			render.apply_choices(r, choices)
+			r.crowd_look = crowd_look
 			delete(r.reflections.mirrors)
 			r.reflections.mirrors = mirrors
 			render.replace_probes(r, probes)
@@ -652,6 +724,14 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 main :: proc() {
 	o := Options{aa = .Temporal, width = 2560, height = 1440, view = "ground", map_size = 10, map_height = 2600, map_low = GROUND_LEVEL, map_fade = 0.15, map_detail = 1, quality = .High, latitude = UNSET, longitude = UNSET, utc = UNSET, time_speed = UNSET, ev = UNSET, cover = UNSET}
 	flags.parse_or_exit(&o, os.args, .Unix)
+	if o.size != "" {
+		size, ok := parse_size(o.size)
+		if !ok {
+			fmt.eprintfln("--size=%s is no size; use one such as 3840x2160 or 4K", o.size)
+			os.exit(1)
+		}
+		o.width, o.height = size.x, size.y
+	}
 
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
@@ -707,6 +787,10 @@ main :: proc() {
 	profile.init(history = o.suite != "" ? SUITE_FRAMES + 8 : profile.HISTORY)
 	r := new(render.Renderer)
 	if !gpu.init(layer, "build/shaders") do os.exit(1)
+	if headless && max(o.width, o.height) > gpu.largest_texture() {
+		fmt.eprintfln("%dx%d is more than the %d pixels this GPU allows", o.width, o.height, gpu.largest_texture())
+		os.exit(1)
+	}
 	maps: render.Maps
 	if o.world != "" && settings.terrain {
 		file, problem := render.load_world(fmt.tprintf("%s/world.json", o.world), WORLD_CENTER)
@@ -768,9 +852,17 @@ main :: proc() {
 		movers_start(&movers, o.things, &first, &start, settings.terrain)
 		settings.things = &movers.things
 	}
+	if o.crowd_count <= 0 do o.crowd_count = 100_000
 	env, anchor := make_environment(o, first.position)
 	if o.suite != "" do os.exit(run_suite(o, settings, env, anchor) ? 0 : 1)
+	crowds: Crowds
+	if o.crowd != .None {
+		crowds_start(&crowds, o.crowd, o.crowd_count, &first, &start, o.crowd_steps == .Bodies)
+		if o.crowd_steps != .Bodies do settings.crowd = &crowds.crowd
+		else if settings.things == nil do settings.things = &crowds.things
+	}
 	if !render.init(r, settings, env, anchor) do os.exit(1)
+	crowds_look(r, o.crowd_steps)
 	place_reflections(r, &movers.things, o.mirrors, o.probes, &first, &start, settings.terrain)
 	if o.mirror_scale > 0 do r.reflections.look.mirror_scale = o.mirror_scale
 	if o.mirror_every > 0 do r.reflections.look.mirror_every = o.mirror_every
@@ -802,9 +894,9 @@ main :: proc() {
 	}
 	r.debug, r.debug_layer = o.show, o.show_layer
 	if headless {
-		if !run_headless(r, o, &movers) do os.exit(1)
+		if !run_headless(r, o, &movers, &crowds) do os.exit(1)
 	} else {
-		run_window(r, o, window, &movers)
+		run_window(r, o, window, &movers, &crowds)
 		sdl3.Quit()
 	}
 }
