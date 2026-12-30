@@ -151,7 +151,7 @@ gpu_and_cpu_choose_the_same :: proc(t: ^testing.T) {
 	if !testing.expect(t, stage_start(&s, crowd_settings(&c), 640, 360, .Clear)) do return
 	defer stage_end(&s)
 	delete(crowd_scatter(&c, &s, shapes[:], 6000, 700))
-	s.r.crowd_look.occlusion = false
+	s.r.crowd_look.hidden = .Draw
 	stage_draw(&s, 2)
 	total, apart := 0, 0
 	for view in 0 ..< 8 {
@@ -199,7 +199,7 @@ nothing_seen_is_left_out :: proc(t: ^testing.T) {
 	stage_settle(&s)
 	home := s.camera
 	depth_after_jump :: proc(s: ^Stage, home, to: render.Camera, occlusion: bool) -> (depth: []byte, drawn: int) {
-		s.r.crowd_look.occlusion = occlusion
+		s.r.crowd_look.hidden = occlusion ? .Leave_Out : .Draw
 		s.camera = home
 		stage_draw(s, 3, 0)
 		s.camera = to
@@ -241,6 +241,7 @@ farthest_depth_is_the_farthest :: proc(t: ^testing.T) {
 	defer stage_end(&s)
 	// Hidden ones only: the second step draws nothing, so the depth afterwards is the one that was asked.
 	render.add_member(&c, {shape = ball, place = s.camera.position + s.camera.forward * 6, turn = 1, stretch = 2, color = 0.5, roughness = 1})
+	s.r.crowd_look.hidden = .Leave_Out
 	stage_settle(&s)
 	stage_draw(&s, 3, 0)
 	gpu.wait_idle()
@@ -282,7 +283,7 @@ a_view_without_room_gets_more :: proc(t: ^testing.T) {
 	if !testing.expect(t, stage_start(&s, crowd_settings(&c), 320, 180, .Clear)) do return
 	defer stage_end(&s)
 	delete(crowd_scatter(&c, &s, {ball}, 5000, 60))
-	s.r.crowd_look.occlusion, s.r.crowd.room = false, 100
+	s.r.crowd_look.hidden, s.r.crowd.room = .Draw, 100
 	stage_draw(&s, 1)
 	few := render.crowd_count(s.r).drawn
 	most := 0
@@ -351,7 +352,7 @@ a_group_is_never_missing :: proc(t: ^testing.T) {
 		render.add_member(&c, {shape = box, place = middle + s.camera.right * k.x + s.camera.up * k.y + s.camera.forward * k.z, turn = turn, stretch = 2, color = {0.8, 0.1, 0.1}, roughness = 1, group = group})
 	}
 	render.add_member(&c, {shape = box, place = middle, turn = turn, stretch = 4, color = {0.8, 0.1, 0.1}, roughness = 1, group = group, flags = {.Stands_For_All}})
-	s.r.crowd_look.occlusion = false
+	s.r.crowd_look.hidden = .Draw
 	counts: [3]int
 	first: [][4]u8
 	defer delete(first)
@@ -425,11 +426,11 @@ panel_steers_the_crowd :: proc(t: ^testing.T) {
 	testing.expectf(t, s.r.crowd.numbers.drawn >= 3, "%v", s.r.crowd.numbers)
 	was := s.r.crowd_look
 	testing.expect(t, click(&h, "Error that may show", 300) && s.r.crowd_look.error != was.error)
-	testing.expect(t, click(&h, "Leave out what is hidden", 5) && s.r.crowd_look.occlusion != was.occlusion)
 	testing.expect(t, click(&h, "Hold what is seen, to look at it from elsewhere", 5) && s.r.crowd_look.frozen)
 	hand_frame(&h) // a click counts from the next frame on
 	// Held: turned away, the same are drawn.
 	n := render.crowd_count(s.r).drawn
+	testing.expectf(t, s.r.crowd.stopped != nil, "nothing is held")
 	stage_look(&s, 180, 0)
 	hand_frame(&h)
 	testing.expectf(t, render.crowd_count(s.r).drawn == n && n >= 3, "%d, then %d", n, render.crowd_count(s.r).drawn)
@@ -472,5 +473,25 @@ choosing_early_changes_nothing :: proc(t: ^testing.T) {
 		a, b := depths[0][round], depths[1][round]
 		for x, i in a do if x != b[i] do wrong += 1
 		testing.expectf(t, wrong == 0, "round %d: %d bytes of the depth differ", round, wrong)
+	}
+}
+
+@(test)
+hidden_things_are_left_out_where_it_pays :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	for wall in ([2]bool{true, false}) {
+		rand.reset(4)
+		c := render.make_crowd()
+		defer render.destroy_crowd(&c)
+		box, ball := crowd_box(&c), crowd_ball(&c)
+		s: Stage
+		if !testing.expect(t, stage_start(&s, crowd_settings(&c), 320, 180, .Clear)) do return
+		defer stage_end(&s)
+		for _ in 0 ..< (wall ? 60_000 : 3000) do render.add_member(&c, {shape = ball, place = s.camera.position + s.camera.forward * by_chance(20, 60) + s.camera.right * by_chance(-10, 10) + s.camera.up * by_chance(-1, 6), turn = 1, stretch = 0.3, color = 0.5, roughness = 1})
+		if wall do render.add_member(&c, {shape = box, place = s.camera.position + s.camera.forward * 8, turn = 1, stretch = {4, 30, 30}, color = 0.5, roughness = 1})
+		if wall do render.add_member(&c, {shape = box, place = s.camera.position + s.camera.forward * 8, turn = 1, stretch = {30, 4, 30}, color = 0.5, roughness = 1})
+		stage_draw(&s, 300, 0)
+		testing.expectf(t, s.r.crowd.pays == wall, "wall %v: %v, %v", wall, s.r.crowd.load, s.r.crowd.numbers)
 	}
 }

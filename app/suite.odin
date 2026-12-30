@@ -283,7 +283,7 @@ measure :: proc(o: Options, settings: render.Settings, env: environment.Environm
 	defer free(r)
 	if !render.init(r, settings, env, anchor) do return {}, "the shaders could not be loaded"
 	defer render.destroy(r)
-	crowds_look(r, mode.steps)
+	crowds_look(r, mode.steps, o.crowd_error)
 	start_time := time.duration_seconds(time.tick_since(began))
 	if mode.upscaler != "" && r.settings.upscaler != mode.upscaler do return {}, "not available on this GPU"
 	first := path_camera(path, start, 0, &ground)
@@ -475,7 +475,7 @@ run_suite :: proc(o: Options, settings: render.Settings, env: environment.Enviro
 				continue
 			}
 			for steps in Crowd_Steps {
-				if steps == .All || (!strings.equal_fold(o.suite_steps, "all") && !strings.contains(o.suite_steps, fmt.tprint(steps))) do continue
+				if (!strings.equal_fold(o.suite_steps, "all") && !strings.contains(o.suite_steps, fmt.tprint(steps))) do continue
 				k := m
 				k.steps, k.name = steps, fmt.aprintf("%s, %v", m.name, steps)
 				append(&modes, k)

@@ -211,14 +211,17 @@ void arrange() {
     state[SORT_GROUPS + 1].store(1);
     state[SORT_GROUPS + 2].store(1);
     state[SEEN_CHUNKS].store(state[CHUNK_GROUPS].load());
+    uint triangles = 0;
     for (uint i = 0; i < count; i++) {
         Lot l = lots[i];
+        triangles += l.index_count / 3 * state[COUNTS + l.lot].load();
         arguments[i * 5] = l.index_count;
         arguments[i * 5 + 1] = state[COUNTS + l.lot].load();
         arguments[i * 5 + 2] = l.first_index;
         arguments[i * 5 + 3] = 0;
         arguments[i * 5 + 4] = 0;
     }
+    state[TRIANGLES].store(triangles);
 }
 
 [shader("compute")]
