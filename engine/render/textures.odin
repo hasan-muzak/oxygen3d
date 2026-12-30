@@ -4,6 +4,7 @@ import "../gpu"
 import "../profile"
 import "../texture"
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:math"
 import "core:mem"
@@ -125,6 +126,7 @@ Texture_Numbers :: struct {
 }
 
 Textures :: struct {
+	allocator: runtime.Allocator, // of everything it keeps, whoever calls
 	settings: Texture_Settings,
 	caches:   [2]texture.Cache, // folders, and single pictures
 	owners:   [2][dynamic]int, // of each space: the picture
@@ -155,6 +157,7 @@ Textures :: struct {
 }
 
 open_textures :: proc(t: ^Textures, settings := DEFAULT_TEXTURES) {
+	t.allocator = context.allocator
 	t.settings = settings
 	t.settings.folder_layers, t.settings.single_layers = max(settings.folder_layers, 1), max(settings.single_layers, 1)
 	t.settings.cells = clamp(settings.cells, 8, 1024)
@@ -182,6 +185,7 @@ open_textures :: proc(t: ^Textures, settings := DEFAULT_TEXTURES) {
 
 // After gpu.wait_idle.
 close_textures :: proc(t: ^Textures) {
+	context.allocator = t.allocator
 	sync.lock(&t.guard)
 	t.quit = true
 	sync.unlock(&t.guard)
@@ -219,9 +223,29 @@ drop_file :: proc(f: ^texture.File) {
 	free(f)
 }
 
+// The pages that the ground and the materials read: the same ones, unless each has its own.
+textures_in_use :: proc(r: ^Renderer) -> (all: [dynamic; 2]^Textures) {
+	if m := r.settings.material; r.settings.terrain && m != nil && m.pages != nil do append(&all, m.pages)
+	if m := r.settings.materials; m != nil && m.pages != nil && (len(all) == 0 || all[0] != m.pages) do append(&all, m.pages)
+	return
+}
+
+// Pages of everything that is drawn; see textures_pending.
+pictures_pending :: proc(r: ^Renderer) -> (n: int) {
+	for t in textures_in_use(r) do n += textures_pending(t)
+	return
+}
+
+// What pages.slang reads, in the order of its declarations.
+@(private)
+bind_pages :: proc(t: ^Textures, to: ^[dynamic; $N]gpu.Buffer_Slice) {
+	append(to, t.sheets, gpu.Buffer_Slice{buffer = t.table}, gpu.Buffer_Slice{buffer = t.seen[t.now]})
+}
+
 // Its number for shaders. It may be read at once: until it is there, it is grey, or flat, and then its mean colour.
 need_sheet :: proc(t: ^Textures, path: string, kind: texture.Kind) -> int {
 	if path == "" do return plain_sheet(kind)
+	context.allocator = t.allocator
 	for p, i in t.pictures do if p.path == path && p.kind == kind do return i + 2
 	if len(t.pictures) + 2 >= MAX_SHEETS do return plain_sheet(kind)
 	p := new_clone(Paged_Picture{path = strings.clone(path), kind = kind, space = -1})
@@ -229,6 +253,44 @@ need_sheet :: proc(t: ^Textures, path: string, kind: texture.Kind) -> int {
 	append(&t.pictures, p)
 	sync.cond_signal(&t.cook)
 	return len(t.pictures) + 1
+}
+
+// Makes the files for several folders at once, unless they are there, and tells what is in them. In the temporary allocator.
+cook_folders :: proc(t: ^Textures, folders: []string) -> (headers: []texture.Header, problem: string) {
+	Job :: struct {
+		folder, out: string,
+		header:      texture.Header,
+		problem:     string, // not in the temporary allocator, which belongs to the thread
+	}
+	context.allocator = runtime.default_allocator()
+	jobs := make([]Job, len(folders), context.temp_allocator)
+	threads := make([]^thread.Thread, len(folders), context.temp_allocator)
+	for &j, i in jobs {
+		j.folder, j.out = folders[i], texture.cooked_name(t.settings.cache, folders[i], .Folder)
+		threads[i] = thread.create_and_start_with_data(&j, proc(data: rawptr) {
+			j := (^Job)(data)
+			how := texture.DEFAULT_COOK
+			how.page = PAGE
+			_, problem := texture.cook(j.folder, .Folder, j.out, how)
+			if problem == "" {
+				f: texture.File
+				f, problem = texture.open_file(j.out)
+				j.header = f.header
+				texture.close_file(&f)
+			}
+			j.problem = strings.clone(problem)
+			free_all(context.temp_allocator)
+		}, runtime.default_context())
+	}
+	headers = make([]texture.Header, len(folders), context.temp_allocator)
+	for x, i in threads {
+		thread.join(x)
+		thread.destroy(x)
+		headers[i] = jobs[i].header
+		if problem == "" do problem = strings.clone(jobs[i].problem, context.temp_allocator)
+		delete(jobs[i].problem)
+	}
+	return
 }
 
 plain_sheet :: proc(kind: texture.Kind) -> int { return kind == .Data ? 1 : 0 }
@@ -604,18 +666,18 @@ read_wishes :: proc(t: ^Textures) {
 // not ask for pages (3.3 ms for a cliff at 1080p). This draws the same things once more, much smaller and without any
 // colours. Glass and decals ask for themselves.
 @(private)
-textures_draw_wishes :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
-	m := r.settings.materials
-	if m == nil || m.whole do return
-	t := &m.pages
+textures_draw_wishes :: proc(r: ^Renderer, t: ^Textures, frame: gpu.Buffer_Slice) {
 	if t.frame % WISH_EVERY != 0 || len(t.pictures) == 0 do return
 	fit(&t.wishes, "texture wishes", (r.scene.desc.width + WISH_SCALE - 1) / WISH_SCALE, (r.scene.desc.height + WISH_SCALE - 1) / WISH_SCALE, .D32F, {.Target})
 	gpu.begin_render("texture wishes", {}, t.wishes)
-	if with_things(r.settings) do things_draw(r, &r.things.view, .Wish, {}, frame, {})
-	if with_crowd(r.settings) && crowd_has_materials(r) {
+	materials := r.settings.materials != nil && r.settings.materials.pages == t
+	if materials && with_things(r.settings) do things_draw(r, &r.things.view, .Wish, {}, frame, {})
+	if materials && with_crowd(r.settings) && crowd_has_materials(r) {
 		crowd_draw(r, r.crowd.picture, .Crowd_Wish, {}, {}, frame)
 		if crowd_asks_depth(r) do crowd_draw(r, r.crowd.late, .Crowd_Wish, {}, {}, frame)
 	}
+	// Last, as in the picture: what stands before it hides most of it.
+	if r.settings.terrain && r.terrain.material != nil && r.terrain.material.pages == t do terrain_draw_patches(r, r.terrain.wishes, frame, r.terrain.planet.draws[:], 0, r.terrain.index_count)
 	gpu.end_render()
 	t.noted[t.now] = true
 }

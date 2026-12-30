@@ -85,10 +85,10 @@ Options :: struct {
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
 	no_soil:       bool   `usage:"With --scene in a --landscape, let bodies end at the ground in a hard line, to compare."`,
-	whole_textures: bool  `usage:"With --scene, keep the pictures of materials in memory with all their pixels instead of only the pages that are seen."`,
-	page_layers:   int    `usage:"With --scene, room for so many times 256 pages of folders of pictures, 20.6 MB each (default 4)."`,
-	page_copies:   int    `usage:"With --scene, pages copied to the GPU in a frame at most (default 48)."`,
-	page_cells:    int    `usage:"With --scene, pages that can be on their way at once, 70 KB each (default 192)."`,
+	whole_textures: bool  `usage:"Keep the pictures of materials and of the ground in memory with all their pixels instead of only the pages that are seen."`,
+	page_layers:   int    `usage:"Room for so many times 256 pages of folders of pictures, 20.6 MB each (default 4)."`,
+	page_copies:   int    `usage:"Pages copied to the GPU in a frame at most (default 48)."`,
+	page_cells:    int    `usage:"Pages that can be on their way at once, 70 KB each (default 192)."`,
 	picture_folders: string `usage:"With --scene Pictures, a folder of folders, each with color, normal, arm and height as .jpg or .png."`,
 	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
 	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
@@ -441,7 +441,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		render.render(r, view, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
-		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 do continue
+		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 || render.pictures_pending(r) > 0 do continue
 		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) && render.crowd_pending(r) == 0 do break
 	}
 	if m := r.settings.materials; m != nil {
@@ -486,8 +486,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	panel.editor.visible = o.show_materials
 	panel.land.shown, panel.land.visible = land, o.show_landscape
 	record: Texture_Record
-	paged := o.bench > 0 && r.settings.materials != nil && !r.settings.materials.whole
-	if paged do texture_record(&record, r.settings.materials, begin = true)
+	pages: ^render.Textures
+	if all := render.textures_in_use(r); o.bench > 0 && len(all) > 0 do pages = all[0]
+	if pages != nil do texture_record(&record, pages, begin = true)
 	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture || o.show_materials || o.show_landscape ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
 		gpu.autorelease_scope()
 		profile.begin_frame()
@@ -510,7 +511,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
 		gpu.end_frame()
-		if paged do texture_record(&record, r.settings.materials)
+		if pages != nil do texture_record(&record, pages)
 		if i < o.frames && o.shot != "" {
 			gpu.wait_idle()
 			base, end := o.shot, ""
@@ -527,7 +528,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		fmt.printfln("%d pipelines: %.2f s to read the shaders, %.2f s to finish them for this GPU", cost.pipelines, cost.reading, cost.finishing)
 		report := profile.make_report()
 		profile.print_report(report)
-		if paged && len(r.settings.materials.pages.pictures) > 0 do texture_report(&record, r.settings.materials)
+		if pages != nil do texture_report(&record, pages)
 		total := 0
 		for m in gpu.memory() {
 			total += m.bytes
@@ -965,11 +966,21 @@ main :: proc() {
 		}
 		settings.maps = &maps
 	}
+	// The ground and the materials read their pictures from the same pages.
+	textures: ^render.Textures
+	if !o.whole_textures && (settings.terrain && !o.no_material || o.scene != .None) {
+		pages := render.DEFAULT_TEXTURES
+		if o.page_layers > 0 do pages.folder_layers = o.page_layers
+		if o.page_copies > 0 do pages.per_frame = o.page_copies
+		if o.page_cells > 0 do pages.cells = o.page_cells
+		textures = new(render.Textures)
+		render.open_textures(textures, pages)
+	}
 	material: render.Material
 	if settings.terrain && !o.no_material {
 		path := o.material != "" ? o.material : "assets/ground/material.json"
 		problem: string
-		material, problem = render.load_material(path)
+		material, problem = render.load_material(path, textures)
 		if problem == "" do settings.material = &material
 		else if o.material != "" {
 			fmt.eprintln(problem)
@@ -1014,11 +1025,7 @@ main :: proc() {
 	}
 	scenes: Scenes
 	if o.scene != .None {
-		pages := render.DEFAULT_TEXTURES
-		if o.page_layers > 0 do pages.folder_layers = o.page_layers
-		if o.page_copies > 0 do pages.per_frame = o.page_copies
-		if o.page_cells > 0 do pages.cells = o.page_cells
-		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain, o.whole_textures, o.picture_folders, pages); problem != "" {
+		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain, o.whole_textures, o.picture_folders, textures); problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
 		}

@@ -1,6 +1,7 @@
 package render
 
 import "../gpu"
+import "../texture"
 import "core:encoding/json"
 import "core:fmt"
 import "core:image"
@@ -43,7 +44,8 @@ Input :: enum {
 Layer_Info :: struct {
 	average: [4]f32, // rgb: mean colour, w: 1 / size (1/m)
 	offset:  [4]f32, // xyz: the camera's place in the texture, w: strength of the normals
-	more:    [4]f32, // x: how softly it meets the others
+	more:    [4]f32, // x: how softly it meets the others, y: number of its pictures in the pages
+	tint:    [4]f32, // of pictures in pages; the others have it in them
 }
 
 // Must match Rule in shaders/material.slang.
@@ -61,10 +63,12 @@ Material :: struct {
 	layers:  [MAX_LAYERS]Layer_Info,
 	sizes:   [MAX_LAYERS]f64,
 	fresh:   bool, // smaller copies of the textures are still missing
+	pages:   ^Textures, // instead of `colors` and `details`; may be nil
 }
 
-// `problem` is empty on success and lives in the temporary allocator.
-load_material :: proc(path: string) -> (m: Material, problem: string) {
+// `problem` is empty on success and lives in the temporary allocator. With `pages` only what is seen of the textures lies in
+// memory; close them after this.
+load_material :: proc(path: string, pages: ^Textures = nil) -> (m: Material, problem: string) {
 	File :: struct {
 		layers: []struct {
 			name:   string,
@@ -110,10 +114,28 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 		rules[i].ramps[11] = {f32(len(file.rules)), 0}
 	}
 
+	for layer in file.layers do if layer.size <= 0 do return {}, fmt.tprintf("%s: \"%s\" needs a size in metres", path, layer.name)
+	if pages != nil {
+		folders: [MAX_LAYERS]string
+		for layer, i in file.layers do folders[i], _ = filepath.join({filepath.dir(path), layer.folder != "" ? layer.folder : layer.name})
+		headers: []texture.Header
+		if headers, problem = cook_folders(pages, folders[:len(file.layers)]); problem != "" do return {}, problem
+		m.pages = pages
+		for layer, i in file.layers {
+			tint := layer.tint.? or_else {1, 1, 1}
+			mean := texture.mean_light(&headers[i], tint)
+			m.layers[i] = layer_info(mean, layer.size, layer.bump.? or_else 1, layer.soft.? or_else 0.25)
+			m.layers[i].more.y = f32(need_sheet(pages, folders[i], .Folder))
+			m.layers[i].tint.rgb = tint
+			m.sizes[i] = layer.size
+		}
+		make_rules(&m, rules)
+		return
+	}
+
 	N :: LAYER_TEXTURE
 	colors, details: [MAX_LAYERS][]byte
 	for layer, i in file.layers {
-		if layer.size <= 0 do return {}, fmt.tprintf("%s: \"%s\" needs a size in metres", path, layer.name)
 		folder, _ := filepath.join({filepath.dir(path), layer.folder != "" ? layer.folder : layer.name})
 		color, normal, arm, height: []byte
 		if color, problem = load_picture(folder, "color"); problem != "" do return {}, problem
@@ -145,7 +167,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 			details[i][p * 4 + 3] = arm[from]
 		}
 		mean := sum / (N * N)
-		m.layers[i] = {{f32(mean.x), f32(mean.y), f32(mean.z), f32(1 / layer.size)}, {0, 0, 0, layer.bump.? or_else 1}, {clamp(layer.soft.? or_else 0.25, 0.01, 2), 0, 0, 0}}
+		m.layers[i] = layer_info({f32(mean.x), f32(mean.y), f32(mean.z)}, layer.size, layer.bump.? or_else 1, layer.soft.? or_else 0.25)
 		m.sizes[i] = layer.size
 	}
 
@@ -161,10 +183,22 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 		gpu.write_texture(m.colors, colors[i], 4, i)
 		gpu.write_texture(m.details, details[i], 4, i)
 	}
-	m.rules = gpu.create_buffer("ground rules", size_of(Material_Rules), true)
-	(^Material_Rules)(m.rules.mapped)^ = {rules = rules, layers = m.layers}
+	make_rules(&m, rules)
 	m.fresh = true
 	return
+}
+
+@(private = "file")
+layer_info :: proc(mean: [3]f32, size: f64, bump, soft: f32) -> (l: Layer_Info) {
+	l.average.rgb, l.average.w = mean, f32(1 / size)
+	l.offset.w, l.more.x = bump, clamp(soft, 0.01, 2)
+	return
+}
+
+@(private = "file")
+make_rules :: proc(m: ^Material, rules: [MAX_RULES]Rule) {
+	m.rules = gpu.create_buffer("ground rules", size_of(Material_Rules), true)
+	(^Material_Rules)(m.rules.mapped)^ = {rules = rules, layers = m.layers}
 }
 
 // Must match Ground_Rules in shaders/material.slang.

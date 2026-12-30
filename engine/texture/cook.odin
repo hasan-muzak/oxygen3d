@@ -264,6 +264,11 @@ write_file :: proc(path: string, kind: Kind, planes: []Plane, width, height, pag
 	}
 	h.start = u32(mem.align_forward_int(size_of(Header) + l.pages * 4, ALIGN))
 
+	if kind == .Folder do for i in 0 ..< width * height {
+		v := stored(planes, kind, 0, i, 1)
+		for k in 0 ..< 3 do h.light[k][int(v[k] * 255 + 0.5)] += 1
+	}
+
 	side := page_side(page)
 	half_side := side / 2
 	checks, pixels := make([]u32, l.pages), make([][4]u8, side * side)

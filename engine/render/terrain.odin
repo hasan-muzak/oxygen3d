@@ -30,6 +30,7 @@ Terrain :: struct {
 	gen_surface_height: gpu.Compute_Pipeline,
 	gen_surface:        gpu.Compute_Pipeline,
 	pipeline:           gpu.Render_Pipeline,
+	wishes:             gpu.Render_Pipeline, // asks for pages of the material
 }
 
 @(private)
@@ -103,7 +104,16 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	t.gen_height = gpu.create_compute_pipeline(generator, "gen_height", {11, 11, 1}) or_return
 	t.gen_surface_height = gpu.create_compute_pipeline(generator, "gen_surface_height", {8, 8, 1}) or_return
 	t.gen_surface = gpu.create_compute_pipeline(generator, "gen_surface", {8, 8, 1}) or_return
+	if settings.material != nil && settings.material.pages != nil {
+		t.wishes = gpu.create_render_pipeline({shader = "terrain_wish", vertex = "vertex_main", fragment = "fragment_main", depth = .D32F, depth_write = true, cull = .Back}) or_return
+	}
 	return terrain_pipelines(t, settings)
+}
+
+@(private)
+terrain_shader :: proc(m: ^Material, side := false) -> string {
+	NAMES := [3][2]string{{"terrain", "terrain_side"}, {"terrain_layers", "terrain_layers_side"}, {"terrain_pages", "terrain_pages_side"}}
+	return NAMES[m == nil ? 0 : m.pages == nil ? 1 : 2][int(side)]
 }
 
 // What draws the ground. Depends on whether movement is recorded.
@@ -113,7 +123,7 @@ terrain_pipelines :: proc(t: ^Terrain, settings: Settings) -> bool {
 	targets := [2]gpu.Format{GBUFFER_NORMALS, MOVED}
 	moving := with_moving(settings)
 	t.pipeline = gpu.create_render_pipeline({
-		shader      = settings.material != nil ? "terrain_layers" : "terrain",
+		shader      = terrain_shader(settings.material),
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = GBUFFER_COLORS,
@@ -140,6 +150,7 @@ terrain_destroy :: proc(t: ^Terrain) {
 	gpu.destroy_compute_pipeline(&t.gen_surface_height)
 	gpu.destroy_compute_pipeline(&t.gen_surface)
 	gpu.destroy_render_pipeline(&t.pipeline)
+	gpu.destroy_render_pipeline(&t.wishes)
 	t^ = {}
 }
 
@@ -181,15 +192,20 @@ terrain_draw_patches :: proc(r: ^Renderer, pipeline: gpu.Render_Pipeline, frame:
 	t := &r.terrain
 	if len(patches) == 0 do return
 	// Same order as the declarations in shaders/terrain.slang.
-	buffers: [dynamic; 3]gpu.Buffer_Slice
-	textures: [dynamic; 7]gpu.Texture
+	buffers: [dynamic; 6]gpu.Buffer_Slice
+	textures: [dynamic; 8]gpu.Texture
 	append(&buffers, frame, gpu.upload_slice(patches))
 	append(&textures, t.heights, t.albedos, t.normals)
-	if t.material != nil {
-		append(&buffers, t.layers)
-		append(&textures, t.weights[0], t.weights[1], t.material.colors, t.material.details)
-	}
 	samplers := [2]gpu.Sampler{r.sampler, t.sampler}
+	if m := t.material; m != nil {
+		append(&buffers, t.layers)
+		append(&textures, t.weights[0], t.weights[1])
+		if m.pages != nil {
+			bind_pages(m.pages, &buffers)
+			append(&textures, ..m.pages.pools[:])
+			samplers[1] = m.pages.sampler
+		} else do append(&textures, m.colors, m.details)
+	}
 	gpu.draw_indexed_u16(pipeline, {
 		buffers  = buffers[:],
 		textures = textures[:],

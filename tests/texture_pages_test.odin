@@ -238,3 +238,43 @@ damaged_pages_do_no_harm :: proc(t: ^testing.T) {
 		testing.expect_value(t, len(render.picture_problems(&b.materials)), 1)
 	}
 }
+
+// The layers of the ground, too, look in pages as they do when all of them lies in memory.
+@(test)
+ground_in_pages_looks_like_whole_pictures :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !os.exists("assets/ground/meadow") || !testing.expect(t, start_gpu()) do return
+	pages: render.Textures
+	settings := render.DEFAULT_TEXTURES
+	settings.cache = "build/test_ground"
+	render.open_textures(&pages, settings)
+	taken: [2][]byte
+	defer for p in taken do delete(p)
+	means: [2][render.MAX_LAYERS][3]f32
+	for whole in 0 ..< 2 {
+		material, problem := render.load_material("assets/ground/material.json", whole == 1 ? nil : &pages)
+		if !testing.expect(t, problem == "", problem) do break
+		defer render.destroy_material(&material)
+		for l, i in material.layers do means[whole][i] = l.average.rgb
+		s: Stage
+		look := render.DEFAULT_SETTINGS
+		look.quality, look.material, look.weather, look.render_scale = .Low, &material, false, 1
+		if !testing.expect(t, stage_start(&s, look, 640, 360, .Clear)) do break
+		defer stage_end(&s)
+		stage_settle(&s)
+		stage_draw(&s, 32, 0) // one side and one corner by chance in every frame
+		gpu.wait_idle()
+		taken[whole] = gpu.fetch_texture(s.target, 4)
+		if whole == 0 {
+			n := pages.numbers
+			testing.expect(t, n.seen > 20 && n.failed == 0 && n.missing * 20 < n.seen)
+		}
+	}
+	gpu.wait_idle()
+	render.close_textures(&pages)
+	for a, i in means[0] do for k in 0 ..< 3 do testing.expectf(t, abs(a[k] - means[1][i][k]) < 0.004, "mean of layer %d: %v and %v", i, a, means[1][i])
+	if taken[0] == nil || taken[1] == nil do return
+	mean, share := apart(taken[0], taken[1], 24)
+	log.infof("ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
+	testing.expectf(t, mean < 2.5 && share < 0.01, "ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
+}

@@ -27,12 +27,14 @@ for side in "" _side; do
 	x=$([ -n "$side" ] && echo 1 || echo 0)
 	compile terrain "terrain$side" -DLAYERS=0 -DSIDE="$x"
 	compile terrain "terrain_layers$side" -DLAYERS=1 -DSIDE="$x"
+	compile terrain "terrain_pages$side" -DLAYERS=1 -DPAGES=1 -DSIDE="$x"
 	# Models on the ground, and things that move by themselves.
 	compile scatter "scatter_holes$side" -DHOLES=1 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 	compile scatter "scatter$side" -DHOLES=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 	compile things "things$side" -DCROWD=0 -DFADE=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 	compile things "crowd$side" -DCROWD=1 -DFADE=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 done
+compile terrain terrain_wish -DLAYERS=1 -DPAGES=1 -DSIDE=0 -DWISH=1
 compile terrain_shadow terrain_shadow
 # Models on the ground: where they stand, what is in view, and the drawing.
 compile scatter_plant scatter_plant
@@ -122,7 +124,7 @@ for out in scatter scatter_moving scatter_holes scatter_side scatter_holes_side;
 	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"
 done
 # Slang (2026) knows clip distances but writes them without their name, and hands them to the fragments, where Metal has none.
-for out in terrain_side terrain_layers_side things_side crowd_side scatter_side scatter_holes_side; do
+for out in terrain_side terrain_layers_side terrain_pages_side things_side crowd_side scatter_side scatter_holes_side; do
 	sed -e 's/^\(    float clip_[0-9]*\) \[\[\]\];/\1 [[clip_distance]];/' -e '/^\[\[fragment\]\]/s/ float clip_[0-9]*,//' "build/shaders/$out.metal" > "build/shaders/$out.tmp"
 	grep -q "clip_distance" "build/shaders/$out.tmp"
 	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"

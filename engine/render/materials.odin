@@ -109,7 +109,8 @@ Materials :: struct {
 	repack:     bool,
 	quality:    int, // 0 low to 3 ultra, for graphs that ask
 	textures:   gpu.Texture,
-	pages:      Textures, // of pictures, unless `whole`
+	pages:      ^Textures, // of pictures, unless `whole`
+	own_pages:  bool, // closed together with the materials
 	whole:      bool, // pictures lie in memory with all their pixels, in `textures`; as it was before there were pages
 	pictures:   [dynamic]Material_Picture, // with `whole`
 	layers:     int, // in use
@@ -126,8 +127,9 @@ Materials :: struct {
 	numbered:   int, // bodies that got a number so far
 }
 
-// `problem` is empty on success and lives in the temporary allocator. `m` must not move afterwards.
-open_materials :: proc(m: ^Materials, folder: string, shaders := "shaders", cache := "build/materials", pages := DEFAULT_TEXTURES, whole := false) -> (problem: string) {
+// `problem` is empty on success and lives in the temporary allocator. `m` must not move afterwards. With `textures` their
+// pictures lie in the same pages as those of the ground; they must be closed later than these materials.
+open_materials :: proc(m: ^Materials, folder: string, shaders := "shaders", cache := "build/materials", pages := DEFAULT_TEXTURES, whole := false, textures: ^Textures = nil) -> (problem: string) {
 	defer if problem != "" do close_materials(m)
 	m.whole = whole
 	if problem = material.open_set(&m.set, folder); problem != "" do return
@@ -142,7 +144,11 @@ open_materials :: proc(m: ^Materials, folder: string, shaders := "shaders", cach
 	if whole {
 		grow_pictures(m, 16)
 		m.loader = thread.create_and_start_with_data(m, load_pictures, context)
-	} else do open_textures(&m.pages, pages)
+	} else if textures != nil do m.pages = textures
+	else {
+		m.pages, m.own_pages = new(Textures), true
+		open_textures(m.pages, pages)
+	}
 	return
 }
 
@@ -182,7 +188,10 @@ close_materials :: proc(m: ^Materials) {
 	delete(m.values)
 	for &b in m.buffers do gpu.destroy_buffer(&b)
 	gpu.destroy_texture(&m.textures)
-	close_textures(&m.pages)
+	if m.own_pages {
+		close_textures(m.pages)
+		free(m.pages)
+	}
 	for p in m.pictures {
 		delete(p.path)
 		delete(p.problem)
@@ -204,6 +213,7 @@ texture_kind :: proc(kind: material.Parameter_Kind) -> texture.Kind {
 picture_problems :: proc(m: ^Materials) -> []string {
 	all := make([dynamic]string, context.temp_allocator)
 	for p in m.pictures do if p.problem != "" do append(&all, p.problem)
+	if m.pages == nil do return all[:]
 	sync.guard(&m.pages.guard)
 	for p in m.pages.pictures do if p.problem != "" do append(&all, strings.clone(p.problem, context.temp_allocator))
 	return all[:]
@@ -213,7 +223,7 @@ picture_problems :: proc(m: ^Materials) -> []string {
 @(private)
 bind_materials :: proc(m: ^Materials, to: ^[dynamic; $N]gpu.Buffer_Slice) {
 	append(to, gpu.Buffer_Slice{buffer = m.buffers[m.now]}, m.world)
-	if !m.whole do append(to, m.pages.sheets, gpu.Buffer_Slice{buffer = m.pages.table}, gpu.Buffer_Slice{buffer = m.pages.seen[m.pages.now]})
+	if !m.whole do bind_pages(m.pages, to)
 }
 
 // The pictures, and `more` after them. In the temporary allocator.
@@ -247,7 +257,7 @@ use_material :: proc(m: ^Materials, name: string) -> (number: int, problem: stri
 materials_pending :: proc(m: ^Materials) -> (n: int) {
 	n = material.busy(&m.compiler)
 	for g in m.groups do if g.next != nil do n += 1
-	if !m.whole do return n + textures_pending(&m.pages)
+	if !m.whole do return n + textures_pending(m.pages)
 	sync.guard(&m.guard)
 	for p in m.pictures do if p.state != .Ready && p.state != .Missing do n += 1
 	return
@@ -574,7 +584,7 @@ grow_pictures :: proc(m: ^Materials, layers: int) {
 need_picture :: proc(m: ^Materials, path: string, kind: material.Parameter_Kind) {
 	if path == "" do return
 	if !m.whole {
-		need_sheet(&m.pages, path, texture_kind(kind))
+		need_sheet(m.pages, path, texture_kind(kind))
 		return
 	}
 	sync.guard(&m.guard)
@@ -585,7 +595,7 @@ need_picture :: proc(m: ^Materials, path: string, kind: material.Parameter_Kind)
 
 @(private)
 picture_layer :: proc(m: ^Materials, path: string, kind: material.Parameter_Kind) -> int {
-	if !m.whole do return need_sheet(&m.pages, path, texture_kind(kind))
+	if !m.whole do return need_sheet(m.pages, path, texture_kind(kind))
 	need_picture(m, path, kind)
 	for p in m.pictures do if p.path == path && p.kind == kind && p.state == .Ready do return p.layer
 	return kind == .Data ? 1 : 0
@@ -752,7 +762,7 @@ look_at_files :: proc(m: ^Materials) {
 	for name in material.LIBRARY_FILES do shaders |= changed(m, fmt.tprintf("%s/%s", m.compiler.shaders, name))
 	if shaders do for g in m.groups do if g.master >= 0 do graph_changed(m, g.master)
 	if !m.whole {
-		textures_look_at_files(&m.pages)
+		textures_look_at_files(m.pages)
 		return
 	}
 	sync.guard(&m.guard)
@@ -781,7 +791,6 @@ materials_frame :: proc(m: ^Materials, r: ^Renderer, sun_height: f64) {
 	}
 	take_pipes(m)
 	if m.whole do place_pictures(m)
-	else do textures_frame(&m.pages, r.scene.desc.width, r.scene.desc.height)
 	// Shaders on their way have not asked for any pages yet, so silence means nothing.
 	if !m.whole && material.busy(&m.compiler) > 0 do m.pages.quiet = 0
 	for len(m.states) < len(m.set.materials) do append(&m.states, Material_State{group = -1, wanted = -1, version = -1})

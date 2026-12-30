@@ -1,4 +1,13 @@
 // Draws the ground into the G-buffer.
+#ifndef PAGES
+#define PAGES 0 // pictures of the layers lie in memory in pages, instead of with all their pixels
+#endif
+#ifndef WISH
+#define WISH 0  // draws nothing, only notes which pages it would read
+#endif
+#define GLASS 0
+#define DECAL 0
+#define PREVIEW 0
 #include "terrain_vertex.slang"
 #include "lighting_common.slang"
 
@@ -13,9 +22,13 @@ SamplerState              linear_clamp;
 ConstantBuffer<Ground_Layers> ground;
 Texture2DArray<float4>    weights_low;
 Texture2DArray<float4>    weights_high;
+#if PAGES
+#include "pages.slang"
+#else
 Texture2DArray<float4>    layer_colors;
 Texture2DArray<float4>    layer_details;
 SamplerState              tiling;
+#endif
 #endif
 
 struct Varyings {
@@ -37,6 +50,9 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Ground g = ground_vertex(frame, q, heights, vertex);
     Varyings o;
     o.position = mul(frame.view_proj, float4(g.world, 1));
+#if WISH
+    o.position.xy += float2(asfloat(sheets[0].first[2]), asfloat(sheets[0].first[3])) * o.position.w;
+#endif
     o.world = g.world;
     o.uv = (float2(g.grid) * float(TEXELS - 1) / float(QUADS) + 0.5) / float(TEXELS);
     o.slot = uint(q.info.y);
@@ -119,11 +135,17 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
 
     float3 colors[3];
     Turned turns[3];
+#if PAGES
+    Page_Spot spots[3];
+#endif
     float3 high = -1;
     float  top = 0; // the highest so far
     for (int k = 0; k < 3; k++) {
         colors[k] = 0;
         // Even with its highest stones this layer would stay below the others.
+#if PAGES
+        spots[k] = {float3(0), float2(0), float2(0), 0, false};
+#endif
         if (share[k] * 1.5 + 1 <= top - soft || (k > 0 && share[k] < 0.12)) continue;
         Layer  l = ground.layers[best[k]];
         float  scale = l.average.w * shrink;
@@ -134,8 +156,15 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
         gx = turned(gx, t.along);
         gy = turned(gy, t.along);
         turns[k] = t;
+#if PAGES
+        spots[k] = find_page(uint(l.more.y), t.uv, gx, gy, page_asks);
+        float4 c = read_color_page(spots[k]);
+        // Before its first page has come a layer has its mean colour, as from far away.
+        colors[k] = spots[k].there ? min(c.rgb * c.rgb * l.tint.rgb, 1) : l.average.rgb;
+#else
         float4 c = layer_colors.SampleGrad(tiling, float3(t.uv, best[k]), gx, gy);
-        colors[k] = c.rgb;
+        colors[k] = c.rgb * c.rgb;
+#endif
         high[k] = share[k] * 1.5 + c.a;
         top = max(top, high[k]);
     }
@@ -148,10 +177,14 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
     for (int j = 0; j < 3; j++) {
         if (blend[j] <= 0) continue; // so it needs no details either
         Layer  l = ground.layers[best[j]];
+#if PAGES
+        float4 detail = read_detail_page(spots[j]);
+#else
         float  scale = l.average.w * shrink;
         float2 gx = float2(px[axes.x], -px[axes.y]) * scale, gy = float2(py[axes.x], -py[axes.y]) * scale;
         float4 detail = layer_details.SampleGrad(tiling, float3(turns[j].uv, best[j]), turned(gx, turns[j].along), turned(gy, turns[j].along));
-        o.color += colors[j] * colors[j] * blend[j];
+#endif
+        o.color += colors[j] * blend[j];
         // Normals count upwards, pictures downwards: the way back is the same turn there.
         bump += turned((detail.xy * 2 - 1) * l.offset.w, turns[j].along) * blend[j];
         o.roughness += detail.z * blend[j];
@@ -204,6 +237,20 @@ float3 ground_view(float3 world, float2 uv, int level, float3 n, float4 low, flo
     return float3(layer < 4 ? low[layer] : high[layer - 4]);
 }
 
+#if WISH
+[shader("fragment")]
+[earlydepthstencil]
+void fragment_main(Varyings i) {
+    page_asks = true;
+    float3 uvw = float3(i.uv, i.slot);
+    Weights w;
+    w.low = weights_low.Sample(linear_clamp, uvw);
+    w.high = weights_high.Sample(linear_clamp, uvw);
+    float3 n = normalize(normals.Sample(linear_clamp, uvw).xyz * 2 - 1);
+    // Other sides, sizes and corners by chance in every frame, whether or not the picture itself changes them.
+    ground_detail(w, i.world, n, ddx(i.world) * frame.jitter.w, ddy(i.world) * frame.jitter.w, pixel_noise(i.position.xy, sheets[0].first[0]));
+}
+#else
 [shader("fragment")]
 GBuffer fragment_main(Varyings i) {
     float3 uvw = float3(i.uv, i.slot);
@@ -241,3 +288,4 @@ GBuffer fragment_main(Varyings i) {
 #endif
     return pack_surface(s);
 }
+#endif

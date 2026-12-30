@@ -177,7 +177,7 @@ stage_settle :: proc(s: ^Stage) {
 	for i in 0 ..< 400 {
 		stage_draw(s, 1, 0)
 		p := &s.r.terrain.planet
-		if i > 60 && p.pending == 0 && len(p.new_tiles) == 0 && render.scatter_pending(s.r) == 0 && render.shadows_pending(s.r) == 0 do return
+		if i > 60 && p.pending == 0 && len(p.new_tiles) == 0 && render.scatter_pending(s.r) == 0 && render.shadows_pending(s.r) == 0 && render.pictures_pending(s.r) == 0 do return
 	}
 }
 

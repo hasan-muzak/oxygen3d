@@ -1,6 +1,19 @@
-// Reads pictures that lie in memory in pages; see engine/render/textures.odin and docs/textures.md. The file that
-// includes this one declares what is bound: `sheets`, `page_table`, `page_wishes`, `page_colors`, `page_slopes`,
-// `page_rest` and `page_sampler`.
+// Reads pictures that lie in memory in pages; see engine/render/textures.odin and docs/textures.md. What it
+// binds follows whatever was declared before it was included; see bind_pages.
+
+// Must match Sheet in engine/render/textures.odin.
+struct Sheet {
+    uint shape;      // binary logarithms of width and height, 5 bits each, then the number of grids; highest bit: is there
+    uint mean[3];
+    uint first[12];  // page of each grid, then the one with the small mips. In the first sheet: frame, mips to be off by
+};
+StructuredBuffer<Sheet>          sheets;
+StructuredBuffer<uint>           page_table;
+RWStructuredBuffer<Atomic<uint>> page_wishes;
+Texture2DArray<float4>           page_colors;
+Texture2DArray<float2>           page_slopes;
+Texture2DArray<float2>           page_rest;
+SamplerState                     page_sampler;
 
 static const uint PAGE = 128;           // pixels, without the border. PAGE in textures.odin
 static const uint PAGE_BORDER = 4;      // BORDER in engine/texture/file.odin
