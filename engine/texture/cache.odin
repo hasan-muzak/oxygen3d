@@ -141,12 +141,22 @@ keep_free :: proc(c: ^Cache, wanted: int) {
 			if score := age - min(s.uses, 32) * 8; score > best_score do best, best_score = k, score
 		}
 		if best == NO_PAGE do return
-		old := c.slots[best].page
-		c.slots[best] = {page = NO_PAGE, free_at = c.frame + c.in_flight}
-		c.in_slot[old] = NO_PAGE
-		refill(c, old)
-		c.evicted += 1
+		throw_out(c, best)
 	}
+}
+
+@(private)
+throw_out :: proc(c: ^Cache, slot: int) {
+	old := c.slots[slot].page
+	c.slots[slot] = {page = NO_PAGE, free_at = c.frame + c.in_flight}
+	c.in_slot[old] = NO_PAGE
+	refill(c, old)
+	c.evicted += 1
+}
+
+// Throws out everything but the pages that never leave.
+clear_cache :: proc(c: ^Cache) {
+	for s, k in c.slots do if s.page != NO_PAGE && !s.pinned do throw_out(c, k)
 }
 
 // A slot for a page that has arrived. The caller copies the page there, then calls `place_page`. When there is none the

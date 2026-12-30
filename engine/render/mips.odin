@@ -149,6 +149,9 @@ open_mips :: proc(m: ^Mips, layers: int, files: [2]string, users: [dynamic]Mip_U
 	return
 }
 
+// Bytes that all of them take now.
+mips_bytes :: proc(m: ^Mips) -> int { return mips_want(m).now }
+
 // After gpu.wait_idle.
 @(private)
 close_mips :: proc(m: ^Mips) {

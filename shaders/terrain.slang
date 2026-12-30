@@ -2,6 +2,9 @@
 #ifndef PAGES
 #define PAGES 0 // pictures of the layers lie in memory in pages, instead of with all their pixels
 #endif
+#ifndef VIEWS
+#define VIEWS 0 // shows which pages it reads, instead of colours. A shader of its own, since even unused it cost 0.17 ms
+#endif
 #ifndef WISH
 #define WISH 0  // draws nothing, only notes which pages it would read
 #endif
@@ -198,7 +201,7 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
 }
 #endif
 
-// What the views of the ground in lighting.odin show, from 39 on.
+// What the views of the ground in lighting.odin show, from 39 to 44.
 float3 ground_view(float3 world, float2 uv, int level, float3 n, float4 low, float4 high) {
     int show = int(frame.debug.x) - 39;
     if (show <= 1) {
@@ -282,6 +285,13 @@ GBuffer fragment_main(Varyings i) {
     s.normal = d.normal;
     s.roughness = d.roughness;
     s.occlusion *= d.occlusion;
+#if PAGES && VIEWS
+    [branch] if (frame.debug.x >= SHOW_PICTURES) {
+        page_watch = true;
+        ground_detail(w, i.world, normalize(packed * 2 - 1), ddx(i.world) * frame.jitter.w, ddy(i.world) * frame.jitter.w, pixel_noise(i.position.xy, frame.size.z));
+        s.albedo = page_view();
+    } else
+#endif
     if (frame.debug.x >= 39) s.albedo = ground_view(i.world, i.uv, i.level, normalize(packed * 2 - 1), w.low, w.high);
 #else
     if (frame.debug.x >= 39) s.albedo = ground_view(i.world, i.uv, i.level, s.normal, float4(1, 0, 0, 0), 0);

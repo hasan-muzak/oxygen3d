@@ -12,6 +12,9 @@ yet is shown from a coarser page, and the coarsest page of every picture never l
 | Which pages stay | `engine/texture/cache.odin` |
 | Threads, copies, wishes, budget of a frame | `engine/render/textures.odin` |
 | Reading in shaders | `shaders/pages.slang` |
+| Trees and stones, by whole mips | `engine/render/mips.odin` |
+| One limit for all memory | `engine/render/memory.odin` |
+| Statistics and views | `textures_panel` in `engine/overlay/picture.odin`, `picture_view` in `shaders/lighting_common.slang` |
 
 `engine/texture` knows nothing about the GPU, so it is tested without one.
 
@@ -21,9 +24,10 @@ yet is shown from a coarser page, and the coarsest page of every picture never l
   the source. It doubled when full: the frame waited for the GPU and memory held both arrays. A changed file waited, too.
   This way is still there (`--whole-textures`), to compare with.
 - **Ground layers** (`engine/render/material.odin`) are read at the start, on the main thread, into two more such arrays of
-  45.2 MB each. When a material uses the same pictures, they are in memory twice. *Not changed yet.*
-- **Trees and stones** (`engine/render/models.odin`) are BC3 with all mips, read at the start. *Not changed yet.*
-- `gpu.memory()` knows what every label holds, but nothing keeps to a budget.
+  45.2 MB each. When a material used the same pictures, they were in memory twice. They are read in pages now, from the
+  same places as those of materials.
+- **Trees and stones** (`engine/render/models.odin`) were BC3 with all mips, read at the start. See below.
+- `gpu.memory()` knows what every label holds, but nothing kept to a budget. See below.
 
 ## Choices, and what they rest on
 
@@ -121,11 +125,51 @@ of `assets/ground` by enlarging them, at 1080p without terrain, 300 frames. Unco
 - With a quarter of the room, less is missing only because less is asked for: everything is made coarser.
 - Frames took 4 to 5 ms here while the camera moved as if they took 16.7, so pages had less time to come than in a game.
   The files were on the internal disk and probably partly in the memory of the system, so reading may be slower elsewhere.
-- In flight the limit of 48 pages a frame is reached all the time. Nothing is fetched ahead yet.
+- In flight the limit of 48 pages a frame is reached all the time.
+
+The table is from before pools could grow and pages were fetched ahead. Since then, single runs of the same alley: standing,
+nothing is missing with 123.9 MB; at 20 m/s 21 % is missing instead of 30.5 %, 0.21 mips coarser instead of 0.32; at 5 m/s
+1.7 % instead of 8.0 %.
+
+## Ahead of the camera
+
+Every fourth frame, in one that would not ask for anything else, wishes are drawn from where the camera will be in 0.12 s if
+it goes on as now (`--page-ahead`, F6). They never take the last places from what is seen. 0.25 s was worse than 0.12 in both
+flights, and letting guesses replace half of the real wishes did not help at all.
+
+## One limit for all memory
+
+`--gpu-budget` in MB, or the slider in F6; otherwise what the system advises. Every 12 frames, what is held in all is
+counted. What is not streamed comes first; the rest is shared between pages and the pictures of trees, each at least what it
+cannot do without. Pools grow and shrink by layers of 256 pages, and whatever does not fit is coarser. If even the least is
+too much, the program says by how much, on stderr and in F6: it cannot make targets or meshes smaller.
+
+## Trees and stones
+
+They have few pictures of 2048 x 2048, and one tree nearby needs all of one, so pages would gain little. Each picture lies in
+one of three arrays, of 256, 1024 or 2048 pixels, with all smaller mips. While the GPU chooses what to draw, it notes how
+near the nearest one of every shape comes; from that and from how densely the shape is covered follows the size. A thread
+reads the picture, it is copied in one go and shown bit by bit. To become smaller, it is copied on the GPU.
+
+With a made-up forest of 20,000 trees at 1080p, seen from above the ground: 89.6 MB before, less than 2 MB now; a tree right
+before the camera takes 38 MB in the forest of the tests. The picture is the same (0.006 of 255 apart in a test). *Not tried
+with the real models: they are not in this checkout.*
+
+## Looking inside
+
+F6, *Textures and memory*: the limit, what is held, pages seen, missing, copied and thrown out, the time from wish to
+picture. The pages can be held, forgotten and made coarser. Views, also with `--show=`:
+
+| View | Shows |
+|---|---|
+| `Picture_Sharpness` | green as sharp as asked for, yellow one mip coarser, orange two, red more, violet nothing there |
+| `Picture_Wanted`, `Picture_Shown` | the mip that would be right and the one that is read, a colour for each |
+| `Picture_Pages` | every page in a colour, with its border |
+| `Picture_Pool` | the pages as they lie in memory; an empty place shows what was there last |
+
+For the ground they have a shader of their own: even unused, they cost 0.17 ms there.
 
 ## Limits today
 
-- The pool has a fixed size (`Texture_Settings`, `--page-layers`): 89.5 MB, and 13.3 MB for pages on their way. For the four
-  small pictures of the Gallery that is more than the 90.4 MB of whole textures.
 - The table has room for 262,144 pages: 35 folders and 11 single pictures of 8192 x 8192.
 - No HDR (BC6H), and no picture that does not repeat.

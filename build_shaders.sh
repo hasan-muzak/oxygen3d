@@ -34,6 +34,7 @@ for side in "" _side; do
 	compile things "things$side" -DCROWD=0 -DFADE=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 	compile things "crowd$side" -DCROWD=1 -DFADE=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 done
+compile terrain terrain_views -DLAYERS=1 -DPAGES=1 -DSIDE=0 -DVIEWS=1
 compile terrain terrain_wish -DLAYERS=1 -DPAGES=1 -DSIDE=0 -DWISH=1
 compile terrain_shadow terrain_shadow
 # Models on the ground: where they stand, what is in view, and the drawing.

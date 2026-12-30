@@ -231,6 +231,12 @@ Target fragment_main(Varyings i) {
     s.albedo *= lerp(float3(0.82, 0.86, 0.8), float3(1.14, 1.06, 1.0), i.tint);
     s.roughness = detail.b;
     s.occlusion = detail.r * i.sky;
+    if (frame.debug.x >= SHOW_PICTURES) {
+        float2 a = first.gx * 2048, b = first.gy * 2048;
+        float  asked = max(0.5 * log2(max(min(dot(a, a), dot(b, b)), 1e-12)) - first.coarser, 0);
+        float  held = (first.size == 0 ? 3 : first.size == 1 ? 1 : 0) + asfloat(places[d.layer].y);
+        s.albedo = picture_view(frame.debug.x, asked, max(asked, held), true, first.size << 16 | first.slot, false);
+    }
     Target o;
     o.surface = pack_surface(s);
 #if MOVING

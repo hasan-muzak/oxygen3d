@@ -625,6 +625,15 @@ Target fragment_main(Varyings i) {
         if (much > 0.5) s.kind = SOLID;
     }
 #endif
+#if MATERIAL && !WHOLE_PICTURES && !GLASS && !DECAL && !PREVIEW
+    [branch] if (frame.debug.x >= SHOW_PICTURES) {
+        page_watch = true;
+        material_surface(m);
+        s.albedo = page_view();
+    }
+#else
+    if (frame.debug.x >= SHOW_PICTURES) s.albedo = float3(0.05);
+#endif
     Target o;
     o.surface = pack_surface(s);
 #if SPECIAL

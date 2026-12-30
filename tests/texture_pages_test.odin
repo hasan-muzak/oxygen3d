@@ -1,6 +1,7 @@
 package tests
 
 import "../engine/gpu"
+import "../engine/overlay"
 import "../engine/render"
 import "../engine/texture"
 import "base:runtime"
@@ -266,6 +267,69 @@ ground_in_pages_looks_like_whole_pictures :: proc(t: ^testing.T) {
 	mean, share := difference(taken[0], taken[1], 24)
 	log.infof("ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
 	testing.expectf(t, mean < 2.5 && share < 0.01, "ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
+}
+
+// The panel throws the pages out and the views show it: all is sharp, then nothing is, then all is again.
+@(test)
+views_show_which_pages_are_missing :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !os.exists("assets/ground/meadow") || !testing.expect(t, start_gpu()) do return
+	pages: render.Textures
+	settings := render.DEFAULT_TEXTURES
+	settings.cache = "build/test_ground"
+	render.open_textures(&pages, settings)
+	defer render.close_textures(&pages)
+	material, problem := render.load_material("assets/ground/material.json", &pages)
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.destroy_material(&material)
+	s: Stage
+	look := render.DEFAULT_SETTINGS
+	look.quality, look.material, look.weather, look.scatter = .Low, &material, false, false
+	if !testing.expect(t, stage_start(&s, look, 1280, 720, .Clear)) do return
+	defer stage_end(&s)
+	defer gpu.wait_idle()
+	stage_look(&s, 0, -40)
+	stage_settle(&s)
+	o := new(overlay.Overlay)
+	defer free(o)
+	if !testing.expect(t, overlay.init(o, 1)) do return
+	h := Hand{&s, o}
+	// Share of the pixels on the right, beside the panel, that are as sharp as they should be.
+	green :: proc(h: ^Hand) -> (share: f64) {
+		for _ in 0 ..< 30 do hand_frame(h)
+		p := stage_picture(h.s)
+		defer delete(p)
+		n := 0
+		for y in 360 ..< 700 do for x in 700 ..< 1260 {
+			c := p[y * 1280 + x]
+			n += 1
+			if c[1] > c[0] && c[1] > c[2] do share += 1
+		}
+		return share / f64(n)
+	}
+	o.picture.visible = true
+	for _ in 0 ..< 3 do hand_frame(&h)
+	testing.expect(t, click(&h, "Textures and memory"), "no such section")
+	testing.expect(t, click(&h, "Picture_Sharpness"), "no such view")
+	testing.expect(t, s.r.debug == .Picture_Sharpness)
+	before := green(&h)
+	seen := stage_picture(&s)
+	defer delete(seen)
+	save_ppm(&s, seen, "view_panel")
+	pages.frozen = true
+	render.forget_pages(&pages)
+	gone := green(&h)
+	pages.frozen = false
+	again := green(&h)
+	log.infof("sharp: %.1f %%, %.1f %% without pages, %.1f %% again", before * 100, gone * 100, again * 100)
+	testing.expectf(t, before > 0.95 && gone < 0.3 && again > 0.95, "sharp: %.3f, %.3f without pages, %.3f again", before, gone, again)
+	for v in render.PICTURE_VIEWS[0] ..= render.PICTURE_VIEWS[1] {
+		p := stage_view(&s, v)
+		defer delete(p)
+		save_ppm(&s, p, fmt.tprintf("view_%v", v))
+		lit := part_of(p, 1280, 400, 400, 900, 700)
+		testing.expectf(t, lit > 0.03, "%v is dark: %.3f", v, lit)
+	}
 }
 
 // The pools follow a limit for all memory: they shrink when it does, the picture stays whole, and they grow again.

@@ -11,6 +11,7 @@ Texture2D<float4>       source;
 Texture2D<float4>       other;
 Texture2D<float>        depth;
 RWTexture2D<float4>     output;
+Texture2DArray<float4>  pages;  // only for 7
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -38,6 +39,15 @@ void inspect(uint3 id : SV_DispatchThreadID) {
         source.GetDimensions(k.what.y, sw, sh, levels);
         float z = source.Load(int3(int2(uv * float2(sw, sh)), int(k.what.y))).x;
         c = z > 0 ? 0.5 + 0.5 * cos(log2(frame.view.y / z) * 2 * PI + float3(0, 2.094, 4.189)) : float3(0);
+        break;
+    }
+    case 7: {  // one layer of a pool of pages, as a square, with a line around each. Colours lie there as their square root
+        float2 at = (float2(id.xy) + 0.5 - 0.5 * float2(float(w) - float(h), 0)) / float(h);
+        uint   layers, levels;
+        pages.GetDimensions(0, sw, sh, layers, levels);
+        if (any(at < 0) || any(at >= 1) || k.what.y >= layers) { c = 0.02; break; }
+        uint2 texel = uint2(at * float2(sw, sh));
+        c = any(texel % k.what.z < uint(ceil(float(sw) / float(h)))) ? float3(0) : pages.Load(int4(int2(texel), int(k.what.y), 0)).rgb;
         break;
     }
     case 5: c = s.a < 0 ? float3(-s.a / 16, 0, 0) : float3(0, s.a / 16, s.a / 16); break;  // blur: red in front, blue-green behind

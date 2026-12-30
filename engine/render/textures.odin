@@ -167,7 +167,7 @@ Textures :: struct {
 	crowded, roomy: int, // times in a row that wishes filled the places, or left many of them alone
 	frozen:   bool, // what is there stays, for a look at it
 	numbers:  Texture_Numbers,
-	extra_bias: f32, // set by the app
+	extra_bias: f32, // set by the app and the panel
 }
 
 open_textures :: proc(t: ^Textures, settings := DEFAULT_TEXTURES) {
@@ -356,6 +356,21 @@ textures_in_use :: proc(r: ^Renderer) -> (all: [dynamic; 2]^Textures) {
 	if m := r.settings.material; r.settings.terrain && m != nil && m.pages != nil do append(&all, m.pages)
 	if m := r.settings.materials; m != nil && m.pages != nil && (len(all) == 0 || all[0] != m.pages) do append(&all, m.pages)
 	return
+}
+
+// Throws out all pages, to see how they come back. The coarsest of every picture stay.
+forget_pages :: proc(t: ^Textures) {
+	sync.guard(&t.guard)
+	for &c in t.caches do texture.clear_cache(&c)
+}
+
+// Milliseconds from the wish for a page to its place in memory, of the last ones: the middle one, and what 95 of 100 stay below.
+page_latency :: proc(t: ^Textures) -> (middle, slow: f32) {
+	n := min(t.numbers.latencies, len(t.numbers.latency))
+	if n == 0 do return
+	sorted := slice.clone(t.numbers.latency[:n], context.temp_allocator)
+	slice.sort(sorted)
+	return sorted[n / 2], sorted[n * 95 / 100]
 }
 
 // Pages of everything that is drawn; see textures_pending.

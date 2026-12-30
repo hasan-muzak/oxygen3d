@@ -39,6 +39,18 @@ void pages_seen_from(float4 position) {
 #endif
 }
 
+#if !ASKS
+// For the views: of all that a pixel read, what is farthest from what it would have liked.
+// Noted only while `page_watch` is set. A view reads everything a second time for it, in a branch of its own: noted
+// along the way it made every ordinary frame slower (0.17 ms for the ground at 1080p).
+static bool   page_watch = false;
+static float2 page_mips = 0;  // asked for, and read
+static uint   page_place = 0;
+static bool   page_edge = false, page_there = true, page_any = false;
+
+float3 page_view() { return page_any ? picture_view(frame.debug.x, page_mips.x, page_mips.y, page_there, page_place, page_edge) : float3(0.05); }
+#endif
+
 // Where to read: in the pools, or nowhere yet.
 struct Page_Spot {
     float3 place;
@@ -50,7 +62,15 @@ struct Page_Spot {
 Page_Spot find_page(uint sheet, float2 uv, float2 gx, float2 gy, bool ask) {
     Page_Spot o = {float3(0), float2(0), float2(0), sheet, false};
     uint shape = sheets[sheet].shape;
-    if (shape >> 31 == 0) return o;
+    if (shape >> 31 == 0) {
+#if !ASKS
+        if (page_watch) {
+            page_any = true;
+            page_there = false;
+        }
+#endif
+        return o;
+    }
     uint2  bits = uint2(shape & 31, shape >> 5 & 31);
     uint   grids = shape >> 10 & 31, longer = max(bits.x, bits.y);
     float2 size = float2(1u << bits.x, 1u << bits.y);
@@ -82,6 +102,15 @@ Page_Spot find_page(uint sheet, float2 uv, float2 gx, float2 gy, bool ask) {
     if (got >= grids) got = max(mip, grids);
     float2 now = float2(max(uint2(1u << bits.x, 1u << bits.y) >> got, 1));
     float2 at = uv * now;
+#if !ASKS
+    if (page_watch && (!page_any || got - mip > uint(page_mips.y - page_mips.x))) {
+        page_any = true;
+        page_mips = float2(mip, got);
+        page_place = slot;
+        float2 side = frac(at / PAGE);
+        page_edge = got < grids && any(min(side, 1 - side) < 1.5 / PAGE);
+    }
+#endif
     if (got < grids) at -= min(floor(at / PAGE), ceil(now / PAGE) - 1) * PAGE - PAGE_BORDER;
     else {
         // See small_mip_place in engine/texture/file.odin.

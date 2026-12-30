@@ -56,14 +56,22 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	Ground_Slope,  // green up to 20 degrees, yellow, red from 45
 	Ground_Layers, // how many of the auto material are read: one blue, two green, three red
 	Ground_Weights, // of the layer `debug_layer`
+	// Of pictures that are streamed; see picture_view in lighting_common.slang. What reads none of them is dark.
+	Picture_Sharpness, // green as sharp as it would like to be, yellow one mip coarser, orange two, red more, violet nothing there
+	Picture_Wanted, // which mip would be right, a colour for each, from red for the finest
+	Picture_Shown, // which one is read
+	Picture_Pages, // a colour for each page, with a line around it
+	Picture_Pool,  // the pages as they lie in memory; `debug_layer` says which layer. See inspect.slang
 }
 
 // The first and the last view that the ground draws itself.
 GROUND_VIEWS :: [2]Debug_View{.Ground_Levels, .Ground_Weights}
 
+PICTURE_VIEWS :: [2]Debug_View{.Picture_Sharpness, .Picture_Pool}
+
 // These are shown as they are, without exposure and tone mapping.
 @(private)
-RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source, .Crowd_Levels, .Crowd_Chunks, .Farthest_Depth, .Metal, .Shading_Model, .Special, .Wrong_Numbers, .Ground_Levels, .Ground_Triangles, .Ground_Height, .Ground_Slope, .Ground_Layers, .Ground_Weights}
+RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source, .Crowd_Levels, .Crowd_Chunks, .Farthest_Depth, .Metal, .Shading_Model, .Special, .Wrong_Numbers, .Ground_Levels, .Ground_Triangles, .Ground_Height, .Ground_Slope, .Ground_Layers, .Ground_Weights, .Picture_Sharpness, .Picture_Wanted, .Picture_Shown, .Picture_Pages, .Picture_Pool}
 
 @(private)
 Lighting :: struct {
@@ -157,7 +165,7 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice, camer
 	a, s := &r.atmosphere, &r.sky_light
 	// Same order as the declarations in shaders/lighting.slang; the last ones are for debug views.
 	samplers_of_light := samplers[:1]
-	buffers: [dynamic; 8]gpu.Buffer_Slice
+	buffers: [dynamic; 9]gpu.Buffer_Slice
 	textures: [dynamic; 40]gpu.Texture
 	append(&buffers, frame, air, gpu.Buffer_Slice{buffer = r.exposure.state}, gpu.Buffer_Slice{buffer = s.harmonics})
 	append(&textures, r.depth, l.colors, l.normals, r.scene, l.sun_visible, a.transmittance, a.multiple, a.irradiance, a.sky_view,

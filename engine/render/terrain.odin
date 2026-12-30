@@ -30,6 +30,7 @@ Terrain :: struct {
 	gen_surface_height: gpu.Compute_Pipeline,
 	gen_surface:        gpu.Compute_Pipeline,
 	pipeline:           gpu.Render_Pipeline,
+	views:              gpu.Render_Pipeline, // for views of its pages, once one was asked for
 	wishes:             gpu.Render_Pipeline, // asks for pages of the material
 }
 
@@ -120,10 +121,17 @@ terrain_shader :: proc(m: ^Material, side := false) -> string {
 @(private)
 terrain_pipelines :: proc(t: ^Terrain, settings: Settings) -> bool {
 	gpu.destroy_render_pipeline(&t.pipeline)
+	gpu.destroy_render_pipeline(&t.views) // made again when a view wants it
+	t.pipeline = terrain_pipeline(settings, terrain_shader(settings.material)) or_return
+	return true
+}
+
+@(private = "file")
+terrain_pipeline :: proc(settings: Settings, shader: string) -> (p: gpu.Render_Pipeline, ok: bool) {
 	targets := [2]gpu.Format{GBUFFER_NORMALS, MOVED}
 	moving := with_moving(settings)
-	t.pipeline = gpu.create_render_pipeline({
-		shader      = terrain_shader(settings.material),
+	return gpu.create_render_pipeline({
+		shader      = shader,
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = GBUFFER_COLORS,
@@ -132,8 +140,16 @@ terrain_pipelines :: proc(t: ^Terrain, settings: Settings) -> bool {
 		depth       = .D32F,
 		depth_write = true,
 		cull        = .Back,
-	}) or_return
-	return true
+	})
+}
+
+// What draws the ground in this frame: views of its pages have a shader of their own.
+@(private)
+terrain_pipeline_now :: proc(r: ^Renderer) -> gpu.Render_Pipeline {
+	t := &r.terrain
+	if r.debug < PICTURE_VIEWS[0] || r.debug >= PICTURE_VIEWS[1] || t.material == nil || t.material.pages == nil do return t.pipeline
+	if t.views.native == nil do t.views, _ = terrain_pipeline(r.settings, "terrain_views")
+	return t.views.native == nil ? t.pipeline : t.views
 }
 
 @(private)
@@ -150,6 +166,7 @@ terrain_destroy :: proc(t: ^Terrain) {
 	gpu.destroy_compute_pipeline(&t.gen_surface_height)
 	gpu.destroy_compute_pipeline(&t.gen_surface)
 	gpu.destroy_render_pipeline(&t.pipeline)
+	gpu.destroy_render_pipeline(&t.views)
 	gpu.destroy_render_pipeline(&t.wishes)
 	t^ = {}
 }
@@ -184,7 +201,7 @@ terrain_update :: proc(t: ^Terrain) {
 terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	profile.zone("terrain draw")
 	t := &r.terrain
-	terrain_draw_patches(r, t.pipeline, frame, t.planet.draws[:], 0, t.index_count)
+	terrain_draw_patches(r, terrain_pipeline_now(r), frame, t.planet.draws[:], 0, t.index_count)
 }
 
 @(private)

@@ -2,6 +2,7 @@ package render
 
 import "../environment"
 import "../gpu"
+import "../texture"
 import "core:fmt"
 import "core:math"
 import "core:math/linalg"
@@ -324,7 +325,7 @@ blur_draw :: proc(r: ^Renderer, picture: gpu.Texture, dt: f64, packed: bool) -> 
 // made is black.
 @(private)
 inspect :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) -> (picture: gpu.Texture, ok: bool) {
-	source, other: gpu.Texture
+	source, other, pages: gpu.Texture
 	k := [4]u32{0, u32(clamp(r.debug_layer, 0, max(r.occlusion.count - 1, 0))), 0, 0}
 	#partial switch r.debug {
 	case .Motion:         source = r.temporal.motion
@@ -334,6 +335,12 @@ inspect :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) -> (picture: gpu.Texture,
 	case .Depth_Pyramid:  source, k.x = r.occlusion.pyramid, 4
 	case .Farthest_Depth: source, k.x, k.y = r.crowd.farthest, 4, u32(clamp(r.debug_layer, 0, max(r.crowd.level_count - 1, 0)))
 	case .Focus:          source, k.x = r.develop.halves[0], 5
+	case .Picture_Pool:
+		if all := textures_in_use(r); len(all) > 0 {
+			pages = all[0].pools[0]
+			source = r.depth // something has to be there
+			k = {7, u32(clamp(r.debug_layer, 0, pages.desc.layers - 1)), u32(texture.page_side(PAGE)), 0}
+		}
 	case: return
 	}
 	if source.native == nil {
@@ -342,7 +349,7 @@ inspect :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) -> (picture: gpu.Texture,
 		return r.scene, true
 	}
 	gpu.begin_compute("inspect")
-	gpu.dispatch(need(&r.develop.inspect, "inspect", "inspect"), {{frame, gpu.upload(&k)}, {source, other, r.depth, r.scene}, {}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
+	gpu.dispatch(need(&r.develop.inspect, "inspect", "inspect"), {{frame, gpu.upload(&k)}, {source, other, r.depth, r.scene, pages}, {}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
 	gpu.end_compute()
 	return r.scene, true
 }

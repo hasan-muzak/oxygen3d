@@ -209,6 +209,24 @@ float3 reflect_sky(Surface s, float3 v, float3 plane, float3 back, float3 mirror
     float hidden = saturate(pow(nv + s.occlusion, exp2(-16 * s.roughness - 1)) - 1 + s.occlusion);
     return body / PI * (1 - shiny) * plane * bounced_occlusion(s.occlusion, body) + mirror * shiny * hidden;
 }
+
+// Views of streamed pictures, from 45 on; see Debug_View in lighting.odin. `asked` and `got` are mips, `place` is a number
+// for what is read, and `edge` says that the pixel lies at its border.
+static const uint SHOW_PICTURES = 45;
+float3 picture_view(uint show, float asked, float got, bool there, uint place, bool edge) {
+    if (!there) return float3(0.8, 0.05, 0.7);
+    if (show == SHOW_PICTURES) {
+        float late = got - asked;
+        return late < 0.5 ? float3(0.08, 0.45, 0.12) : late < 1.5 ? float3(0.75, 0.65, 0.08) : late < 2.5 ? float3(0.85, 0.3, 0.05) : float3(0.7, 0.03, 0.03);
+    }
+    if (show == SHOW_PICTURES + 3) {
+        uint h = (place + 1) * 2654435761u;
+        return edge ? float3(0.01) : 0.1 + 0.8 * float3(h >> 24, (h >> 16) & 255u, (h >> 8) & 255u) / 255;
+    }
+    // Red for all pixels of the picture, then a colour for each mip.
+    float mip = floor((show == SHOW_PICTURES + 1 ? asked : got) + 0.5);
+    return (0.5 + 0.45 * cos(mip * 0.8 + float3(0, -2.094, 2.094))) * (mip > 7 ? 0.4 : 1);
+}
 #if MODELS
 #include "material_models.slang"
 #endif
