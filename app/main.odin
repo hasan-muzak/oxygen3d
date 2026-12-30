@@ -83,6 +83,7 @@ Options :: struct {
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
+	no_soil:       bool   `usage:"With --scene in a --landscape, let bodies end at the ground in a hard line, to compare."`,
 	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
 	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
 	sweep:         bool   `usage:"With --cook-materials, remove cached shaders that no material uses."`,
@@ -1002,6 +1003,8 @@ main :: proc() {
 			fmt.eprintln(problem)
 			os.exit(1)
 		}
+		// Whatever stands in a landscape goes into it without a hard line.
+		if shaped != nil && !o.no_soil do for &b in scenes.things.bodies do render.rest_on_ground(shaped, &start, settings.material, &b, f32(clamp(b.size * 0.3, 0.05, 1.2)))
 		if o.bare {
 			for &b in scenes.things.bodies do b.material = 0
 			clear(&scenes.things.decals)

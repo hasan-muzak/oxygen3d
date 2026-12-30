@@ -300,3 +300,11 @@ raycast_ground :: proc(s: ^Shown_Landscape, ground: ^planet.Ground, from, to: [3
 	}
 	return
 }
+
+// Lets a body look like the ground where it goes into it, up to `width` metres. Call again after either has moved.
+rest_on_ground :: proc(s: ^Shown_Landscape, ground: ^planet.Ground, m: ^Material, b: ^Body, width: f32) {
+	a := ask_ground(s, ground, m, b.place)
+	b.soil = {width = width, up = a.normal, place = linalg.normalize(b.place) * (EARTH_RADIUS + a.height)}
+	if m != nil do for share, k in a.layers do b.soil.color += m.layers[k].average.rgb * share
+	else do b.soil.color = {0.12, 0.1, 0.07}
+}

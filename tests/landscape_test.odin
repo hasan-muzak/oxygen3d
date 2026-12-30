@@ -650,3 +650,57 @@ large_landscapes_come_from_files :: proc(t: ^testing.T) {
 	landscape.close_source(read)
 	landscape.destroy(coarse)
 }
+
+// A stone takes on the ground where it goes into it, and stays a stone above.
+@(test)
+stones_go_into_the_ground_softly :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	l := landscape.make_landscape(256, 4)
+	defer landscape.destroy(l)
+	for &h in l.base do h = 200
+	landscape.compose(l, landscape.whole(l))
+	maps: render.Maps
+	defer render.destroy_maps(&maps)
+	land, problem := render.show_landscape(&maps, l, dry_place(9), detail = 0)
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.hide_landscape(land)
+	things: render.Things
+	defer render.destroy_things(&things)
+	settings := render.DEFAULT_SETTINGS
+	settings.quality, settings.weather, settings.maps, settings.things, settings.anti_aliasing, settings.render_scale = .Low, false, &maps, &things, .Off, 1
+	settings.shadows = false
+	s: Stage
+	if !testing.expect(t, stage_start(&s, settings, 320, 240, .Clear)) do return
+	defer stage_end(&s)
+	ground := render.make_ground(settings)
+	up := linalg.normalize(s.camera.position)
+	foot := linalg.normalize(s.camera.position + (s.camera.forward - up * linalg.dot(s.camera.forward, up)) * 12)
+	foot *= render.EARTH_RADIUS + planet.ground_height(&ground, foot)
+	eye := s.camera.position
+	s.camera.position = linalg.normalize(eye) * (render.EARTH_RADIUS + planet.ground_height(&ground, eye) + 2)
+	append(&things.bodies, render.Body{mesh = render.add_ball(&things, 32), place = foot, turn = 1, size = 2, color = {0.8, 0.05, 0.05}, roughness = 0.8})
+	stage_settle(&s)
+	r := &s.r.debug
+	r^ = .Albedo
+	stage_draw(&s, 8, 0)
+	hard := stage_picture(&s)
+	defer delete(hard)
+	render.rest_on_ground(land, &ground, nil, &things.bodies[0], 1)
+	stage_draw(&s, 8, 0)
+	soft := stage_picture(&s)
+	defer delete(soft)
+	// Rows in which something changed.
+	first, last := 240, -1
+	for y in 0 ..< 240 do for x in 0 ..< 320 {
+		h, k := hard[y * 320 + x], soft[y * 320 + x]
+		for c in 0 ..< 3 do if abs(int(h[c]) - int(k[c])) > 8 do first, last = min(first, y), max(last, y)
+	}
+	top := 240
+	for y in 0 ..< 240 do for x in 0 ..< 320 {
+		h := hard[y * 320 + x]
+		if abs(int(h.r) - int(h.b)) > 80 && h.g < 110 do top = min(top, y) // red, whichever way round the colours lie
+	}
+	log.infof("the stone begins in row %d, soil in rows %d to %d", top, first, last)
+	testing.expect(t, last > first && top < first - 5, "soil has to lie at the foot, and not on the top")
+}

@@ -58,6 +58,7 @@ Body :: struct {
 	metal:     bool,
 	material:  int, // number in Materials.list plus one; 0 is the plain colour above
 	own:       [4]f32, // numbers of this body alone, for its material to use
+	soil:      Soil, // see rest_on_ground
 	hidden:    bool,
 	no_shadow: bool,
 	no_probe:  bool, // left out of the pictures of probes, such as something shiny that would mirror itself
@@ -67,6 +68,15 @@ Body :: struct {
 	jumped:    bool,
 
 	past:      Past_Body, // kept by the renderer
+}
+
+// The ground a body stands in: up to `width` metres above it, the body looks more and more like the ground, so that no hard line
+// shows where a stone goes into the earth.
+Soil :: struct {
+	width: f32, // 0 for none
+	color: [3]f32,
+	up:    [3]f64, // out of the ground, which counts as flat under the body
+	place: [3]f64, // on the ground, planet-centred
 }
 
 Past_Body :: struct {
@@ -94,6 +104,7 @@ Body_Constants :: struct {
 	color, wave, push: [4]f32,
 	info:              [4]u32,
 	own:               [4]f32,
+	foot, soil:        [4]f32,
 }
 
 @(private)
@@ -380,6 +391,11 @@ fill_list :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen_Body, camera, 
 		fresh := !p.known || b.jumped || m.replaced || p.mesh != b.mesh || len(p.pose) != len(b.pose) || linalg.dot(d, d) > 100 * 100
 		k := &out[i]
 		k.now = to_world(b.turn, b.size, b.place - camera)
+		k.soil = {} // this memory has been used before
+		if b.soil.width > 0 {
+			k.foot = vec4(b.soil.up, linalg.dot(b.soil.up, b.soil.place - camera))
+			k.soil = {b.soil.color.r, b.soil.color.g, b.soil.color.b, b.soil.width}
+		}
 		k.before = fresh ? to_world(b.turn, b.size, b.place - eye_before) : to_world(p.turn, p.size, p.place - eye_before)
 		k.color = {b.color.r, b.color.g, b.color.b, b.roughness}
 		wave := wave_at(b.wave, r.seconds)

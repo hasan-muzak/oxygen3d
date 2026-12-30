@@ -23,6 +23,8 @@ struct Body {
     float4 push;       // xyz: how far it moves a point (m), w: where the wave was
     uint4  info;       // x: first bone, y: that of the last frame, z: 1 with bones, w: kind of surface, plus 256 when there was no last frame, plus 512 times a number from 0 to 127 that stays with the body, plus 65536 times the first register of its material
     float4 own;        // numbers of this body alone, for its material
+    float4 foot;       // xyz: up from the ground it stands in, w: that times a place on the ground, relative to the camera
+    float4 soil;       // rgb: colour of that ground, w: height up to which it is seen on the body (m), 0 for none
 };
 
 float3 turn_by(float4 rows[3], float4 p) { return float3(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p)); }

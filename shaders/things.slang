@@ -569,6 +569,21 @@ Target fragment_main(Varyings i) {
     s.kind = b.info.w & 255u;
     s.normal = n;
 #endif
+#if !CROWD
+    if (b.soil.w > 0) {
+        // Earth lies on what faces up, and climbs less where it is steep.
+        float high = dot(i.world, b.foot.xyz) - b.foot.w, flat_ = saturate(dot(s.normal, b.foot.xyz));
+        float much = 1 - smoothstep(0, 1, high / (b.soil.w * (0.45 + 0.55 * flat_)));
+        // Rough stones let it go farther up in their hollows.
+        much = saturate(much * (1 + 0.6 * (1 - s.occlusion)));
+        s.albedo = lerp(s.albedo, b.soil.rgb, much);
+        s.roughness = lerp(s.roughness, 0.92, much);
+        // Not where the body turns its back to the sun: lit there, it would show the coarse edge of its own shadow.
+        float bend = much * 0.6 * smoothstep(0.05, 0.35, dot(s.normal, frame.sun.xyz));
+        s.normal = normalize(lerp(s.normal, b.foot.xyz, bend) + b.foot.xyz * 1e-4);
+        if (much > 0.5) s.kind = SOLID;
+    }
+#endif
     Target o;
     o.surface = pack_surface(s);
 #if SPECIAL
