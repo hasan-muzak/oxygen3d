@@ -77,7 +77,7 @@ Flock :: struct {
 
 @(private)
 Lot :: struct {
-	lot, first_index, index_count, unused: u32,
+	lot, first_index, index_count, more: u32,
 }
 
 @(private)
@@ -146,6 +146,7 @@ Crowd :: struct {
 	entries:       [dynamic]Entry,
 	free_entries:  [dynamic]u32,
 	count:         int, // members now
+	moving:        int, // of them with the flag
 	places:        [dynamic]Placed, // 64 for each chunk; the same as on the GPU, but for what waits in `changed`
 	last:          [dynamic]Placed, // as they were in the last frame
 	paints:        [dynamic]Paint,
@@ -167,6 +168,7 @@ Crowd :: struct {
 	shape_table, lot_table, flock_table: gpu.Buffer,
 	on_gpu:        struct { chunks, placed, before, paints: gpu.Buffer, room: int }, // room in chunks
 	sent:          int, // places in the last frame
+	still:         int, // frames since the GPU wrote or copied anything of it
 	eye, eye_before: Crowd_Eye,
 }
 
@@ -207,7 +209,7 @@ add_crowd_shape :: proc(c: ^Crowd, levels: []Crowd_Level, reach := 0.0) -> int {
 		grown(&c.indices, "crowd shapes", c.corners * 4, len(l.indices) * 4)
 		out := ([^]u32)(c.indices.mapped)[c.corners:][:len(l.indices)]
 		for n, k in l.indices do out[k] = n + u32(c.points)
-		append(&c.lots, Lot{lot = u32(len(c.lots)), first_index = u32(c.corners), index_count = u32(len(l.indices))})
+		append(&c.lots, Lot{lot = u32(len(c.lots)), first_index = u32(c.corners), index_count = u32(len(l.indices)), more = u32(i)})
 		c.points += len(l.vertices)
 		c.corners += len(l.indices)
 	}
@@ -334,7 +336,8 @@ add_member :: proc(c: ^Crowd, d: Member_Desc) -> (m: Member) {
 	c.paints[place] = {color = {f16(d.color.r), f16(d.color.g), f16(d.color.b), f16(d.roughness)}, info = d.metal ? 2 : 0, own = d.own}
 	c.owners[place] = m.number
 	c.count += 1
-	if .Moves not_in d.flags do c.version += 1
+	if .Moves in d.flags do c.moving += 1
+	else do c.version += 1
 	queue(c, place)
 	return
 }
@@ -347,6 +350,7 @@ remove_member :: proc(c: ^Crowd, m: Member) -> bool {
 	if !has_member(c, m) do return false
 	e := &c.entries[m.number]
 	if c.places[e.place].kind & (1 << 14) == 0 do c.version += 1
+	else do c.moving -= 1
 	leave_place(c, e.place)
 	e.used = false
 	e.generation += 1
@@ -437,12 +441,14 @@ crowd_update :: proc(r: ^Renderer, camera, eye_before: [3]f64) {
 		table(&c.shape_table, slice_bytes(c.shapes[:]))
 		table(&c.flock_table, slice_bytes(c.flocks[:]))
 		both := make([]Lot, len(c.lots) * 2, context.temp_allocator)
-		for l, i in c.lots do both[i], both[len(c.lots) + i] = l, Lot{l.lot + MAX_LOTS / 2, l.first_index, l.index_count, 0}
-		if len(both) > 0 do both[0].unused = u32(len(both))
+		for l, i in c.lots do both[i], both[len(c.lots) + i] = l, Lot{l.lot + MAX_LOTS / 2, l.first_index, l.index_count, l.more}
+		if len(both) > 0 do both[0].more |= u32(len(both)) << 8
 		table(&c.lot_table, slice_bytes(both))
 		c.tables_changed = false
 	}
+	c.still += 1
 	if g := &c.on_gpu; len(c.chunks) > g.room {
+		c.still = 0
 		room := max(len(c.chunks), g.room * 2, 256)
 		grow :: proc(b: ^gpu.Buffer, room, used, each: int) {
 			n := gpu.create_buffer("crowd", room * each, false)
@@ -459,6 +465,7 @@ crowd_update :: proc(r: ^Renderer, camera, eye_before: [3]f64) {
 	count := min(len(c.changed), MAX_CHANGES)
 	c.sent = count
 	if count > 0 || len(c.dirty) > 0 {
+		c.still = 0
 		out := make([]Place_Change, max(count, 1), context.temp_allocator)
 		again := make([dynamic]u32, context.temp_allocator)
 		for place, i in c.changed[:count] {

@@ -8,6 +8,7 @@ import "../engine/overlay"
 import "../engine/planet"
 import "../engine/profile"
 import "../engine/render"
+import "base:runtime"
 import "core:c"
 import "core:flags"
 import "core:fmt"
@@ -399,6 +400,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	settled := 0
 	for ; settled < 600; settled += 1 {
 		gpu.autorelease_scope()
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		gpu.begin_frame()
 		render.render(r, view, target)
 		gpu.end_frame()
@@ -408,6 +410,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	r.debug = show
 	if show != .None do for _ in 0 ..< 40 {
 		gpu.autorelease_scope()
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 		gpu.begin_frame()
 		render.render(r, view, target)
 		gpu.end_frame()

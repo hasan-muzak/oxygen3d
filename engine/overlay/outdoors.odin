@@ -187,7 +187,7 @@ outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 			slide(ui, "Near occlusion strength", &r.near.strength, 0, 2)
 		}
 		choose_one(ui, "Show", &r.debug)
-		if r.debug == .Shadow_Map || r.debug == .Probes || r.debug == .Depth_Pyramid {
+		if r.debug == .Shadow_Map || r.debug == .Probes || r.debug == .Depth_Pyramid || r.debug == .Farthest_Depth {
 			mu.layout_row(ui, {150, 90, 90})
 			mu.label(ui, fmt.tprintf("%s %d", r.debug == .Probes ? "grid" : "map", r.debug_layer))
 			if .SUBMIT in mu.button(ui, "finer") do r.debug_layer = max(0, r.debug_layer - 1)

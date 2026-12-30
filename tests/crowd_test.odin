@@ -1,6 +1,7 @@
 package tests
 
 import "../engine/gpu"
+import "../engine/overlay"
 import "../engine/render"
 import "base:runtime"
 import "core:math"
@@ -400,4 +401,76 @@ a_moving_crowd_leaves_no_trail :: proc(t: ^testing.T) {
 	p := ([^][4]f16)(raw_data(b))[90 * 320 + x]
 	want := -0.05 / 4.5 / (math.tan(f64(0.5)) * 320.0 / 180) * 0.5
 	testing.expectf(t, abs(f64(p.x) - want) < abs(want) * 0.05 && p.w == 0, "%v, not %v of the picture", p, want)
+}
+
+@(test)
+panel_steers_the_crowd :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	c := render.make_crowd()
+	defer render.destroy_crowd(&c)
+	ball := crowd_ball(&c)
+	s: Stage
+	if !testing.expect(t, stage_start(&s, crowd_settings(&c), 1120, 700, .Clear)) do return
+	defer stage_end(&s)
+	for i in 0 ..< 3 do render.add_member(&c, {shape = ball, place = s.camera.position + s.camera.forward * 8 + s.camera.right * (1 + f64(i)), turn = 1, stretch = 1, color = 0.5, roughness = 0.5})
+	stage_settle(&s)
+	o := new(overlay.Overlay)
+	if !testing.expect(t, overlay.init(o, 1)) do return
+	o.picture.visible = true
+	h := Hand{&s, o}
+	for _ in 0 ..< 3 do hand_frame(&h)
+	testing.expect(t, click(&h, "GPU-driven rendering", 60), "no such section")
+	for _ in 0 ..< 6 do hand_frame(&h)
+	testing.expectf(t, s.r.crowd.numbers.drawn >= 3, "%v", s.r.crowd.numbers)
+	was := s.r.crowd_look
+	testing.expect(t, click(&h, "Error that may show", 300) && s.r.crowd_look.error != was.error)
+	testing.expect(t, click(&h, "Leave out what is hidden", 5) && s.r.crowd_look.occlusion != was.occlusion)
+	testing.expect(t, click(&h, "Hold what is seen, to look at it from elsewhere", 5) && s.r.crowd_look.frozen)
+	hand_frame(&h) // a click counts from the next frame on
+	// Held: turned away, the same are drawn.
+	n := render.crowd_count(s.r).drawn
+	stage_look(&s, 180, 0)
+	hand_frame(&h)
+	testing.expectf(t, render.crowd_count(s.r).drawn == n && n >= 3, "%d, then %d", n, render.crowd_count(s.r).drawn)
+	stage_look(&s, 0, 0)
+	hand_frame(&h)
+	testing.expect(t, click(&h, "Show levels of detail", 5) && s.r.debug == .Crowd_Levels)
+}
+
+@(test)
+choosing_early_changes_nothing :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	depths: [2][8][]byte
+	defer for list in depths do for d in list do delete(d)
+	for early in 0 ..< 2 {
+		rand.reset(21)
+		c := render.make_crowd()
+		defer render.destroy_crowd(&c)
+		shapes := [2]int{crowd_box(&c), crowd_ball(&c)}
+		s: Stage
+		if !testing.expect(t, stage_start(&s, crowd_settings(&c), 480, 270, .Clear)) do return
+		defer stage_end(&s)
+		members := crowd_scatter(&c, &s, shapes[:], 20_000, 120)
+		defer delete(members)
+		s.r.crowd_look.early = early == 1
+		stage_settle(&s)
+		// Frames follow each other without a pause, so several are in flight; some change the crowd and most do not.
+		for &out, round in depths[early] {
+			for i in 0 ..< 9 {
+				stage_look(&s, f64(round * 40 + i * 3), 0)
+				if i == round do for k in 0 ..< 500 do render.move_member(&c, members[k * 7 + round], s.camera.position + {by_chance(-60, 60), by_chance(-60, 60), by_chance(-60, 60)}, 1, 1.5)
+				stage_draw(&s, 1, 0)
+			}
+			gpu.wait_idle()
+			out = gpu.fetch_texture(s.r.depth, 4)
+		}
+	}
+	for round in 0 ..< len(depths[0]) {
+		wrong := 0
+		a, b := depths[0][round], depths[1][round]
+		for x, i in a do if x != b[i] do wrong += 1
+		testing.expectf(t, wrong == 0, "round %d: %d bytes of the depth differ", round, wrong)
+	}
 }

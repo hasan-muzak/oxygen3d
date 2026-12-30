@@ -392,7 +392,7 @@ things_draw :: proc(r: ^Renderer, list: ^Thing_List, p: gpu.Render_Pipeline, fra
 @(private)
 things_draw_shadows :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, camera: [3]f64) {
 	d, s := &r.things, &r.shadows
-	crowd := with_crowd(r.settings) && r.settings.crowd.count > 0
+	crowd := with_crowd(r.settings) && r.settings.crowd.moving > 0
 	casting := with_things(r.settings) && d.casting > 0
 	d.cascade.drawn = casting || crowd
 	if !d.cascade.drawn do return
@@ -401,6 +401,6 @@ things_draw_shadows :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, camera: [3]f6
 	gpu.begin_render("thing shadows", {}, s.maps, layer = len(s.cascades))
 	view_slice := gpu.upload(&view)
 	if casting do things_draw(r, &d.sun, d.shadow, frame, view_slice, false)
-	if crowd do crowd_draw(r, &r.crowd.sun, r.crowd.shadow, {}, frame, view_slice)
+	if crowd do crowd_draw(r, r.crowd.sun, r.crowd.shadow, {}, frame, view_slice)
 	gpu.end_render()
 }

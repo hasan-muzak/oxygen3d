@@ -24,10 +24,11 @@ Crowd_Look :: struct {
 	occlusion:  bool, // ask what is hidden. Pays where much is; it costs another look at the depth and another pass
 	shadow_error: f64, // times the error that may show, for shadows
 	side_error: f64, // the same in mirrors and probes
+	early:      bool, // choose beside the last frame instead of after it, while nothing in the crowd changes
 	frozen:     bool, // what is seen stays what it was, to look at it from elsewhere
 }
 
-DEFAULT_CROWD_LOOK :: Crowd_Look{error = 1, smallest = 0.5, occlusion = true, shadow_error = 2, side_error = 2}
+DEFAULT_CROWD_LOOK :: Crowd_Look{error = 1, smallest = 0.5, occlusion = true, early = true, shadow_error = 2, side_error = 2}
 
 // Of the picture, some frames ago.
 Crowd_Numbers :: struct {
@@ -40,14 +41,22 @@ Crowd_Numbers :: struct {
 
 @(private)
 Crowd_View :: struct {
-	state, chosen, found, list, arguments: gpu.Buffer,
-	room, chunks, lots: int,
+	state, list, arguments: gpu.Buffer, // what draws read
+	room, lots: int,
 	// From the CPU instead, in this frame.
 	by_cpu:    bool,
 	cpu_state, cpu_list: gpu.Buffer_Slice,
 	cpu_arguments: [gpu.FRAMES_IN_FLIGHT + 1]gpu.Buffer,
 	turn:      int,
-	told:      int, // which one of the numbers it writes, or -1
+	used:      int, // in this frame, counted from 1
+	busy:      bool, // a frame in flight may still read it, so nothing may be written early
+}
+
+// Only used while choosing.
+@(private)
+Crowd_Work :: struct {
+	chosen, found: gpu.Buffer,
+	chosen_room, found_room: int,
 }
 
 @(private)
@@ -60,9 +69,15 @@ Crowd_Draw :: struct {
 	shrink:   gpu.Compute_Pipeline,
 	solid, fading, shadow, side: gpu.Render_Pipeline,
 	eye:      gpu.Buffer_Slice, // of this frame
-	picture, late, sun, around: Crowd_View,
-	seen:     gpu.Buffer,
+	// A view gets buffers that no frame in flight uses. With the same ones again, choosing for a frame would have to wait until the last
+	// draw of the frame before has read them, and the GPU would stand still in between.
+	views:    [dynamic; 48]Crowd_View,
+	picture, late, sun, around: ^Crowd_View, // of this frame, or chosen last
+	work:     [2]Crowd_Work, // for all views; the second for what is chosen early
+	seen:     [gpu.FRAMES_IN_FLIGHT + 1]gpu.Buffer, // one for each frame, so an old one can be read while a new one is written
 	seen_room: int,
+	seen_last: int, // written last
+	seen_read: int, // by this frame, in both steps
 	farthest: gpu.Texture,
 	levels:   [14]gpu.Texture,
 	level_count: int,
@@ -124,8 +139,29 @@ crowd_pipelines :: proc(d: ^Crowd_Draw, s: Settings) -> bool {
 }
 
 @(private)
+crowd_free_view :: proc(d: ^Crowd_Draw) -> ^Crowd_View {
+	oldest := 0
+	for v, i in d.views do if v.used < d.views[oldest].used do oldest = i
+	busy := len(d.views) == 0 || d.views[oldest].used > d.frame - gpu.FRAMES_IN_FLIGHT
+	if busy && len(d.views) < cap(d.views) {
+		append(&d.views, Crowd_View{})
+		oldest, busy = len(d.views) - 1, false
+	}
+	d.views[oldest].busy = busy
+	d.views[oldest].used = d.frame
+	return &d.views[oldest]
+}
+
+// Whether the next choice can run beside the frames that are still drawn: only while nothing changes, as they may be waiting
+// for their changes.
+@(private)
+crowd_early :: proc(r: ^Renderer) -> bool {
+	return r.crowd_look.early && r.crowd_look.way == .GPU && r.settings.crowd.still > gpu.FRAMES_IN_FLIGHT
+}
+
+@(private)
 crowd_view_destroy :: proc(v: ^Crowd_View) {
-	for b in ([]^gpu.Buffer{&v.state, &v.chosen, &v.found, &v.list, &v.arguments}) do gpu.destroy_buffer(b)
+	for b in ([]^gpu.Buffer{&v.state, &v.list, &v.arguments}) do gpu.destroy_buffer(b)
 	for &b in v.cpu_arguments do gpu.destroy_buffer(&b)
 	v^ = {}
 }
@@ -141,8 +177,12 @@ crowd_destroy :: proc(d: ^Crowd_Draw) {
 	for p in ([]^gpu.Compute_Pipeline{&d.apply, &d.tell, &d.shrink}) do gpu.destroy_compute_pipeline(p)
 	for list in ([]^[2]gpu.Compute_Pipeline{&d.start, &d.chunks, &d.places, &d.arrange, &d.sort}) do for &p in list do gpu.destroy_compute_pipeline(&p)
 	for p in ([]^gpu.Render_Pipeline{&d.solid, &d.fading, &d.shadow, &d.side}) do gpu.destroy_render_pipeline(p)
-	for v in ([]^Crowd_View{&d.picture, &d.late, &d.sun, &d.around}) do crowd_view_destroy(v)
-	gpu.destroy_buffer(&d.seen)
+	for &v in d.views do crowd_view_destroy(&v)
+	for &w in d.work {
+		gpu.destroy_buffer(&w.chosen)
+		gpu.destroy_buffer(&w.found)
+	}
+	for &b in d.seen do gpu.destroy_buffer(&b)
 	gpu.destroy_buffer(&d.told)
 	crowd_free_depth(d)
 	d^ = {}
@@ -169,18 +209,22 @@ crowd_hear :: proc(d: ^Crowd_Draw) {
 }
 
 @(private)
-crowd_view_fit :: proc(v: ^Crowd_View, d: ^Crowd_Draw, c: ^Crowd) {
+crowd_view_fit :: proc(v: ^Crowd_View, w: ^Crowd_Work, d: ^Crowd_Draw, c: ^Crowd) {
 	if v.state.native == nil do v.state = gpu.create_buffer("crowd view", CROWD_STATE * 4, false)
-	if v.chunks < c.on_gpu.room {
-		v.chunks = c.on_gpu.room
-		gpu.destroy_buffer(&v.chosen)
-		v.chosen = gpu.create_buffer("crowd view", v.chunks * 4, false)
+	if w.chosen_room < c.on_gpu.room {
+		w.chosen_room = c.on_gpu.room
+		gpu.destroy_buffer(&w.chosen)
+		w.chosen = gpu.create_buffer("crowd view", w.chosen_room * 4, false)
+	}
+	if w.found_room < d.room {
+		w.found_room = d.room
+		gpu.destroy_buffer(&w.found)
+		w.found = gpu.create_buffer("crowd view", w.found_room * 8, false)
 	}
 	if v.room < d.room {
 		v.room = d.room
-		gpu.destroy_buffer(&v.found)
 		gpu.destroy_buffer(&v.list)
-		v.found, v.list = gpu.create_buffer("crowd view", v.room * 8, false), gpu.create_buffer("crowd view", v.room * 8, false)
+		v.list = gpu.create_buffer("crowd view", v.room * 8, false)
 	}
 	if v.lots < len(c.lots) {
 		v.lots = len(c.lots)
@@ -190,15 +234,19 @@ crowd_view_fit :: proc(v: ^Crowd_View, d: ^Crowd_Draw, c: ^Crowd) {
 }
 
 @(private)
-crowd_choose :: proc(r: ^Renderer, v: ^Crowd_View, look: Crowd_Select, eye: Crowd_Eye, name: string, frame := gpu.Buffer_Slice{}, told := -1) {
+crowd_choose :: proc(r: ^Renderer, v: ^Crowd_View, look: Crowd_Select, eye: Crowd_Eye, name: string, frame := gpu.Buffer_Slice{}, told := -1, early := false) {
 	d, c := &r.crowd, r.settings.crowd
 	look, eye := look, eye
+	soon := early && !v.busy
 	if d.seen_room < c.on_gpu.room {
-		gpu.destroy_buffer(&d.seen)
 		d.seen_room = c.on_gpu.room
-		d.seen = gpu.create_buffer("crowd view", d.seen_room * 8, false)
+		for &b in d.seen {
+			gpu.destroy_buffer(&b)
+			b = gpu.create_buffer("crowd view", d.seen_room * 8, false) // whatever is in it: both steps read the same
+		}
 	}
-	crowd_view_fit(v, d, c)
+	w := &d.work[int(soon)]
+	crowd_view_fit(v, w, d, c)
 	look.sizes.x = f32(v.room)
 	v.by_cpu = r.crowd_look.way == .CPU
 	if v.by_cpu {
@@ -207,12 +255,14 @@ crowd_choose :: proc(r: ^Renderer, v: ^Crowd_View, look: Crowd_Select, eye: Crow
 	}
 	late := frame.buffer.native != nil
 	i := int(late)
-	buffers: [dynamic; 14]gpu.Buffer_Slice
+	buffers: [dynamic; 15]gpu.Buffer_Slice
 	append(&buffers, gpu.upload(&look), gpu.upload(&eye), whole(c.on_gpu.chunks), whole(c.on_gpu.placed), whole(c.shape_table), whole(c.flock_table), whole(c.lot_table))
-	append(&buffers, whole(v.state), whole(v.chosen), whole(v.found), whole(v.list), whole(v.arguments), whole(d.seen))
+	append(&buffers, whole(v.state), whole(w.chosen), whole(w.found), whole(v.list), whole(v.arguments), whole(d.seen[d.seen_read]), whole(d.seen[(d.seen_last + 1) % len(d.seen)]))
 	if late do append(&buffers, frame)
 	textures := [1]gpu.Texture{d.farthest}
 	b := gpu.Bindings{buffers = buffers[:], textures = textures[:late ? 1 : 0]}
+	if soon do gpu.begin_early()
+	defer if soon do gpu.end_early()
 	gpu.begin_compute(name)
 	gpu.dispatch(d.start[i], b, {(CROWD_STATE + 63) / 64, 1, 1})
 	gpu.dispatch(d.chunks[i], b, {(len(c.chunks) + 63) / 64, 1, 1})
@@ -330,16 +380,20 @@ crowd_look :: proc(r: ^Renderer, planes: [5][3]f64) {
 	}
 	for p, i in planes do look.planes[i] = vec4(p, 0)
 	look.planes[5] = {0, 0, 0, 1e9}
+	// Early, only with what was seen in a frame that is finished for certain.
+	early := crowd_early(r)
+	d.picture = crowd_free_view(d)
+	d.seen_read = (d.seen_last + (early && !k.frozen ? len(d.seen) + 1 - gpu.FRAMES_IN_FLIGHT : 0)) % len(d.seen)
 	if !k.frozen do d.stopped = nil
 	else {
 		if d.stopped == nil do d.stopped = Crowd_Stop{look, c.eye}
 		s := d.stopped.?
 		// Whoever was seen last stays, since nobody asks the depth any more.
 		s.look.kinds.w = k.occlusion && k.way == .GPU ? 1 : 0
-		crowd_choose(r, &d.picture, s.look, s.eye, "crowd look", told = 0)
+		crowd_choose(r, d.picture, s.look, s.eye, "crowd look", told = 0, early = early)
 		return
 	}
-	crowd_choose(r, &d.picture, look, c.eye, "crowd look", told = 0)
+	crowd_choose(r, d.picture, look, c.eye, "crowd look", told = 0, early = early)
 }
 
 @(private)
@@ -391,9 +445,11 @@ crowd_draw_late :: proc(r: ^Renderer, planes: [5][3]f64, frame: gpu.Buffer_Slice
 	}
 	for p, i in planes do look.planes[i] = vec4(p, 0)
 	look.planes[5] = {0, 0, 0, 1e9}
-	crowd_choose(r, &d.late, look, r.settings.crowd.eye, "crowd look again", frame, 1)
+	d.late = crowd_free_view(d)
+	crowd_choose(r, d.late, look, r.settings.crowd.eye, "crowd look again", frame, 1)
+	d.seen_last = (d.seen_last + 1) % len(d.seen)
 	gpu.begin_render("scene again", r.lighting.colors, r.depth, load = .Keep, more_colors = targets, keep_depth = true)
-	crowd_draw(r, &d.late, d.solid, d.fading, frame)
+	crowd_draw(r, d.late, d.solid, d.fading, frame)
 	gpu.end_render()
 }
 
@@ -414,7 +470,8 @@ crowd_look_from_sun :: proc(r: ^Renderer, map_: ^Cascade, camera: [3]f64, texel:
 		vec4(map_.up, map_.radius + linalg.dot(d, map_.up)), vec4(-map_.up, map_.radius - linalg.dot(d, map_.up)),
 		{0, 0, 0, 1e9}, {0, 0, 0, 1e9},
 	}
-	crowd_choose(r, &r.crowd.sun, look, r.settings.crowd.eye, "crowd in the sun")
+	r.crowd.sun = crowd_free_view(&r.crowd)
+	crowd_choose(r, r.crowd.sun, look, r.settings.crowd.eye, "crowd in the sun", early = crowd_early(r))
 }
 
 // Chooses for a mirror or a side of a probe, whose planes lie around `eye`.
@@ -427,7 +484,8 @@ crowd_look_from :: proc(r: ^Renderer, planes: [6][4]f64, eye, camera: [3]f64, pr
 		kinds = {0, probe ? 1 << 13 : 0, 1, 0},
 	}
 	for p, i in planes do look.planes[i] = p == {} ? {0, 0, 0, 1e9} : vec4(p.xyz, p.w + linalg.dot(p.xyz, camera - eye))
-	crowd_choose(r, &r.crowd.around, look, r.settings.crowd.eye, "crowd in mirrors")
+	r.crowd.around = crowd_free_view(&r.crowd)
+	crowd_choose(r, r.crowd.around, look, r.settings.crowd.eye, "crowd in mirrors", early = crowd_early(r))
 }
 
 // What the last picture drew.
@@ -441,8 +499,8 @@ crowd_count :: proc(r: ^Renderer) -> (n: Crowd_Count) {
 	d, c := &r.crowd, r.settings.crowd
 	if c == nil || len(c.lots) == 0 do return
 	gpu.wait_idle()
-	for v in ([]^Crowd_View{&d.picture, &d.late}) {
-		if v == &d.late && !crowd_asks_depth(r) do continue
+	for v in ([]^Crowd_View{d.picture, d.late}) {
+		if v == nil || (v == d.late && !crowd_asks_depth(r)) do continue
 		bytes: []byte
 		draws: [^]gpu.Draw_Arguments
 		if v.by_cpu do draws = ([^]gpu.Draw_Arguments)(v.cpu_arguments[v.turn].mapped)
@@ -463,7 +521,7 @@ crowd_count :: proc(r: ^Renderer) -> (n: Crowd_Count) {
 
 // What the first step chose for the last picture, sorted: place, then lot and fade. Waits for the GPU, for tests.
 crowd_list :: proc(r: ^Renderer, allocator := context.allocator) -> [][2]u32 {
-	v, c := &r.crowd.picture, r.settings.crowd
+	v, c := r.crowd.picture, r.settings.crowd
 	gpu.wait_idle()
 	state, list: []byte
 	if v.by_cpu do state, list = v.cpu_state.buffer.mapped[v.cpu_state.offset:][:CROWD_STATE * 4], v.cpu_list.buffer.mapped[v.cpu_list.offset:][:v.cpu_list.buffer.size - v.cpu_list.offset]

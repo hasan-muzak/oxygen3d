@@ -5,6 +5,7 @@ import "../engine/gpu"
 import "../engine/planet"
 import "../engine/profile"
 import "../engine/render"
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
@@ -175,6 +176,7 @@ footprint :: proc() -> int {
 @(private = "file")
 draw_offscreen :: proc(r: ^render.Renderer, camera: render.Camera, target: gpu.Texture) {
 	gpu.autorelease_scope()
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD() // or it would grow by half a megabyte with every frame
 	profile.begin_frame()
 	gpu.begin_frame()
 	environment.advance(&r.env.clock, 1.0 / 60)

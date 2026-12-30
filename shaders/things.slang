@@ -145,6 +145,17 @@ Target fragment_main(Varyings i) {
     Body b = body_of(i.body);
     Surface s;
     s.albedo = b.color.rgb;
+#if CROWD
+    if (frame.debug.x == 31) {  // Crowd_Levels
+        s.albedo = 0.5 + 0.5 * cos(float(lot[0].more & 255u) * 0.9 + float3(0, -2.094, 2.094));
+#if FADE
+        s.albedo *= 0.4;
+#endif
+    } else if (frame.debug.x == 32) {  // Crowd_Chunks
+        uint h = (i.body / CHUNK) * 2654435761u;
+        s.albedo = float3(h >> 24, (h >> 16) & 255u, (h >> 8) & 255u) / 255;
+    }
+#endif
     s.roughness = b.color.a;
     s.occlusion = 1;
     s.kind = b.info.w & 255u;
