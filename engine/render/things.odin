@@ -18,6 +18,7 @@ Thing_Vertex :: struct {
 	normal:  [2]i16, // on an octahedron; see pack_normal
 	joints:  [4]u8,
 	weights: [4]u8, // add up to 255; all zero for a mesh without bones
+	uv:      [2]f32, // place in the pictures of its material
 }
 
 @(private)
@@ -54,6 +55,8 @@ Body :: struct {
 	color:     [3]f32, // of the light it sends back, linear
 	roughness: f32,
 	metal:     bool,
+	material:  int, // number in Materials.list plus one; 0 is the plain colour above
+	own:       [4]f32, // numbers of this body alone, for its material to use
 	hidden:    bool,
 	no_shadow: bool,
 	no_probe:  bool, // left out of the pictures of probes, such as something shiny that would mirror itself
@@ -87,6 +90,7 @@ Body_Constants :: struct {
 	now, before:       [3][4]f32,
 	color, wave, push: [4]f32,
 	info:              [4]u32,
+	own:               [4]f32,
 }
 
 @(private)
@@ -336,6 +340,7 @@ fill_list :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen_Body, camera, 
 		k.wave = vec4(b.wave.along, wave)
 		k.push = vec4(b.wave.push, fresh ? wave : p.wave)
 		k.info.w = (b.metal ? 2 : 0) | (fresh ? 256 : 0)
+		k.own = b.own
 		if len(b.pose) > 0 && len(b.pose) >= len(m.joints) {
 			k.info.x, k.info.z = u32(len(bones)), 1
 			append(&bones, ..b.pose)

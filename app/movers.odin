@@ -24,7 +24,10 @@ movers_start :: proc(m: ^Movers, count: int, camera: ^Fly_Camera, ground: ^plane
 	SIDE :: 48
 	indices := make([dynamic]u32, context.temp_allocator)
 	m.sheet = make([]render.Thing_Vertex, (SIDE + 1) * (SIDE + 1))
-	for &v, i in m.sheet do v.place = {f32(i % (SIDE + 1)) / SIDE * 2 - 1, 0, f32(i / (SIDE + 1)) / SIDE * 2 - 1}
+	for &v, i in m.sheet {
+		v.uv = {f32(i % (SIDE + 1)), f32(i / (SIDE + 1))} / SIDE
+		v.place = {v.uv.x * 2 - 1, 0, v.uv.y * 2 - 1}
+	}
 	for y in 0 ..< u32(SIDE) do for x in 0 ..< u32(SIDE) {
 		i := y * (SIDE + 1) + x
 		append(&indices, i, i + 1, i + SIDE + 2, i, i + SIDE + 2, i + SIDE + 1)

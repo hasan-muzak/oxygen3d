@@ -8,6 +8,7 @@ struct Thing_Vertex {
     uint  normal;   // on an octahedron, two 16-bit numbers
     uint  joints;   // four 8-bit numbers of joints
     uint  weights;  // how much each of them counts, 8 bits
+    float2 uv;
 };
 
 struct Bone {
@@ -20,7 +21,8 @@ struct Body {
     float4 color;      // rgb: albedo, a: roughness
     float4 wave;       // xyz: radians per metre along it, w: where it is now
     float4 push;       // xyz: how far it moves a point (m), w: where the wave was
-    uint4  info;       // x: first bone, y: that of the last frame, z: 1 with bones, w: kind of surface, plus 256 when there was no last frame
+    uint4  info;       // x: first bone, y: that of the last frame, z: 1 with bones, w: kind of surface, plus 256 when there was no last frame, plus 65536 times the first register of its material
+    float4 own;        // numbers of this body alone, for its material
 };
 
 float3 turn_by(float4 rows[3], float4 p) { return float3(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p)); }

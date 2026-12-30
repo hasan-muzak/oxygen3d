@@ -16,7 +16,7 @@ grid_shape :: proc(s: ^Shape, across, along: int, point: proc(u, v: f32, data: r
 	first := u32(len(s.vertices))
 	for j in 0 ..= along do for i in 0 ..= across {
 		u, v := f32(i) / f32(across), f32(j) / f32(along)
-		append(&s.vertices, Thing_Vertex{place = point(u, v, data), normal = pack_normal(normal(u, v, data))})
+		append(&s.vertices, Thing_Vertex{place = point(u, v, data), normal = pack_normal(normal(u, v, data)), uv = {u, v}})
 	}
 	w := u32(across + 1)
 	for j in 0 ..< u32(along) do for i in 0 ..< u32(across) {
