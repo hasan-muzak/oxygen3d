@@ -81,9 +81,10 @@ state: struct {
 	last_gpu_end: i64,
 }
 
-init :: proc(budget_ms: f64 = 1000.0 / 60.0) {
+// `history` is the number of frames kept; the overlay shows the last HISTORY.
+init :: proc(budget_ms: f64 = 1000.0 / 60.0, history := HISTORY) {
 	when ENABLED {
-		state.frames = make([]Frame, HISTORY)
+		state.frames = make([]Frame, history)
 		state.budget_ms = budget_ms
 		state.warmup = 60
 	}
@@ -101,7 +102,7 @@ set_budget :: proc(name: string, ms: f64) {
 @(private)
 recording :: #force_inline proc "contextless" () -> ^Frame {
 	if state.paused || state.index == 0 || len(state.frames) == 0 do return nil
-	return &state.frames[state.index % HISTORY]
+	return &state.frames[state.index % u64(len(state.frames))]
 }
 
 // Call once per frame, first thing. Closes the previous frame.
@@ -116,7 +117,7 @@ begin_frame :: proc() {
 		}
 		if state.paused do return
 		state.index += 1
-		f := &state.frames[state.index % HISTORY]
+		f := &state.frames[state.index % u64(len(state.frames))]
 		f.index, f.begin, f.end = state.index, t, 0
 		f.gpu_begin, f.gpu_end, f.gpu_ready, f.waited = 0, 0, false, 0
 		f.zone_count, f.span_count, f.counter_count = 0, 0, 0
@@ -200,7 +201,7 @@ gpu_results :: proc(index: u64, begin, end: i64, spans: []Span) {
 		previous := state.last_gpu_end
 		state.last_gpu_end = end
 		if index == 0 || len(state.frames) == 0 do return
-		f := &state.frames[index % HISTORY]
+		f := &state.frames[index % u64(len(state.frames))]
 		if f.index != index do return
 		f.gpu_start = clamp(previous, begin, end)
 		f.gpu_begin, f.gpu_end, f.gpu_ready = begin, end, true

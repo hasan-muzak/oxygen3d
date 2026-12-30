@@ -209,6 +209,34 @@ track :: proc(label: string, bytes, count: int) {
 	append(&ctx.memory, Memory{label, bytes, count})
 }
 
+Device_Info :: struct {
+	name:        string,
+	families:    []string, // of features it supports, the highest of each kind
+	unified:     bool, // CPU and GPU share their memory
+	working_set: int, // bytes the system advises to stay below
+}
+
+device_info :: proc(allocator := context.allocator) -> (d: Device_Info) {
+	NS.scoped_autoreleasepool()
+	d.name = strings.clone(ctx.device->name()->odinString(), allocator)
+	families := make([dynamic]string, allocator)
+	for list in ([3][]MTL.GPUFamily{{.Apple10, .Apple9, .Apple8, .Apple7}, {.Mac2}, {.Metal4, .Metal3}}) {
+		for family in list do if ctx.device->supportsFamily(family) {
+			append(&families, fmt.aprint(family, allocator = allocator))
+			break
+		}
+	}
+	d.families = families[:]
+	d.unified = bool(ctx.device->hasUnifiedMemory())
+	d.working_set = int(ctx.device->recommendedMaxWorkingSetSize())
+	return
+}
+
+// Everything the process holds on the GPU, what the system added included.
+allocated :: proc() -> int {
+	return int(ctx.device->currentAllocatedSize())
+}
+
 // What the engine allocated, by label.
 memory :: proc() -> []Memory {
 	return ctx.memory[:]

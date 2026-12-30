@@ -38,9 +38,9 @@ write_trace :: proc(path: string) -> bool {
 			fmt.sbprintf(b, `,{{"ph":"C","pid":%d,"name":"%s","ts":%.3f,"args":{{"value":%f}}}}`, pid, c.name, f64(f.begin - base) / 1e3, c.value)
 		}
 	}
-	first := state.index >= HISTORY ? state.index - HISTORY + 1 : 1
+	first := state.index >= u64(len(state.frames)) ? state.index - u64(len(state.frames)) + 1 : 1
 	for i in first ..= state.index {
-		if len(state.frames) > 0 && state.frames[i % HISTORY].index == i do frame(&b, &state.frames[i % HISTORY], 1, base)
+		if len(state.frames) > 0 && state.frames[i % u64(len(state.frames))].index == i do frame(&b, &state.frames[i % u64(len(state.frames))], 1, base)
 	}
 	for &h in state.hitches[:min(state.hitch_count, MAX_HITCHES)] do frame(&b, &h.frame, 2, base)
 	fmt.sbprint(&b, `]}`)

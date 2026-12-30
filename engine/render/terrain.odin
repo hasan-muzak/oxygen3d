@@ -196,3 +196,8 @@ terrain_draw_patches :: proc(r: ^Renderer, pipeline: gpu.Render_Pipeline, frame:
 		samplers = samplers[:t.material != nil ? 2 : 1],
 	}, t.indices, count, len(patches), first)
 }
+
+// Of the ground in the last picture; what lies behind the camera is left out, what is hidden is not.
+terrain_triangles :: proc(r: ^Renderer) -> int {
+	return len(r.terrain.planet.draws) * planet.QUADS * planet.QUADS * 2
+}

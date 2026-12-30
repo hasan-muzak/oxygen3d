@@ -5,7 +5,6 @@
 
 static const uint CELL_SPOTS  = 256;     // instances per cell, on 16 x 16 places
 static const uint MAX_BUCKETS = 256;     // levels of detail of all models
-static const uint MAX_FOUND   = 262144;  // instances one view can show
 
 // These match engine/render/scatter.odin.
 struct Instance {

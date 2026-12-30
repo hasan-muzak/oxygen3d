@@ -4,6 +4,7 @@
 struct Look {
     float4 planes[5]; // inside where dot(xyz, camera-relative position) + w > 0
     float4 info;      // x: height on the screen of 1 m at 1 m, y: number of cells, z: finest level to use, w: lowest thing worth drawing (m)
+    float4 most;      // x: instances there is room for
 };
 
 ConstantBuffer<Look>           look;
@@ -26,7 +27,7 @@ void start(uint3 id : SV_DispatchThreadID) {
 
 void emit(uint instance, int bucket, uint fade) {
     uint at = state[TOTAL].add(1);
-    if (at >= MAX_FOUND) return;
+    if (at >= uint(look.most.x)) return;
     found[at] = uint2(instance, uint(bucket) | fade << 16);
     state[COUNTS + uint(bucket)].add(1);
 }
@@ -96,7 +97,7 @@ void arrange() {
 [shader("compute")]
 [numthreads(64, 1, 1)]
 void sort(uint3 id : SV_DispatchThreadID) {
-    if (id.x >= min(state[TOTAL].load(), MAX_FOUND)) return;
+    if (id.x >= min(state[TOTAL].load(), uint(look.most.x))) return;
     uint2 f = found[id.x];
     uint  bucket = f.y & 0xffffu;
     list[state[OFFSETS + bucket].load() + state[FILLED + bucket].add(1)] = uint2(f.x, f.y >> 16);

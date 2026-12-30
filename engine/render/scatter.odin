@@ -4,6 +4,7 @@ import "../gpu"
 import "../planet"
 import "../profile"
 import "core:math/linalg"
+import "core:mem"
 
 // Spreads models over the ground: trees, shrubs, herbs and stones.
 //
@@ -13,7 +14,6 @@ import "core:math/linalg"
 // handles whole cells.
 
 // These match shaders/scatter_common.slang.
-@(private)
 CELL_SPOTS :: 256
 @(private)
 MAX_FOUND :: 262_144
@@ -27,9 +27,8 @@ CELL_SLOTS :: 3072
 @(private)
 CELLS_PER_FRAME :: 48
 
-@(private)
 Grid_Info :: struct {
-	level: i32, // of the planet's quadtree
+	level: i32, // of the planet's quadtree; a cell has 16 x 16 places
 	reach: f64, // metres
 	full:  f64, // from here on fewer are drawn
 }
@@ -87,8 +86,8 @@ Scatter :: struct {
 @(private)
 selection_init :: proc(v: ^Selection, models: ^Models) {
 	v.state = gpu.create_buffer("scatter view", STATE * 4, false)
-	v.found = gpu.create_buffer("scatter view", MAX_FOUND * 8, false)
-	v.list = gpu.create_buffer("scatter view", MAX_FOUND * 8, false)
+	v.found = gpu.create_buffer("scatter view", models.most * 8, false)
+	v.list = gpu.create_buffer("scatter view", models.most * 8, false)
 	v.arguments = gpu.create_buffer("scatter view", models.draw_count * size_of(gpu.Draw_Arguments), false)
 }
 
@@ -101,10 +100,10 @@ selection_destroy :: proc(v: ^Selection) {
 scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 	s.models = settings.models
 	s.sampler = gpu.create_tiling_sampler()
-	s.instances = gpu.create_buffer("scatter instances", CELL_SLOTS * CELL_SPOTS * INSTANCE_SIZE, false)
+	s.instances = gpu.create_buffer("scatter instances", s.models.slots * CELL_SPOTS * INSTANCE_SIZE, false)
 	selection_init(&s.view, s.models)
-	s.cells = make([]Cell, CELL_SLOTS)
-	for i in 0 ..< CELL_SLOTS do append(&s.free, CELL_SLOTS - 1 - i)
+	s.cells = make([]Cell, s.models.slots)
+	for i in 0 ..< s.models.slots do append(&s.free, s.models.slots - 1 - i)
 
 	with_maps := settings.maps != nil && len(settings.maps.list) > 0
 	s.plant = gpu.create_compute_pipeline(with_maps ? "scatter_plant_maps" : "scatter_plant", "plant", {8, 8, 1}) or_return
@@ -164,7 +163,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 		s.searched = camera
 		s.missing = false
 		for grid in Grid {
-			if linalg.length(camera) - ground.radius - ground_height > GRIDS[grid].reach do continue
+			if linalg.length(camera) - ground.radius - ground_height > s.models.grids[grid].reach do continue
 			for face in 0 ..< i32(6) do search(s, ground, {face = face}, grid, camera, ground_height)
 		}
 		#reverse for slot, i in s.waiting {
@@ -179,7 +178,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 	}
 
 	info: [4][4]f32
-	for g, i in GRIDS do info[int(i)] = {f32(g.reach), f32(g.full), 0, 0}
+	for g, i in s.models.grids do info[int(i)] = {f32(g.reach), f32(g.full), 0, 0}
 	s.grids = gpu.upload(&info)
 
 	count := min(len(s.waiting), CELLS_PER_FRAME)
@@ -200,7 +199,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 		gpu.end_compute()
 	}
 
-	centers := make([][4]f32, CELL_SLOTS, context.temp_allocator)
+	centers := make([][4]f32, s.models.slots, context.temp_allocator)
 	for c, i in s.cells do if c.ready do centers[i] = vec4(c.base - camera, 0)
 	s.centers = gpu.upload_slice(centers)
 }
@@ -208,7 +207,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 // Walks down to the cells of a grid that are near enough.
 @(private)
 search :: proc(s: ^Scatter, ground: ^planet.Ground, node: planet.Node, grid: Grid, camera: [3]f64, ground_height: f64) {
-	info := GRIDS[grid]
+	info := s.models.grids[grid]
 	patch, dir, half_diag := planet.make_patch(ground.radius, node, 0)
 	distance := linalg.length(dir * (ground.radius + ground_height) - camera) - half_diag
 	// Cells stay a little longer than they are wanted, so none comes and goes.
@@ -248,6 +247,7 @@ search :: proc(s: ^Scatter, ground: ^planet.Ground, node: planet.Node, grid: Gri
 Look :: struct {
 	planes: [5][4]f32,
 	info:   [4]f32,
+	most:   [4]f32, // x: instances there is room for
 }
 
 @(private)
@@ -276,7 +276,7 @@ scatter_look_from :: proc(s: ^Scatter, v: ^Selection, planes: [6][4]f64, eye, ca
 		p := planes[i == 4 && planes[5].xyz != {} ? 5 : i]
 		look.planes[i] = vec4(p.xyz, p.w + linalg.dot(p.xyz, camera - eye))
 	}
-	slots := make([dynamic]u32, 0, CELL_SLOTS, context.temp_allocator)
+	slots := make([dynamic]u32, 0, s.models.slots, context.temp_allocator)
 	next: for c, i in s.cells {
 		if !c.ready || s.models.tallest[c.key.grid] < smallest do continue
 		d := c.middle - eye
@@ -298,7 +298,7 @@ scatter_look_from_sun :: proc(s: ^Scatter, v: ^Selection, c: ^Cascade, camera: [
 		vec4(c.up, c.radius + linalg.dot(d, c.up)), vec4(-c.up, c.radius - linalg.dot(d, c.up)),
 		{0, 0, 0, 1},
 	}
-	slots := make([dynamic]u32, 0, CELL_SLOTS, context.temp_allocator)
+	slots := make([dynamic]u32, 0, s.models.slots, context.temp_allocator)
 	for cell, i in s.cells {
 		if !cell.ready || s.models.tallest[cell.key.grid] < smallest do continue
 		m := cell.middle - c.center
@@ -312,7 +312,7 @@ scatter_look_from_sun :: proc(s: ^Scatter, v: ^Selection, c: ^Cascade, camera: [
 choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name: string) {
 	look, slots := look, slots
 	if len(slots) == 0 do append(&slots, 0)
-	look.info.y = f32(len(slots))
+	look.info.y, look.most.x = f32(len(slots)), f32(s.models.most)
 	b := gpu.Bindings {
 		buffers = {
 			gpu.upload(&look), s.grids, gpu.upload_slice(slots[:]), s.centers, whole(s.instances), whole(s.models.spreads),
@@ -345,4 +345,36 @@ scatter_draw_shadow :: proc(s: ^Scatter, v: ^Selection, pipeline: gpu.Render_Pip
 		textures = {s.models.colors, s.models.details},
 		samplers = {s.sampler},
 	}, s.models.indices, v.arguments, 0, s.models.draw_count, size_of(Model_Draw))
+}
+
+// How many stand around the camera, and how many of them the last picture drew.
+Scatter_Count :: struct {
+	standing:  [Grid]int, // within the reach of the camera
+	drawn:     int, // things change over between two levels of detail, so some count twice
+	triangles: int,
+	lost:      int, // there was no room for these
+}
+
+// Waits for the GPU and copies, so it is not for every frame. Call between frames.
+scatter_count :: proc(r: ^Renderer, camera: [3]f64) -> (n: Scatter_Count) {
+	s := &r.scatter
+	if s.models == nil do return
+	gpu.wait_idle()
+	instances := gpu.fetch_buffer(s.instances, s.instances.size)
+	defer delete(instances)
+	places := mem.slice_data_cast([][2][4]f32, instances)
+	for c, slot in s.cells {
+		if !c.ready do continue
+		reach := s.models.grids[c.key.grid].reach
+		offset := vec4(c.base - camera, 0).xyz
+		for p in places[slot * CELL_SPOTS:][:CELL_SPOTS] do if p[0].w > 0 && linalg.length(offset + p[0].xyz) < f32(reach) do n.standing[c.key.grid] += 1
+	}
+	arguments := gpu.fetch_buffer(s.view.arguments, s.view.arguments.size)
+	defer delete(arguments)
+	for a in mem.slice_data_cast([]gpu.Draw_Arguments, arguments) do n.triangles += int(a.indices) / 3 * int(a.instances)
+	state := gpu.fetch_buffer(s.view.state, s.view.state.size)
+	defer delete(state)
+	total := int(mem.slice_data_cast([]u32, state)[3 * MAX_BUCKETS])
+	n.drawn, n.lost = min(total, s.models.most), max(0, total - s.models.most)
+	return
 }

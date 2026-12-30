@@ -2,6 +2,7 @@
 package main
 
 import "../engine/environment"
+import "../engine/forest"
 import "../engine/gpu"
 import "../engine/overlay"
 import "../engine/planet"
@@ -24,6 +25,10 @@ Options :: struct {
 	shot:          string `usage:"Render without a window and save a PNG or BMP here."`,
 	frames:        int    `usage:"With --shot, save this many frames in a row, numbered, to look for flicker."`,
 	bench:         int    `usage:"Render this many frames without a window and print GPU times."`,
+	suite:         string `usage:"Measure all ways to make edges and to scale up along fixed paths, and save the numbers here as JSON."`,
+	suite_sizes:   string `usage:"With --suite, sizes of the picture (default 1280x720,1920x1080,2560x1440)."`,
+	suite_path:    string `usage:"With --suite, only this path: Walk, Flight or Turn."`,
+	suite_mode:    string `usage:"With --suite, only modes with this in their name, such as Temporal."`,
 	report:        string `usage:"Save the --bench results here as JSON."`,
 	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,
 	trace:         string `usage:"Save a Perfetto trace of the --bench frames here."`,
@@ -51,6 +56,13 @@ Options :: struct {
 	no_material:   bool   `usage:"Plain colours instead of ground textures."`,
 	models:        string `usage:"What stands on the ground (default assets/models/forest.json)."`,
 	no_models:     bool   `usage:"Nothing on the ground: no trees, no stones."`,
+	forest:        int    `usage:"A made-up forest for load tests with this many trees around the camera; no files needed."`,
+	grass:         int    `usage:"With --forest, tufts of grass around the camera (default 100000)."`,
+	rocks:         int    `usage:"With --forest, stones around the camera (default one for ten trees)."`,
+	tree_reach:    f64    `usage:"With --forest, metres up to which trees stand (default 1500)."`,
+	grass_reach:   f64    `usage:"With --forest, metres up to which grass stands (default from its number)."`,
+	tree_triangles: int   `usage:"With --forest, triangles of a tree near the camera (default 6000)."`,
+	plain_forest:  bool   `usage:"With --forest, one picture per surface instead of two."`,
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	mirrors:       int    `usage:"Put this many mirrors in front of the camera, the first of them lying like a pond."`,
 	probes:        int    `usage:"Put this many probes for reflections in front of the camera, with a shiny ball in each."`,
@@ -87,6 +99,16 @@ Options :: struct {
 	strike:        f64    `usage:"Lightning strikes this many metres ahead, on the 10th frame of --frames."`,
 	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, FXAA, SMAA or Temporal (default), which also upscales."`,
 	upscaler:      string `usage:"An upscaler of the platform instead of our own: MetalFX-Temporal or MetalFX-Spatial."`,
+}
+
+forest_of :: proc(o: Options) -> (f: forest.Forest) {
+	f = forest.DEFAULT
+	f.trees = o.forest
+	f.rocks = o.rocks > 0 ? o.rocks : o.forest / 10
+	if o.grass > 0 do f.grass = o.grass
+	if o.tree_triangles > 0 do f.triangles = o.tree_triangles
+	f.tree_reach, f.grass_reach, f.plain = o.tree_reach, o.grass_reach, o.plain_forest
+	return
 }
 
 // A camera that walks around a sphere: heading stays tangent to the ground.
@@ -351,6 +373,10 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 			len(r.terrain.planet.draws), len(r.terrain.planet.draws) * planet.QUADS * planet.QUADS * 2)
 	}
 
+	if o.forest > 0 {
+		n := render.scatter_count(r, camera.position)
+		fmt.printfln("made-up forest: %d trees, %d stones, %d tufts of grass around the camera; %d drawn with %d triangles, %d left out", n.standing[.Trees], n.standing[.Shrubs], n.standing[.Herbs], n.drawn, n.triangles, n.lost)
+	}
 	profile.reset(gpu.FRAMES_IN_FLIGHT)
 	panel := new(overlay.Overlay)
 	if (o.profiler || o.settings || o.show_picture) && !overlay.init(panel, 1) do return false
@@ -588,7 +614,7 @@ main :: proc() {
 	settings.occlusion = !o.no_occlusion
 	settings.render_scale = o.scale > 0 ? f32(clamp(o.scale, 0.25, 1)) : o.aa != .Temporal && o.upscaler == "" ? 1 : settings.render_scale
 
-	headless := o.shot != "" || o.bench > 0
+	headless := o.shot != "" || o.bench > 0 || o.suite != ""
 	window: ^sdl3.Window
 	layer: rawptr
 	if !headless {
@@ -604,7 +630,7 @@ main :: proc() {
 		layer = sdl3.Metal_GetLayer(sdl3.Metal_CreateView(window))
 	}
 
-	profile.init()
+	profile.init(history = o.suite != "" ? SUITE_FRAMES + 8 : profile.HISTORY)
 	r := new(render.Renderer)
 	if !gpu.init(layer, "build/shaders") do os.exit(1)
 	maps: render.Maps
@@ -642,7 +668,16 @@ main :: proc() {
 		} else do fmt.eprintfln("%s; run assets/ground/fetch.py for ground textures", problem)
 	}
 	models: render.Models
-	if settings.terrain && !o.no_models {
+	if settings.terrain && o.forest > 0 {
+		start := render.make_ground(settings)
+		camera := make_camera(o, &start)
+		problem: string
+		if models, problem = forest.make_models(forest_of(o), linalg.normalize(camera.position)); problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		settings.models = &models
+	} else if settings.terrain && !o.no_models {
 		path := o.models != "" ? o.models : "assets/models/forest.json"
 		problem: string
 		models, problem = render.load_models(path)
@@ -660,6 +695,7 @@ main :: proc() {
 		settings.things = &movers.things
 	}
 	env, anchor := make_environment(o, first.position)
+	if o.suite != "" do os.exit(run_suite(o, settings, env, anchor) ? 0 : 1)
 	if !render.init(r, settings, env, anchor) do os.exit(1)
 	place_reflections(r, &movers.things, o.mirrors, o.probes, &first, &start, settings.terrain)
 	if o.mirror_scale > 0 do r.reflections.look.mirror_scale = o.mirror_scale

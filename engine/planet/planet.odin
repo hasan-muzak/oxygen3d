@@ -119,6 +119,21 @@ face_axes :: proc "contextless" (face: i32) -> (n, u, v: [3]f64) {
 	return {0, 0, -1}, {0, 1, 0}, {1, 0, 0}
 }
 
+// The node of a level that lies in a direction.
+node_at :: proc "contextless" (dir: [3]f64, level: i32) -> Node {
+	best, most := i32(0), -1.0
+	for face in 0 ..< i32(6) {
+		n, _, _ := face_axes(face)
+		if d := linalg.dot(n, dir); d > most do best, most = face, d
+	}
+	_, u, v := face_axes(best)
+	count := f64(i64(1) << uint(level))
+	along :: proc "contextless" (x, count: f64) -> i32 {
+		return i32(clamp((math.atan(x) / (math.PI / 2) + 0.5) * count, 0, count - 1))
+	}
+	return {face = best, level = level, x = along(linalg.dot(u, dir) / most, count), y = along(linalg.dot(v, dir) / most, count)}
+}
+
 // Direction for face angles in [-pi/4, pi/4]; equal angles give even patches.
 face_direction :: proc "contextless" (face: i32, a, b: f64) -> [3]f64 {
 	n, u, v := face_axes(face)

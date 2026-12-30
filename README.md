@@ -63,6 +63,7 @@ so the same moment always has the same weather. It can also be chosen; it then c
     ./build/oxygen --look=film.cube            # a table of colours over the graded picture
     ./build/oxygen --aa=SMAA                   # smooth edges without a history; FXAA is simpler
     ./build/oxygen --altitude=3 --mirrors=3 --probes=4   # mirrors, a pond, and probes for reflections
+    ./build/oxygen --forest=50000 --grass=1000000   # a made-up forest for load tests, see docs/measuring.md
 
 F6 has the picture: tone curve, grading, local exposure, lens, depth of field and motion blur, with undo
 and a switch to compare. All effects are off until a number asks for them.
