@@ -24,6 +24,16 @@ Picture_Panel :: struct {
 	pulled:  f64, // resolution on its slider, which only counts once it is let go
 	pulling: bool,
 	probe:   int, // that the panel shows
+	size:    [2]int, // of the picture, whatever the window; zero follows the window. The program checks it
+	wish:    Picture_Wish, // for the program to do
+	told:    string, // what came of it; owned by the program
+}
+
+Picture_Wish :: enum {
+	None,
+	Save_PNG,
+	Save_EXR,
+	Measure,
 }
 
 Look :: struct {
@@ -109,6 +119,7 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	}
 
 	if section(o, "Resolution and edges", true, "resolve", "upscale", "fxaa", "smaa edges", "smaa weights", "smaa mix", "show") do sharpness_panel(ui, p, r)
+	if section(o, "Size, saving and measuring", false, "preview") do size_panel(ui, p, r)
 	if r.settings.outdoors && section(o, "Reflections", false, "mirror", "mirror light", "probe", "probe light", "probe blur") do reflections_panel(ui, p, r)
 	if section(o, "Grading and film", true, "color table", "post") {
 		choose_one(ui, "Tone", &now.tone)
@@ -190,6 +201,33 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	if !stepped do p.holding = .LEFT in ui.mouse_down_bits && (p.holding || now != p.last)
 	p.last = now
 	r.picture, r.tone = now.picture, now.tone
+}
+
+// The size of the picture does not depend on the display. What does not work here is said and not made smaller.
+@(private)
+size_panel :: proc(ui: ^mu.Context, p: ^Picture_Panel, r: ^render.Renderer) {
+	at := 0
+	for s, i in render.SIZES do if s.size == p.size do at = i + 1
+	mu.layout_row(ui, {150, 24, 170, 24})
+	mu.label(ui, "Size of the picture")
+	mu.push_id(ui, "size")
+	turn := 0
+	if .SUBMIT in mu.button(ui, "<") do turn = -1
+	names := render.SIZES
+	mu.label(ui, p.size == {} ? "as the window" : at == 0 ? fmt.tprintf("%d x %d", p.size.x, p.size.y) : fmt.tprintf("%s, %d x %d", names[at - 1].name, p.size.x, p.size.y))
+	if .SUBMIT in mu.button(ui, ">") do turn = 1
+	mu.pop_id(ui)
+	if turn != 0 {
+		at = clamp(at + turn, 0, len(names))
+		p.size = at == 0 ? {} : names[at - 1].size
+	}
+	mu.layout_row(ui, {100, 100, -1})
+	if .SUBMIT in mu.button(ui, "Save PNG") do p.wish = .Save_PNG
+	if .SUBMIT in mu.button(ui, "Save EXR") do p.wish = .Save_EXR
+	if .SUBMIT in mu.button(ui, "Measure 120 frames, without the display") do p.wish = .Measure
+	mu.layout_row(ui, {-1})
+	mu.label(ui, fmt.tprintf("inside %d x %d; the GPU holds %.1f of at most %.1f GB", r.scene.desc.width, r.scene.desc.height, f64(gpu.allocated()) / 1e9, f64(render.memory_limit()) / 1e9))
+	if p.told != "" do mu.text(ui, p.told)
 }
 
 // Mirrors come from the world; probes can be placed here.

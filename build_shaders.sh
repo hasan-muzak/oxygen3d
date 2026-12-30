@@ -94,6 +94,7 @@ compile defocus defocus
 compile motion_blur motion_blur
 compile fxaa fxaa
 compile show show
+compile preview preview
 compile smaa smaa_edges -DEDGES=1 -DWEIGHTS=0 -DMIX=0
 compile smaa smaa_weights -DEDGES=0 -DWEIGHTS=1 -DMIX=0
 compile smaa smaa_mix -DEDGES=0 -DWEIGHTS=0 -DMIX=1

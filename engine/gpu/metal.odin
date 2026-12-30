@@ -41,6 +41,7 @@ ctx: struct {
 	shader_dir: string,
 	frames:     [FRAMES_IN_FLIGHT]Frame,
 	index:      int,
+	textures:   [dynamic]Held_Texture,
 	memory:     [dynamic]Memory,
 	gpu_ms:     f64,
 	gpu_end:    f64, // when the last finished frame ended, seconds
@@ -62,6 +63,8 @@ init :: proc(layer: rawptr, shader_dir: string) -> bool {
 	}
 	ctx.queue = ctx.device->newCommandQueue()
 	ctx.shader_dir = shader_dir
+	// Not left to the first texture, which may be made while memory for one frame is in use.
+	ctx.textures = make([dynamic]Held_Texture)
 
 	if layer != nil {
 		ctx.layer = (^CA.MetalLayer)(layer)
@@ -182,6 +185,7 @@ create_texture :: proc(desc: Texture_Desc) -> Texture {
 	defer name->release()
 	t->setLabel(name)
 	track(desc.label, int(t->allocatedSize()), 1)
+	append(&ctx.textures, Held_Texture{t, desc.label, desc.width, desc.height, int(t->allocatedSize()), desc.depth <= 1 && desc.layers == 0})
 	return {native = t, desc = desc}
 }
 
@@ -246,11 +250,26 @@ memory :: proc() -> []Memory {
 	return ctx.memory[:]
 }
 
+// Every texture there is now.
+textures :: proc() -> []Held_Texture {
+	return ctx.textures[:]
+}
+
+// Pixels a texture may be wide and high at most. Metal has no call for it, so this follows Apple's table of features; newer
+// families may allow more, but no less.
+largest_texture :: proc() -> int {
+	return ctx.device->supportsFamily(.Apple3) || ctx.device->supportsFamily(.Mac2) ? 16_384 : 8192
+}
+
 // Safe while frames are in flight: command buffers retain what they use.
 destroy_texture :: proc(t: ^Texture) {
 	if t.native != nil {
 		native := (^MTL.Texture)(t.native)
 		track(t.desc.label, -int(native->allocatedSize()), -1)
+		for held, i in ctx.textures do if held.native == t.native {
+			unordered_remove(&ctx.textures, i)
+			break
+		}
 		native->release()
 	}
 	t^ = {}

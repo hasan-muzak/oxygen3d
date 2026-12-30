@@ -102,6 +102,8 @@ Renderer :: struct {
 	tiling:     gpu.Sampler,
 	scene:      gpu.Texture, // luminance times exposure
 	depth:      gpu.Texture,
+	light:      gpu.Texture, // the picture of the last frame before the camera changes it; see save_light
+	light_packed: bool, // compressed as in common.slang
 	terrain:    Terrain,    // these are empty when off
 	scatter:    Scatter,
 	atmosphere: Atmosphere,
@@ -486,6 +488,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	over := Over{frame, air, shadows, camera.position, camera.position - r.camera.position, altitude, dt, output}
 	packed := own_filter(r.settings)
 	if shown, there := inspect(r, frame); there do picture, packed = shown, false
+	r.light, r.light_packed = picture, packed
 	develop_draw(r, picture, packed, camera, output, frame, dt, cut, proc(r: ^Renderer, data: rawptr) {
 		o := (^Over)(data)
 		if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, o.frame, o.air, o.shadows, o.camera, o.moved, o.altitude, o.dt, o.output)
