@@ -3,15 +3,25 @@
 set -eu
 cd "$(dirname "$0")"
 mkdir -p build/shaders build/shaders_before
+# One build at a time in this folder: two would write over each other.
+lock=build/shaders.lock
+while ! mkdir "$lock" 2>/dev/null; do
+	other=$(cat "$lock/pid" 2>/dev/null || true)
+	if [ -n "$other" ] && ! kill -0 "$other" 2>/dev/null; then rm -rf "$lock"; else sleep 1; fi
+done
+echo $$ > "$lock/pid"
+trap 'rm -rf "$lock"' EXIT
+trap 'exit 1' INT TERM
+# So many compilers at once. Each takes about 150 MB, and all of them together stop a computer with 16 GB.
+JOBS=${JOBS:-6}
 # What comes out the same as before keeps its time, so it is not compiled again below.
 find build/shaders -name "*.metal" -exec mv {} build/shaders_before/ \;
-pids=""
+jobs=build/shaders.jobs
+: > "$jobs"
 # compile <source> <output> [defines]
 compile() {
 	src=$1; out=$2; shift 2
-	tools/slang/bin/slangc "shaders/$src.slang" -target metal -matrix-layout-column-major -O2 "$@" \
-		-o "build/shaders/$out.metal" &
-	pids="$pids $!"
+	echo "shaders/$src.slang -target metal -matrix-layout-column-major -O2 $* -o build/shaders/$out.metal" >> "$jobs"
 }
 for ground in "" "_maps -DMAPS=1" "_flat -DFLAT=1"; do for layers in "" "_layers -DLAYERS=1"; do
 	name=terrain_gen; defines=""
@@ -121,7 +131,7 @@ compile smaa smaa_mix -DEDGES=0 -DWEIGHTS=0 -DMIX=1
 for extra in "" _extra; do for glare in "" _glare; do
 	compile post "post$extra$glare" -DEXTRA="$([ -n "$extra" ] && echo 1 || echo 0)" -DGLARE="$([ -n "$glare" ] && echo 1 || echo 0)"
 done; done
-for p in $pids; do wait "$p"; done
+xargs -L 1 -P "$JOBS" tools/slang/bin/slangc < "$jobs"
 # Both passes over the models must find the same depth to the last bit. Slang has no word for that.
 for out in scatter scatter_moving scatter_holes scatter_side scatter_holes_side; do
 	sed '/^    float4 position_[0-9]* \[\[position\]\];/s/\[\[position\]\]/[[position, invariant]]/' "build/shaders/$out.metal" > "build/shaders/$out.tmp"
@@ -146,7 +156,7 @@ done
 if xcrun -f metal >/dev/null 2>&1; then
 	for f in build/shaders/*.metal; do
 		if [ ! "${f}lib" -nt "$f" ]; then echo "$f"; fi
-	done | xargs -P "$(sysctl -n hw.ncpu)" -I {} sh -c '
+	done | xargs -P "$JOBS" -I {} sh -c '
 		exact=""; if grep -q "position, invariant" "$1"; then exact="-fpreserve-invariance"; fi
 		# shellcheck disable=SC2086
 		xcrun metal -w $exact -o "$1lib" "$1" || { rm -f "$1lib"; exit 1; }' _ {}
