@@ -82,6 +82,7 @@ Options :: struct {
 	crowd_error:   f64    `usage:"With --crowd, pixels that a coarser level of detail may be off (default 1)."`,
 	crowd_steps:   Crowd_Steps `usage:"With --crowd, how much is done in the new way: All (default), Bodies, CPU, Frustum, Levels or Occlusion."`,
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
+	scripts:       string `usage:"Run the scripts in this folder, such as scripts, and take over every change that is saved there."`,
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
 	no_soil:       bool   `usage:"With --scene in a --landscape, let bodies end at the ground in a hard line, to compare."`,
@@ -415,7 +416,7 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera) 
 	_ = sdl3.SetWindowTitle(window, fmt.ctprint(message))
 }
 
-run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^Crowds, land: ^render.Shown_Landscape) -> bool {
+run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^Crowds, play: ^Play, land: ^render.Shown_Landscape) -> bool {
 	ground := render.make_ground(r.settings)
 	camera := make_camera(o, &ground)
 	target := gpu.create_texture({
@@ -429,6 +430,16 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		camera = make_camera(o, &ground)
 	}
 	view := camera_basis(&camera)
+
+	if play.on {
+		// The first build of the scripts has to be there before anything is measured or shown.
+		for i := 0; len(play.workshop.loaded) == 0 && i < 3000; i += 1 {
+			play_step(play, 0, {}, &camera)
+			time.sleep(10 * time.Millisecond)
+		}
+		play_step(play, 0, {}, &camera)
+		if len(play.workshop.loaded) == 0 do return false
+	}
 
 	// Let streaming settle first. Debug views come after that, because they keep the exposure as it was.
 	show := r.debug
@@ -504,6 +515,10 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		environment.advance(&r.env.clock, 1.0 / 60)
 		if o.things > 0 do movers_step(movers, f64(i) / 60)
 		crowds_step(crowds, i)
+		if play.on {
+			play_step(play, 1.0 / 60, {}, &camera)
+			if play.game.camera.taken do view = camera_basis(&camera)
+		}
 		if o.strike > 0 && i == 10 do render.strike_lightning(r, camera.position + camera.heading * o.strike)
 		if land != nil && !panel.land.visible do render.update_landscape(r, land, false, view.position)
 		if panel.land.visible do overlay.landscape_hand(panel, r, view, {f32(o.width), f32(o.height)}, {f32(o.width) * 0.6, f32(o.height) * 0.6}, false)
@@ -595,7 +610,7 @@ save_trace :: proc(panel: ^overlay.Overlay) {
 	overlay.set_message(panel, profile.write_trace(name) ? fmt.tprintf("saved %s", name) : "could not save the trace")
 }
 
-run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers, crowds: ^Crowds, land: ^render.Shown_Landscape) {
+run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers, crowds: ^Crowds, play: ^Play, land: ^render.Shown_Landscape) {
 	settings := r.settings
 	surface := render.make_ground(settings)
 	camera := make_camera(o, &surface)
@@ -624,6 +639,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 	for running {
 		gpu.autorelease_scope()
 		free_all(context.temp_allocator)
+		looked, rolled: [2]f64 // for scripts
 		profile.begin_frame()
 		events := profile.zone("events")
 		event: sdl3.Event
@@ -653,13 +669,17 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 				}
 				if !captured do mu.input_mouse_up(&panel.ui, i32(event.button.x), i32(event.button.y), .LEFT)
 			case .MOUSE_MOTION:
-				if captured {
+				if captured do looked += {f64(event.motion.xrel), f64(event.motion.yrel)}
+				if captured && play.game.camera.taken {
+					// Scripts say where the camera looks.
+				} else if captured {
 					turn(&camera, -f64(event.motion.xrel) * 0.002)
 					camera.pitch = clamp(camera.pitch - f64(event.motion.yrel) * 0.002, -1.55, 1.55)
 				} else {
 					mu.input_mouse_move(&panel.ui, i32(event.motion.x), i32(event.motion.y))
 				}
 			case .MOUSE_WHEEL:
+				if captured do rolled.y += f64(event.wheel.y)
 				if !captured && overlay.wants_mouse(panel, i32(event.wheel.mouse_x), i32(event.wheel.mouse_y)) {
 					mu.input_scroll(&panel.ui, 0, i32(event.wheel.y * -30))
 				} else do camera.speed = clamp(camera.speed * math.pow(1.15, f64(event.wheel.y)), 0.01, 50)
@@ -743,6 +763,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			if typing do _ = sdl3.StartTextInput(window)
 			else do _ = sdl3.StopTextInput(window)
 		}
+		if play.on && play.game.camera.taken do move = {}
 		camera.position += move * speed * dt
 		up = linalg.normalize(camera.position)
 		camera.position = up * max(linalg.length(camera.position), ground_radius(&surface, up, terrain) + 1.8)
@@ -795,6 +816,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			environment.advance(&r.env.clock, dt)
 			if o.things > 0 do movers_step(movers, r.seconds + dt)
 			crowds_step(crowds, int(r.seconds * 60))
+			play_step(play, dt, captured ? play_input(keys, looked, rolled) : {}, &camera)
 			if wanted != {} {
 				render.render(r, camera_basis(&camera), render.preview_picture(&preview, wanted), dt)
 				render.preview_draw(&preview, output)
@@ -1030,6 +1052,20 @@ main :: proc() {
 		}
 		settings.things, settings.materials = &scenes.things, &scenes.materials
 	}
+	play: Play
+	if o.scripts != "" {
+		if !os.is_dir(o.scripts) {
+			fmt.eprintfln("--scripts=%s is no folder", o.scripts)
+			os.exit(1)
+		}
+		own := new(render.Things)
+		if settings.things == nil do settings.things = own
+		else {
+			fmt.eprintln("--scripts cannot be used together with --things, --mirrors, --probes, --scene or --crowd-steps=Bodies yet")
+			os.exit(1)
+		}
+		play_start(&play, o.scripts, own, &first, &start, settings.terrain)
+	}
 	if !render.init(r, settings, env, anchor) do os.exit(1)
 	crowds_look(r, o.crowd_steps, o.crowd_error)
 	place_reflections(r, &movers.things, o.mirrors, o.probes, &first, &start, settings.terrain)
@@ -1063,11 +1099,12 @@ main :: proc() {
 	}
 	r.debug, r.debug_layer = o.show, o.show_layer
 	if headless {
-		if !run_headless(r, o, &movers, &crowds, shaped) do os.exit(1)
+		if !run_headless(r, o, &movers, &crowds, &play, shaped) do os.exit(1)
 	} else {
 		if !sdl3.ShowWindow(window) || !sdl3.RaiseWindow(window) do fmt.eprintln("SDL:", sdl3.GetError())
 		fmt.println("Click to look around, WASD to move, Shift for faster, F1 F5 F6 F9 for panels (with fn where they are media keys), Esc for the pointer.")
-		run_window(r, o, window, &movers, &crowds, shaped)
+		run_window(r, o, window, &movers, &crowds, &play, shaped)
 		sdl3.Quit()
 	}
+	play_end(&play)
 }
