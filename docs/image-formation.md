@@ -170,7 +170,7 @@ Apple M4, 10:00, broken clouds, no models, quality High, 67 percent inside, medi
 Passes overlap on this GPU, so they add up to more than the frame, and a pass is charged for what it shares: the pyramid takes
 0.26 at 1440p when occlusion is off. Motion, pyramid and post miss their goals. Post missed its goal before, too. Of the
 time that was added at 1440p, about 0.6 ms is finer textures, 0.7 occlusion, and the rest the pyramid. Reflections are
-part of lighting and were not timed on a wet scene. Nothing was measured with models, as those of the demo are not in the repository.
+part of lighting and were not timed on a wet scene. With plants, see [measuring.md](measuring.md).
 
 What finer textures give, against a picture with nine samples per pixel, on ground at 1280 x 720:
 
@@ -195,7 +195,7 @@ is not known yet, so High stays at 0.5.
 | Targets made anew cause a hitch                     | Only on a change of step; how long it takes was not measured              |
 | The table for grading is too coarse                 | A test compares it with the formulas; 64 for Ultra and Cinematic          |
 | A clip in a sharp, saturated grade shows the table  | Mean error stays below one step of 255, single colours are off by up to 70 with `Clipped` at 16 to 32 |
-| Wrong use of Metal                                  | The API validation layer ran once without a message, in rain, with depth of field and local exposure; other modes were not tried |
+| Wrong use of Metal                                  | API and shader validation ran over seven very different modes without an error, see metal.md |
 
 ## Where missing things would go
 

@@ -2,14 +2,14 @@
 
 What each word means: **Implemented**: in the engine, not a sketch. **Compiled**: engine and shaders build. **Tested**: an automated test
 fails when it breaks. **Seen**: someone or something looked at pictures of it. **Measured**: timed on an Apple M4, see
-[image-formation.md](image-formation.md). Nothing here was tried on another machine.
+[image-formation.md](image-formation.md) and [measuring.md](measuring.md). What was tried for Metal is in [metal.md](metal.md). Nothing here was tried on another machine.
 
 | Part                                   | Implemented | Compiled | Tested | Seen | Measured | Remarks |
 |----------------------------------------|-----|-----|-----|-----|-----|---------|
-| Motion of camera, clouds, plants       | yes | yes | yes | yes | part | Not timed with plants |
+| Motion of camera, clouds, plants       | yes | yes | yes | yes | yes | |
 | Movement of stiff, skinned, waving and rebuilt things | yes | yes | yes | yes | yes | Compared pixel by pixel with where each point was; things that appear or jump keep no history |
 | Shadows of things that move            | yes | yes | yes | yes | yes | One map of 120 x 120 m, drawn every frame |
-| Histories, cuts, jitter, disocclusion  | yes | yes | yes | yes | yes | Trust by depth lowers the weight of the history |
+| Histories, cuts, jitter, disocclusion  | yes | yes | yes | yes | yes | Doubt by depth lowers the weight of the history |
 | Own temporal filter with upscaling     | yes | yes | yes | yes | yes | |
 | MetalFX Temporal                       | yes | yes | yes | yes | yes | With HDR colour, depth, motion, jitter, a mask, restart, and a resolution that changes; exposure is in the colour |
 | MetalFX Spatial                        | yes | yes | yes | yes | yes | Takes the finished picture; grain and sharpening come before it |
@@ -39,6 +39,7 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | Settings kept from one start to the next | yes | yes | yes | yes | - | `--fresh` starts without them |
 | Debug views                            | yes | yes | some run | most | - | Motion, Trust and Depth_Pyramid ran, but were not looked at |
 | Quality presets                        | yes | yes | existing test | no | Low, High | |
+| Made-up forest, suite of measurements  | yes | yes | yes | yes | yes | Synthetic; results in measuring.md |
 
 ## Not started
 
