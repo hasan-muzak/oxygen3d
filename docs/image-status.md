@@ -39,6 +39,7 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | Settings kept from one start to the next | yes | yes | yes | yes | - | `--fresh` starts without them |
 | Debug views                            | yes | yes | some run | most | - | Motion, Trust and Depth_Pyramid ran, but were not looked at |
 | Quality presets                        | yes | yes | existing test | no | Low, High | |
+| Pictures of any size up to 8K, preview, PNG and EXR, limits of memory | yes | yes | sizes, limits, preview, EXR, panel | yes | yes | EXR not with MetalFX Spatial, which returns no light |
 | Made-up forest, suite of measurements  | yes | yes | yes | yes | yes | Synthetic; results in measuring.md |
 
 ## Not started

@@ -20,6 +20,7 @@ saves it to `captures/view.txt`, to show the same picture again;
     ./build/oxygen --view=orbit                # ground, high or orbit
     ./build/oxygen --bench=300                 # GPU times, no window
     ./build/oxygen --shot=out.png              # picture, no window
+    ./build/oxygen --shot=out.png --size=8K    # any size, whatever the display; .exr keeps the light
     ./build/oxygen --shot=out.png --frames=60  # a row of pictures, to look for flicker
 
 The picture is drawn at 67% resolution and upscaled over several frames.
