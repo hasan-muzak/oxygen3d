@@ -223,8 +223,8 @@ show_window :: proc(r: ^Renderer, s: ^Shown_Landscape) {
 		all_before, some_before := inside(&c.before, dir, half_diag)
 		return (some_before || some_after) && !(all_before && all_after)
 	}
-	planet.refresh(&r.terrain.planet, at(&c.after), reach, &c, differs, finest * 2)
-	if c.both do planet.refresh(&r.terrain.planet, at(&c.before), reach, &c, differs, finest * 2)
+	planet.refresh(&r.terrain.planet, at(&c.after), reach, &c, differs, finest * 2, calm = true)
+	if c.both do planet.refresh(&r.terrain.planet, at(&c.before), reach, &c, differs, finest * 2, calm = true)
 	if r.settings.scatter {
 		scatter_refresh(&r.scatter, &r.terrain, at(&c.after), reach, &c, differs)
 		if c.both do scatter_refresh(&r.scatter, &r.terrain, at(&c.before), reach, &c, differs)

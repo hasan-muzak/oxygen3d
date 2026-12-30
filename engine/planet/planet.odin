@@ -12,7 +12,8 @@ QUADS          :: 32
 MAX_LEVEL      :: 18   // patches about 38 m wide, 1.2 m between vertices
 TILE_COUNT     :: 2048 // about 340 MB on the GPU; also the most layers Metal allows
 TILES_PER_FRAME :: 16
-REFRESH_PER_FRAME :: 48 // tiles made again because the ground changed
+REFRESH_PER_FRAME :: 48 // tiles made again because somebody shapes the ground and waits for it
+REFRESH_CALM :: 10 // because finer samples came, which nobody waits for
 SPLIT          :: 2.2  // split when closer than this many patch widths; below 2.02 neighbours crack
 MAX_HEIGHT     :: 9000.0
 
@@ -58,6 +59,7 @@ Planet :: struct {
 	frame:    u64,
 	requests: [dynamic]Request,
 	stale:    [dynamic]int, // tiles to make again
+	hurry:    bool, // somebody waits for them
 
 	// Results of `select` and `load`.
 	draws:    [dynamic]Patch, // patches to draw
@@ -404,7 +406,8 @@ load :: proc(p: ^Planet) {
 
 // The ground has changed around a place: tiles that touch it are made again, those that are in use first.
 // `differs` may leave out some of them, and so does `finest`: samples that are not finer than those of a tile change nothing in it.
-refresh :: proc(p: ^Planet, dir: [3]f64, radius: f64, data: rawptr = nil, differs: proc(data: rawptr, dir: [3]f64, half_diag: f64) -> bool = nil, finest := math.INF_F64) {
+refresh :: proc(p: ^Planet, dir: [3]f64, radius: f64, data: rawptr = nil, differs: proc(data: rawptr, dir: [3]f64, half_diag: f64) -> bool = nil, finest := math.INF_F64, calm := false) {
+	if !calm do p.hurry = true
 	for &t, i in p.tiles {
 		if t.used == 0 || t.stale || linalg.length(t.dir - dir) * p.radius > t.half_diag + radius do continue
 		if t.half_diag * 1.4143 / 126 > finest do continue
@@ -417,15 +420,26 @@ refresh :: proc(p: ^Planet, dir: [3]f64, radius: f64, data: rawptr = nil, differ
 // Returns how many are left. Tiles of this frame come before older ones, and fine ones before coarse ones, as they are nearer.
 @(private)
 remake :: proc(p: ^Planet) -> int {
-	if len(p.stale) == 0 do return 0
-	#reverse for i, k in p.stale do if !p.tiles[i].stale do unordered_remove(&p.stale, k) // its place was given away
+	if len(p.stale) == 0 {
+		p.hurry = false
+		return 0
+	}
+	#reverse for i, k in p.stale {
+		t := &p.tiles[i]
+		// Nobody has looked at it for a while: it is made anew if somebody ever does.
+		if t.stale && t.used + 30 < p.frame {
+			delete_key(&p.lookup, t.node)
+			t.used, t.stale = 0, false
+		}
+		if !t.stale do unordered_remove(&p.stale, k) // its place is free, or was given away
+	}
 	context.user_ptr = p
 	slice.sort_by(p.stale[:], proc(a, b: int) -> bool {
 		p := (^Planet)(context.user_ptr)
 		x, y := &p.tiles[a], &p.tiles[b]
 		return x.used != y.used ? x.used > y.used : x.node.level != y.node.level ? x.node.level > y.node.level : a < b
 	})
-	count := min(len(p.stale), REFRESH_PER_FRAME)
+	count := min(len(p.stale), p.hurry ? REFRESH_PER_FRAME : REFRESH_CALM)
 	for i in p.stale[:count] {
 		t := &p.tiles[i]
 		low, high: f64
