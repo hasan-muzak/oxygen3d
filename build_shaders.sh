@@ -83,6 +83,9 @@ compile defocus defocus
 compile motion_blur motion_blur
 compile fxaa fxaa
 compile show show
+compile smaa smaa_edges -DEDGES=1 -DWEIGHTS=0 -DMIX=0
+compile smaa smaa_weights -DEDGES=0 -DWEIGHTS=1 -DMIX=0
+compile smaa smaa_mix -DEDGES=0 -DWEIGHTS=0 -DMIX=1
 for extra in "" _extra; do for glare in "" _glare; do
 	compile post "post$extra$glare" -DEXTRA="$([ -n "$extra" ] && echo 1 || echo 0)" -DGLARE="$([ -n "$glare" ] && echo 1 || echo 0)"
 done; done

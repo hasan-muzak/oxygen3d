@@ -6,7 +6,8 @@ import "core:fmt"
 // How edges become smooth. A temporal upscaler of the platform does this itself and takes the place of whatever is chosen.
 Anti_Aliasing :: enum {
 	Off,
-	FXAA,     // smooths edges of the finished picture; nothing is remembered
+	FXAA,     // blurs along edges of the finished picture; nothing is remembered
+	SMAA,     // finds the lines behind the stairs of the finished picture: sharper, costs more
 	Temporal, // our own filter over several jittered frames, which also upscales: cheap, works everywhere
 }
 

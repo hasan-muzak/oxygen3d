@@ -23,7 +23,7 @@ saves it to `captures/view.txt`, to show the same picture again;
     ./build/oxygen --shot=out.png --frames=60  # a row of pictures, to look for flicker
 
 The picture is drawn at 67% resolution and upscaled over several frames.
-`--scale` changes that, `--aa=Off` turns it off, and `--upscaler=MetalFX-Temporal` or
+`--scale` changes that, `--aa=Off` turns it off (`SMAA` and `FXAA` smooth single pictures), and `--upscaler=MetalFX-Temporal` or
 `MetalFX-Spatial` uses those of Apple,
 which is sharper when nothing moves but costs over twice as much.
 

@@ -90,6 +90,7 @@ Renderer :: struct {
 	tone:        Tone,
 	volumes:     [dynamic]Volume, // places that change the picture
 	near:        Near_Look,
+	smaa:        Smaa_Look, // with Anti_Aliasing.SMAA
 	debug:       Debug_View,
 	debug_layer: int,
 
@@ -114,6 +115,7 @@ Renderer :: struct {
 	exposure:   Exposure,
 	shown:      Picture, // of this frame, with the volumes around the camera
 	develop:    Develop,
+	smaa_state: Smaa,
 	indirect:   Indirect, // its maps of the ground serve the weather, too
 	fog:        Fog,
 	rain:       Precipitation,
@@ -158,6 +160,7 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	light_init(r) or_return
 	develop_init(&r.develop) or_return
 	r.near = {1.5, 1}
+	r.smaa = {.High, true}
 	r.picture, r.shown = NEUTRAL_PICTURE, NEUTRAL_PICTURE
 	return true
 }
@@ -174,6 +177,7 @@ destroy :: proc(r: ^Renderer) {
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
 	develop_destroy(&r.develop)
+	smaa_destroy(&r.smaa_state)
 	delete(r.volumes)
 	gpu.destroy_sampler(&r.sampler)
 	gpu.destroy_sampler(&r.tiling)

@@ -16,6 +16,7 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | Interface for other upscalers          | yes | yes | falling back | - | - | Only MetalFX is behind it; nothing pretends to be another |
 | Dynamic resolution                     | yes | yes | yes | no  | yes | Controller tested with simulated load, pictures across changes |
 | FXAA                                   | yes | yes | no  | yes | yes | |
+| SMAA 1x, four levels, edges from depth | yes | yes | yes | yes | yes | Tables made by our code, equal to the authors' within rounding; licence in docs/licences |
 | Sharpening                             | yes | yes | yes | yes | with post | |
 | Depth pyramid                          | yes | yes | through its users | yes | yes | Above its goal |
 | GTAO, bent normals                     | yes | yes | yes | yes | yes | |
@@ -39,7 +40,6 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 
 | Part                          | Why |
 |-------------------------------|-----|
-| SMAA                          | Needs two lookup textures; FXAA covers the mode without a history |
 | Local and planar reflection probes | Nothing in the engine would use them: no interiors, mirrors or water |
 | Masks for transparent things | The engine has none besides rain and clouds |
 | Local exposure and lens effects on rain | Rain is drawn after them |

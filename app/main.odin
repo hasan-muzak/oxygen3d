@@ -81,7 +81,7 @@ Options :: struct {
 	seed:          int    `usage:"Another number gives other natural weather (default 1)."`,
 	cover:         f64    `usage:"Share of the sky under clouds, 0 to 1; with --weather."`,
 	strike:        f64    `usage:"Lightning strikes this many metres ahead, on the 10th frame of --frames."`,
-	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, FXAA or Temporal (default), which also upscales."`,
+	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, FXAA, SMAA or Temporal (default), which also upscales."`,
 	upscaler:      string `usage:"An upscaler of the platform instead of our own: MetalFX-Temporal or MetalFX-Spatial."`,
 }
 

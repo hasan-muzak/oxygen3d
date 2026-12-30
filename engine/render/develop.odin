@@ -416,7 +416,7 @@ develop_draw :: proc(r: ^Renderer, picture: gpu.Texture, packed: bool, camera: C
 	last := output
 	small := upscales(r.settings, .Spatial)
 	if small do last = upscaling_small(r)
-	smooth := r.settings.anti_aliasing == .FXAA && !with_history(r.settings) && !raw
+	smooth := (r.settings.anti_aliasing == .FXAA || r.settings.anti_aliasing == .SMAA) && !with_history(r.settings) && !raw
 	target := last
 	if smooth {
 		fit(&d.before_aa, "fxaa", last.desc.width, last.desc.height, .BGRA8, {.Sampled, .Target})
@@ -426,9 +426,13 @@ develop_draw :: proc(r: ^Renderer, picture: gpu.Texture, packed: bool, camera: C
 	gpu.draw(post^, {buffers[:], textures[:], {r.sampler}}, 3)
 	if smooth {
 		gpu.end_render()
-		gpu.begin_render("fxaa", last, load = .Discard)
-		gpu.draw(need_draw(&d.fxaa, "fxaa", .BGRA8), {{}, {d.before_aa}, {r.sampler}}, 3)
+		if r.settings.anti_aliasing == .SMAA do smaa_draw(r, d.before_aa, last)
+		else {
+			gpu.begin_render("fxaa", last, load = .Discard)
+			gpu.draw(need_draw(&d.fxaa, "fxaa", .BGRA8), {{}, {d.before_aa}, {r.sampler}}, 3)
+		}
 	}
+	if !smooth || r.settings.anti_aliasing != .SMAA do smaa_destroy(&r.smaa_state)
 	if small {
 		gpu.end_render()
 		large := upscale_picture(r, output)

@@ -103,7 +103,7 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 		return true
 	}
 
-	if section(o, "Resolution and edges", true, "resolve", "upscale", "fxaa", "show") do sharpness_panel(ui, p, r)
+	if section(o, "Resolution and edges", true, "resolve", "upscale", "fxaa", "smaa edges", "smaa weights", "smaa mix", "show") do sharpness_panel(ui, p, r)
 	if section(o, "Grading and film", true, "color table", "post") {
 		choose_one(ui, "Tone", &now.tone)
 		if now.tone == .Filmic {
@@ -212,11 +212,17 @@ sharpness_panel :: proc(ui: ^mu.Context, p: ^Picture_Panel, r: ^render.Renderer)
 	mu.pop_id(ui)
 	if turn != 0 {
 		way = (way + turn) % count
-		if way < len(OWN_WAYS) do aa, upscaler, scale = way == 0 ? .FXAA : .Temporal, "", OWN_WAYS[way].scale
+		if way < len(OWN_WAYS) do aa, upscaler, scale = way == 0 ? .SMAA : .Temporal, "", OWN_WAYS[way].scale
 		else do aa, upscaler, scale = .Temporal, vendors[way - len(OWN_WAYS)].name, 0.67
 	}
 	vendor, there := gpu.find_upscaler(upscaler)
-	if !there || vendor.kind == .Spatial do choose_one(ui, "Edges", &aa)
+	if !there || vendor.kind == .Spatial {
+		choose_one(ui, "Edges", &aa)
+		if aa == .SMAA {
+			choose_one(ui, "Quality of edges", &r.smaa.quality)
+			mu.checkbox(ui, "Look for edges in the depth, too", &r.smaa.depth_edges)
+		}
+	}
 
 	if !p.pulling do p.pulled = f64(scale)
 	if slide(ui, "Resolution inside", &p.pulled, 0.25, 1, "%", factor = 100, format = "%.0f") do p.pulling = true
