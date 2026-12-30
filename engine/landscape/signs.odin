@@ -53,13 +53,14 @@ Signs :: struct {
 	marks:  [][4]u8, // hollows (128 is flat), running water, kind of paint, amount of paint
 	flow:   []f32, // logarithm of the ground whose water passes, from 0 to 1
 	lake:   []f32, // metres
+	low:    []f32, // the heights
 }
 
 make_signs :: proc(l: ^Landscape) -> (s: Signs) {
 	assert(l.size % 2 == 0, "a landscape needs an even number of samples")
 	s.size = l.size / 2
 	n := s.size * s.size
-	s.cover, s.marks, s.flow, s.lake = make([][4]u8, n), make([][4]u8, n), make([]f32, n), make([]f32, n)
+	s.cover, s.marks, s.flow, s.lake, s.low = make([][4]u8, n), make([][4]u8, n), make([]f32, n), make([]f32, n), make([]f32, n)
 	return
 }
 
@@ -68,25 +69,24 @@ destroy_signs :: proc(s: ^Signs) {
 	delete(s.marks)
 	delete(s.flow)
 	delete(s.lake)
+	delete(s.low)
 	s^ = {}
 }
 
 // Where water runs depends on everything above, so it is worked out for the whole landscape, after a stroke and not in it.
 find_water :: proc(s: ^Signs, l: ^Landscape) {
-	n := s.size
-	low := make([]f32, n * n)
-	defer delete(low)
-	for y in 0 ..< n do for x in 0 ..< n {
-		k := y * 2 * l.size + x * 2
-		low[y * n + x] = (l.height[k] + l.height[k + 1] + l.height[k + l.size] + l.height[k + l.size + 1]) / 4
-	}
-	wide := l.spacing * 2
+	lower(s, l, whole(l))
+	water_ways(s.low, s.size, l.spacing * 2, s.flow, s.lake)
+}
+
+// The same, from heights at half the size. Touches nothing else, so it may run beside everything.
+water_ways :: proc(low: []f32, n: int, wide: f64, flow, lake: []f32) {
 	d := drain(low, n, n, wide)
 	defer destroy_drainage(&d)
 	cell := f32(wide * wide)
-	for &f, i in s.flow {
+	for &f, i in flow {
 		f = clamp((math.log10(d.area[i] / cell) - 1.3) / 3, 0, 1)
-		s.lake[i] = d.lake[i]
+		lake[i] = d.lake[i]
 	}
 	// Banks are wet as well.
 	blurred := make([]f32, n * n)
@@ -95,10 +95,19 @@ find_water :: proc(s: ^Signs, l: ^Landscape) {
 		for y in 0 ..< n do for x in 0 ..< n {
 			k := y * n + x
 			sum: f32
-			for o in NEXT do sum += s.flow[clamp(y + o.y, 0, n - 1) * n + clamp(x + o.x, 0, n - 1)]
-			blurred[k] = max(s.flow[k], sum / 8 * 1.3)
+			for o in NEXT do sum += flow[clamp(y + o.y, 0, n - 1) * n + clamp(x + o.x, 0, n - 1)]
+			blurred[k] = max(flow[k], sum / 8 * 1.3)
 		}
-		copy(s.flow, blurred)
+		copy(flow, blurred)
+	}
+}
+
+// Keeps the heights at half the size as the others are.
+@(private)
+lower :: proc(s: ^Signs, l: ^Landscape, r: Region) {
+	for y in r.low.y / 2 ..< (r.high.y + 1) / 2 do for x in r.low.x / 2 ..< (r.high.x + 1) / 2 {
+		k := y * 2 * l.size + x * 2
+		s.low[y * s.size + x] = (l.height[k] + l.height[k + 1] + l.height[k + l.size] + l.height[k + l.size + 1]) / 4
 	}
 }
 
@@ -110,6 +119,7 @@ find_signs :: proc(s: ^Signs, l: ^Landscape, area: Region) -> Region {
 	c := l.climate
 	r := grow(l, area, SIGN_REACH)
 	if is_empty(r) do return r
+	lower(s, l, area)
 	low, high := r.low / 2, (r.high + 1) / 2
 	at :: #force_inline proc "contextless" (l: ^Landscape, x, y: int) -> f32 {
 		return l.height[clamp(y, 0, l.size - 1) * l.size + clamp(x, 0, l.size - 1)]

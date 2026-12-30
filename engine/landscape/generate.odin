@@ -97,10 +97,15 @@ raw_height :: proc "contextless" (r: ^Recipe, at: [2]f64) -> f32 {
 
 // Fills the ground of a landscape. With water in the recipe, the whole of it is worked on together.
 generate :: proc(l: ^Landscape, r: Recipe) {
-	r := r
-	for y in 0 ..< l.size do for x in 0 ..< l.size {
-		l.base[y * l.size + x] = raw_height(&r, r.origin + {f64(x), f64(y)} * l.spacing)
+	Raw :: struct {
+		l: ^Landscape,
+		r: Recipe,
 	}
+	raw := Raw{l, r}
+	share_work(l.size, &raw, proc(raw: ^Raw, y: int) {
+		l := raw.l
+		for x in 0 ..< l.size do l.base[y * l.size + x] = raw_height(&raw.r, raw.r.origin + {f64(x), f64(y)} * l.spacing)
+	})
 	erode(l.base, l.size, l.spacing, r)
 	compose(l, whole(l))
 }
@@ -137,19 +142,31 @@ carve_mountains :: proc(height: []f32, size: int, spacing: f64, r: Recipe) {
 		n := (size - 1) / step + 1
 		if n < 32 do continue
 		wide := f64(size - 1) / f64(n - 1) // in samples
+		Grid :: struct {
+			height, shape, up, now:   []f32,
+			size, have, n, step:      int,
+			wide, spacing:            f64,
+			low:                      f32,
+			r:                        Recipe,
+		}
 		up, now := make([]f32, n * n), make([]f32, n * n)
 		defer delete(up)
-		for y in 0 ..< n do for x in 0 ..< n {
-			p := [2]f64{f64(x), f64(y)} * wide
-			k := y * n + x
-			// Rough by a little, so that rivers have a reason to turn.
-			rough := fbm((r.origin + p * spacing) / (spacing * f64(step) * 6), r.seed + 40 + u32(step), 3)
-			// Towards the edge the land gets lower, or the last mountains would end in a wall.
-			edge := f32(min(p.x, p.y, f64(size - 1) - p.x, f64(size - 1) - p.y)) / (f32(size) * 0.14)
-			up[k] = max(sample(height, size, p) - low, 0) * 0.03 * (1 + 0.5 * rough) * math.lerp(f32(0.12), 1, smooth(clamp(edge, 0, 1)))
-			if shape == nil do now[k] = up[k] * 4 + rough * f32(step) * 0.5
-			else do now[k] = sample(shape, have, p / f64(size - 1) * f64(have - 1)) + rough * f32(spacing) * f32(step) * 0.06
-		}
+		grid := Grid{height, shape, up, now, size, have, n, step, wide, spacing, low, r}
+		share_work(n, &grid, proc(g: ^Grid, y: int) {
+			r := &g.r
+			for x in 0 ..< g.n {
+				p := [2]f64{f64(x), f64(y)} * g.wide
+				k := y * g.n + x
+				// Rough by a little, so that rivers have a reason to turn.
+				rough := fbm((r.origin + p * g.spacing) / (g.spacing * f64(g.step) * 6), r.seed + 40 + u32(g.step), 3)
+				// Towards the edge the land gets lower, or the last mountains would end in a wall.
+				far := f64(g.size - 1)
+				edge := f32(min(p.x, p.y, far - p.x, far - p.y)) / (f32(g.size) * 0.14)
+				g.up[k] = max(sample(g.height, g.size, p) - g.low, 0) * 0.03 * (1 + 0.5 * rough) * math.lerp(f32(0.12), 1, smooth(clamp(edge, 0, 1)))
+				if g.shape == nil do g.now[k] = g.up[k] * 4 + rough * f32(g.step) * 0.5
+				else do g.now[k] = sample(g.shape, g.have, p / far * f64(g.have - 1)) + rough * f32(g.spacing) * f32(g.step) * 0.06
+			}
+		})
 		delete(shape)
 		shape, have = now, n
 		if step >= 4 do carve(shape, n, n, wide * spacing, step == 8 ? r.valleys : r.valleys / 3, r.depth, up)

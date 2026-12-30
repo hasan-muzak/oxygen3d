@@ -7,6 +7,10 @@ import "../profile"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import "core:slice"
+import "core:sync"
+import "core:thread"
+import "core:time"
 
 // A landscape that can be shaped while it is seen. It is the last of the height maps: its heights lie in memory that the CPU
 // and the GPU share, and after a change only the tiles that touch it are made again.
@@ -16,7 +20,28 @@ Shown_Landscape :: struct {
 	maps:    ^Maps,
 	number:  int, // among the maps
 	water:   bool, // where water runs is out of date
+	job:     ^Water_Job, // looks for its new way
+	blocks:  [dynamic][2]int, // where signs have to be found again
+	shown:   int, // so many of them are done
 }
+
+// Water needs up to a second on large landscapes, so another thread looks for its way, in a copy of the heights.
+@(private)
+Water_Job :: struct {
+	worker:          ^thread.Thread,
+	low, flow, lake: []f32,
+	size:            int,
+	wide:            f64,
+	done:            bool,
+	again:           bool, // the land has changed meanwhile
+}
+
+// Half as many samples along the blocks in which signs are found again.
+@(private)
+SIGN_BLOCK :: 64
+// Milliseconds a frame may spend on that.
+@(private)
+SIGN_TIME :: 1.0
 
 // Adds a landscape to maps that hold nothing else. `maps` must stay where it is.
 show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, center: [3]f64, fade := 0.1, detail := 1.0) -> (s: ^Shown_Landscape, problem: string) {
@@ -40,16 +65,18 @@ show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, center: [3]f64
 
 hide_landscape :: proc(s: ^Shown_Landscape) {
 	if s == nil do return
+	free_water(s)
+	delete(s.blocks)
 	landscape.destroy_signs(&s.signs)
 	free(s)
 }
 
 @(private)
-copy_landscape :: proc(s: ^Shown_Landscape, area: landscape.Region) -> landscape.Region {
+copy_landscape :: proc(s: ^Shown_Landscape, area: landscape.Region, heights := true) -> landscape.Region {
 	l := s.ground
 	m := &s.maps.list[s.number]
 	values := map_values(s.maps)
-	for y in area.low.y ..< area.high.y {
+	if heights do for y in area.low.y ..< area.high.y {
 		mem.copy(&values[int(m.origin.w) + y * l.size + area.low.x], &l.height[y * l.size + area.low.x], (area.high.x - area.low.x) * 4)
 	}
 	seen := landscape.find_signs(&s.signs, l, area)
@@ -59,13 +86,14 @@ copy_landscape :: proc(s: ^Shown_Landscape, area: landscape.Region) -> landscape
 		mem.copy(&values[int(m.cover.x) + at], &s.signs.cover[at], (high.x - low.x) * 4)
 		mem.copy(&values[int(m.cover.y) + at], &s.signs.marks[at], (high.x - low.x) * 4)
 	}
-	planet.build_mips(values, int(m.origin.w), l.size, l.size, 32, area.low, area.high)
+	if heights do planet.build_mips(values, int(m.origin.w), l.size, l.size, 32, area.low, area.high)
 	planet.build_mips(values, int(m.cover.x), s.signs.size, s.signs.size, 8, low, high)
 	planet.build_mips(values, int(m.cover.y), s.signs.size, s.signs.size, planet.MARKS, low, high)
 	return seen
 }
 
-// Shows what has changed. Call once per frame, before `render`. `done` when a stroke has ended: then water finds its new way.
+// Shows what has changed. Call once per frame, before `render`. `done` when a stroke has ended: then water looks for its new way,
+// which is seen some frames later.
 update_landscape :: proc(r: ^Renderer, s: ^Shown_Landscape, done: bool) {
 	area := landscape.take_changed(s.ground)
 	if !landscape.is_empty(area) {
@@ -73,12 +101,90 @@ update_landscape :: proc(r: ^Renderer, s: ^Shown_Landscape, done: bool) {
 		s.water = true
 		refresh_ground(r, s, copy_landscape(s, area))
 	}
-	if done && s.water {
-		profile.zone("landscape water")
-		s.water = false
-		landscape.find_water(&s.signs, s.ground)
-		refresh_ground(r, s, copy_landscape(s, landscape.whole(s.ground)))
+	if s.job != nil && sync.atomic_load(&s.job.done) do take_water(s)
+	if done && s.water && s.job == nil do start_water(s)
+	else if done && s.water do s.job.again = true
+	if s.shown < len(s.blocks) {
+		profile.zone("landscape signs")
+		start := time.tick_now()
+		for s.shown < len(s.blocks) && time.duration_milliseconds(time.tick_since(start)) < SIGN_TIME {
+			copy_landscape(s, block_region(s, s.blocks[s.shown]), false)
+			s.shown += 1
+		}
+		// All of it at once, or tiles at the borders of blocks would be made again and again.
+		if s.shown == len(s.blocks) {
+			for b in s.blocks do refresh_ground(r, s, block_region(s, b))
+			clear(&s.blocks)
+			s.shown = 0
+		}
 	}
+}
+
+// Waits for everything that is still looked for, such as before a picture.
+finish_landscape :: proc(r: ^Renderer, s: ^Shown_Landscape) {
+	update_landscape(r, s, true)
+	for s.job != nil || len(s.blocks) > 0 {
+		if s.job != nil do thread.join(s.job.worker)
+		update_landscape(r, s, false)
+	}
+}
+
+// After the climate has been changed.
+climate_changed :: proc(s: ^Shown_Landscape) {
+	clear(&s.blocks)
+	s.shown = 0
+	n := (s.signs.size + SIGN_BLOCK - 1) / SIGN_BLOCK
+	for y in 0 ..< n do for x in 0 ..< n do append(&s.blocks, [2]int{x, y})
+}
+
+@(private)
+block_region :: proc(s: ^Shown_Landscape, b: [2]int) -> landscape.Region {
+	return landscape.overlap({b * SIGN_BLOCK * 2, (b + 1) * SIGN_BLOCK * 2}, landscape.whole(s.ground))
+}
+
+@(private)
+start_water :: proc(s: ^Shown_Landscape) {
+	s.water = false
+	j := new(Water_Job)
+	j.size, j.wide = s.signs.size, s.ground.spacing * 2
+	j.low, j.flow, j.lake = slice.clone(s.signs.low), make([]f32, j.size * j.size), make([]f32, j.size * j.size)
+	s.job = j
+	j.worker = thread.create_and_start_with_poly_data(j, proc(j: ^Water_Job) {
+		landscape.water_ways(j.low, j.size, j.wide, j.flow, j.lake)
+		sync.atomic_store(&j.done, true)
+	}, context)
+}
+
+@(private)
+free_water :: proc(s: ^Shown_Landscape) {
+	j := s.job
+	if j == nil do return
+	thread.join(j.worker)
+	thread.destroy(j.worker)
+	delete(j.low)
+	delete(j.flow)
+	delete(j.lake)
+	free(j)
+	s.job = nil
+}
+
+// Only blocks in which water runs otherwise than before are shown again.
+@(private)
+take_water :: proc(s: ^Shown_Landscape) {
+	j, n := s.job, s.signs.size
+	again := j.again
+	for by in 0 ..< (n + SIGN_BLOCK - 1) / SIGN_BLOCK do next: for bx in 0 ..< (n + SIGN_BLOCK - 1) / SIGN_BLOCK {
+		for y in by * SIGN_BLOCK ..< min((by + 1) * SIGN_BLOCK, n) do for x in bx * SIGN_BLOCK ..< min((bx + 1) * SIGN_BLOCK, n) {
+			k := y * n + x
+			if j.flow[k] == s.signs.flow[k] && j.lake[k] == s.signs.lake[k] do continue
+			if !slice.contains(s.blocks[s.shown:], [2]int{bx, by}) do append(&s.blocks, [2]int{bx, by})
+			continue next
+		}
+	}
+	s.signs.flow, j.flow = j.flow, s.signs.flow
+	s.signs.lake, j.lake = j.lake, s.signs.lake
+	free_water(s)
+	if again do start_water(s)
 }
 
 @(private)

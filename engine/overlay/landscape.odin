@@ -115,8 +115,9 @@ landscape_hand :: proc(o: ^Overlay, r: ^render.Renderer, camera: render.Camera, 
 	if p.shown == nil do return
 	start_landscape(p)
 	defer {
-		if p.done do p.fresh = false
+		looking := p.shown.job != nil || len(p.shown.blocks) > 0
 		render.update_landscape(r, p.shown, p.done)
+		if p.done || looking && p.shown.job == nil && len(p.shown.blocks) == 0 do p.fresh = false
 		p.done = false
 	}
 	p.aim = nil
@@ -331,8 +332,8 @@ landscape_panel :: proc(o: ^Overlay, p: ^Landscape_Panel, r: ^render.Renderer) {
 		if c != l.climate do l.climate, p.copied_climate = c, true
 		if p.copied_climate && ui.mouse_down_bits == {} {
 			p.copied_climate = false
-			l.changed = landscape.whole(l)
-			p.done = true
+			render.climate_changed(p.shown)
+			p.fresh = false
 		}
 	}
 	if .ACTIVE in mu.header(ui, "Map of the ground", {}) {

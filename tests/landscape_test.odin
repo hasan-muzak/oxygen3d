@@ -249,7 +249,13 @@ shaped_ground_is_made_again :: proc(t: ^testing.T) {
 		made = max(made, len(s.r.terrain.planet.new_tiles))
 	}
 	landscape.finish_stroke(l, &stroke)
+	// Letting go must not stop the picture, although all water looks for a new way.
+	start := time.tick_now()
 	render.update_landscape(s.r, land, true)
+	let_go := time.duration_milliseconds(time.tick_since(start))
+	render.finish_landscape(s.r, land)
+	log.infof("letting go takes %.2f ms", let_go)
+	testing.expectf(t, let_go < 5, "letting go stops the picture for %.1f ms", let_go)
 	settle_all :: proc(s: ^Stage) {
 		for _ in 0 ..< 200 {
 			stage_draw(s, 1, 0)
@@ -269,7 +275,7 @@ shaped_ground_is_made_again :: proc(t: ^testing.T) {
 	values := slice.clone(([^]u32)(maps.values.mapped)[:maps.values.size / 4])
 	defer delete(values)
 	l.changed = landscape.whole(l)
-	render.update_landscape(s.r, land, true)
+	render.finish_landscape(s.r, land)
 	testing.expect(t, slice.equal(values, ([^]u32)(maps.values.mapped)[:maps.values.size / 4]), "smaller copies of the heights are out of date")
 	settle_all(&s)
 	again := stage_picture(&s)
@@ -277,7 +283,7 @@ shaped_ground_is_made_again :: proc(t: ^testing.T) {
 	log.infof("a stroke of %v m makes at most %d tiles in a frame; likeness to all made again %.1f dB, to before %.1f dB", b.radius, made, likeness(after, again), likeness(before, after))
 	testing.expect(t, likeness(after, again) > 50)
 	for landscape.undo(l) {}
-	render.update_landscape(s.r, land, true)
+	render.finish_landscape(s.r, land)
 	settle_all(&s)
 	back := stage_picture(&s)
 	defer delete(back)
@@ -483,4 +489,18 @@ ground_answers_questions :: proc(t: ^testing.T) {
 	landscape.finish_stroke(l, &s)
 	a := render.ask_ground(land, &ground, &material, render.landscape_position(land, {1000, 1000}))
 	testing.expectf(t, a.layer == 5 && a.layers[5] > 0.95, "painted with 5, found %d (%.2f)", a.layer, a.layers[a.layer])
+}
+
+// Work that is shared among processors must give the same land every time.
+@(test)
+made_ground_is_always_the_same :: proc(t: ^testing.T) {
+	first: []f32
+	defer delete(first)
+	for i in 0 ..< 3 {
+		l := landscape.make_landscape(700, 8)
+		defer landscape.destroy(l)
+		landscape.generate(l, landscape.DEFAULT_RECIPE)
+		if i == 0 do first = slice.clone(l.height)
+		else do testing.expect(t, slice.equal(first, l.height), "the same recipe gave another land")
+	}
 }

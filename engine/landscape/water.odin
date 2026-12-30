@@ -109,16 +109,50 @@ Rain :: struct {
 // Single drops run downhill, take earth where they are fast and leave it where they slow down. Makes gullies and the
 // flat fans below them. Nothing is lost: what a drop still carries at its end stays there.
 rain :: proc(height: []f32, wide, tall: int, spacing: f64, r: Rain) {
+	if wide < 4 || tall < 4 do return
+	// Drops run at most RAIN_STEPS samples far, so those of every second block never meet and fall at the same time.
+	Shower :: struct {
+		using r:    Rain,
+		height:     []f32,
+		wide, tall: int,
+		spacing:    f64,
+		blocks:     [2]int,
+		turn:       int,
+	}
+	s := Shower{r, height, wide, tall, spacing, {(wide + RAIN_BLOCK - 1) / RAIN_BLOCK, (tall + RAIN_BLOCK - 1) / RAIN_BLOCK}, 0}
+	for turn in 0 ..< 4 {
+		s.turn = turn
+		across, down := (s.blocks.x + 1 - turn & 1) / 2, (s.blocks.y + 1 - turn >> 1) / 2
+		if across * down == 0 do continue
+		share_work(across * down, &s, proc(s: ^Shower, i: int) {
+			across := (s.blocks.x + 1 - s.turn & 1) / 2
+			at := [2]int{i % across * 2 + s.turn & 1, i / across * 2 + s.turn >> 1}
+			low := at * RAIN_BLOCK
+			size := [2]int{min(RAIN_BLOCK, s.wide - low.x), min(RAIN_BLOCK, s.tall - low.y)}
+			fall(s.height, s.wide, s.tall, s.spacing, low, size, int(f64(s.drops) * f64(size.x * size.y) / f64(s.wide * s.tall) + 0.5), mix(u32(at.y * s.blocks.x + at.x), s.seed)) // chances of its own
+		})
+	}
+}
+
+@(private)
+RAIN_STEPS :: 96
+// Two ways and the width of what drops change have to fit between blocks that are rained on together.
+@(private)
+RAIN_BLOCK :: 256
+#assert(RAIN_BLOCK > 2 * (RAIN_STEPS + 6))
+
+// The drops that start in one block.
+@(private)
+fall :: proc(height: []f32, wide, tall: int, spacing: f64, low, size: [2]int, drops: int, seed: u32) {
 	KEEP, HOLD, TAKE, LEAVE, DRY :: f32(0.2), f32(4), f32(0.12), f32(0.08), f32(0.05)
 	unit := f32(1 / spacing) // heights in samples, so slopes are what they look like
-	if wide < 4 || tall < 4 do return
-	for n in 0 ..< r.drops {
-		a, b := mix(u32(n), r.seed), mix(u32(n), r.seed + 0x9e3779b9)
-		p := [2]f32{f32(a) / 4294967296 * f32(wide - 3) + 1, f32(b) / 4294967296 * f32(tall - 3) + 1}
+	for n in 0 ..< drops {
+		a, b := mix(u32(n), seed), mix(u32(n), seed + 0x9e3779b9)
+		p := [2]f32{f32(low.x) + f32(a) / 4294967296 * f32(size.x), f32(low.y) + f32(b) / 4294967296 * f32(size.y)}
 		dir: [2]f32
 		speed, water, load: f32 = 1, 1, 0
 		steep: f32 = -1 // of the last steps together: following every bump, drops would build ripples
-		for _ in 0 ..< 96 { // by then it is dry, and has left its earth on the way and not in a heap
+		for _ in 0 ..< RAIN_STEPS { // by then it is dry, and has left its earth on the way and not in a heap
 			i, j := int(p.x), int(p.y)
 			if i < 1 || j < 1 || i >= wide - 2 || j >= tall - 2 do break
 			u, v := p.x - f32(i), p.y - f32(j)
@@ -173,29 +207,50 @@ spread :: proc(height: []f32, wide, tall: int, p: [2]f32, much: f32) {
 
 // Ground steeper than loose stones can lie slides down until it does. `steepest` is the tangent of that angle.
 slide :: proc(height: []f32, wide, tall: int, spacing: f64, steepest: f32, steps: int) {
-	moved := make([]f32, wide * tall)
-	defer delete(moved)
+	Land :: struct {
+		height, moved: []f32,
+		wide, tall:    int,
+		spacing:       f64,
+		steepest:      f32,
+		odd:           int,
+	}
+	s := Land{height, make([]f32, wide * tall), wide, tall, spacing, steepest, 0}
+	defer delete(s.moved)
+	// Earth moves one row at most, so every second band can slide at the same time.
+	BAND :: 32
+	bands := (tall + BAND - 1) / BAND
 	for _ in 0 ..< steps {
-		slice.zero(moved)
-		for y in 0 ..< tall do for x in 0 ..< wide {
-			k := y * wide + x
-			over: [8]f32
-			sum, most: f32
-			for o, i in NEXT {
-				a, b := x + o.x, y + o.y
-				if a < 0 || b < 0 || a >= wide || b >= tall do continue
-				d := height[k] - height[b * wide + a] - steepest * f32(spacing) * (i < 4 ? 1 : 1.41421356)
-				if d <= 0 do continue
-				over[i] = d
-				sum += d
-				most = max(most, d)
-			}
-			if sum <= 0 do continue
-			goes := most * 0.25
-			moved[k] -= goes
-			for o, i in NEXT do if over[i] > 0 do moved[(y + o.y) * wide + x + o.x] += goes * over[i] / sum
+		slice.zero(s.moved)
+		for odd in 0 ..< 2 {
+			s.odd = odd
+			share_work((bands + 1 - odd) / 2, &s, proc(s: ^Land, i: int) {
+				first := (i * 2 + s.odd) * BAND
+				slide_rows(s.height, s.moved, s.wide, s.tall, s.spacing, s.steepest, first, min(first + BAND, s.tall))
+			})
 		}
-		for &h, i in height do h += moved[i]
+		for &h, i in height do h += s.moved[i]
+	}
+}
+
+@(private)
+slide_rows :: proc(height, moved: []f32, wide, tall: int, spacing: f64, steepest: f32, first, last: int) {
+	for y in first ..< last do for x in 0 ..< wide {
+		k := y * wide + x
+		over: [8]f32
+		sum, most: f32
+		for o, i in NEXT {
+			a, b := x + o.x, y + o.y
+			if a < 0 || b < 0 || a >= wide || b >= tall do continue
+			d := height[k] - height[b * wide + a] - steepest * f32(spacing) * (i < 4 ? 1 : 1.41421356)
+			if d <= 0 do continue
+			over[i] = d
+			sum += d
+			most = max(most, d)
+		}
+		if sum <= 0 do continue
+		goes := most * 0.25
+		moved[k] -= goes
+		for o, i in NEXT do if over[i] > 0 do moved[(y + o.y) * wide + x + o.x] += goes * over[i] / sum
 	}
 }
 
