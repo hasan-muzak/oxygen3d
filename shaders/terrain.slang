@@ -110,13 +110,14 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
         else if (s > share.z) { share.z = s; best.z = i; }
     }
 
-    float4 colors[3], details[3];
+    float3 colors[3];
+    Turned turns[3];
     float3 high = -1;
+    float  top = 0; // the highest so far
     for (int k = 0; k < 3; k++) {
         colors[k] = 0;
-        details[k] = 0;
-        // A weak layer would lose against the height of the others anyway.
-        if (share[k] * 1.5 + 1 < share.x * 1.5 - 0.25 || share[k] < 0.12) continue;
+        // Even with its highest stones this layer would stay below the others.
+        if (share[k] * 1.5 + 1 <= top - 0.25 || (k > 0 && share[k] < 0.12)) continue;
         Layer  l = ground.layers[best[k]];
         float  scale = l.average.w * shrink;
         float2 uv = float2(l.offset[axes.x], l.offset[axes.y]) * shrink + float2(p[axes.x], p[axes.y]) * scale;
@@ -125,23 +126,29 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
         Turned t = pick_corner(uv, frac(noise * 3.7 + 0.37), uint(best[k]));
         gx = turned(gx, t.along);
         gy = turned(gy, t.along);
-        colors[k] = layer_colors.SampleGrad(tiling, float3(t.uv, best[k]), gx, gy);
-        details[k] = layer_details.SampleGrad(tiling, float3(t.uv, best[k]), gx, gy);
-        // Normals count upwards, pictures downwards: the way back is the same turn there.
-        details[k].xy = turned((details[k].xy * 2 - 1) * l.offset.w, t.along);
-        high[k] = share[k] * 1.5 + colors[k].a;
+        turns[k] = t;
+        float4 c = layer_colors.SampleGrad(tiling, float3(t.uv, best[k]), gx, gy);
+        colors[k] = c.rgb;
+        high[k] = share[k] * 1.5 + c.a;
+        top = max(top, high[k]);
     }
     // Stones stick out of the grass instead of fading into it.
-    float3 blend = max(high - (max(high.x, max(high.y, high.z)) - 0.25), 0);
+    float3 blend = max(high - (top - 0.25), 0);
     blend /= blend.x + blend.y + blend.z;
 
     Detail o = {float3(0), float3(0), 0, 0};
     float2 bump = 0;
     for (int j = 0; j < 3; j++) {
-        o.color += colors[j].rgb * colors[j].rgb * blend[j];
-        bump += details[j].xy * blend[j];
-        o.roughness += details[j].z * blend[j];
-        o.occlusion += details[j].w * blend[j];
+        if (blend[j] <= 0) continue; // so it needs no details either
+        Layer  l = ground.layers[best[j]];
+        float  scale = l.average.w * shrink;
+        float2 gx = float2(px[axes.x], -px[axes.y]) * scale, gy = float2(py[axes.x], -py[axes.y]) * scale;
+        float4 detail = layer_details.SampleGrad(tiling, float3(turns[j].uv, best[j]), turned(gx, turns[j].along), turned(gy, turns[j].along));
+        o.color += colors[j] * colors[j] * blend[j];
+        // Normals count upwards, pictures downwards: the way back is the same turn there.
+        bump += turned((detail.xy * 2 - 1) * l.offset.w, turns[j].along) * blend[j];
+        o.roughness += detail.z * blend[j];
+        o.occlusion += detail.w * blend[j];
     }
     // The texture tilts the ground along the two axes it lies on.
     m[axes.x] += bump.x * abs(m[axes.z]);
