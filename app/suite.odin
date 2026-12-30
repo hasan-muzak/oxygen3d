@@ -475,7 +475,7 @@ run_suite :: proc(o: Options, settings: render.Settings, env: environment.Enviro
 				continue
 			}
 			for steps in Crowd_Steps {
-				if (!strings.equal_fold(o.suite_steps, "all") && !strings.contains(o.suite_steps, fmt.tprint(steps))) do continue
+				if (!strings.equal_fold(o.suite_steps, "each") && !strings.contains(o.suite_steps, fmt.tprint(steps))) do continue
 				k := m
 				k.steps, k.name = steps, fmt.aprintf("%s, %v", m.name, steps)
 				append(&modes, k)

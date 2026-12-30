@@ -32,7 +32,7 @@ Options :: struct {
 	memory_limit:  f64    `usage:"With --suite or --size, gigabytes the GPU may hold; larger sizes are left out (default 80 % of what the system advises)."`,
 	size:          string `usage:"Size of the picture, such as 4K or 3840x2160, whatever the display; the window shows it scaled to fit."`,
 	suite_path:    string `usage:"With --suite, only this path: Walk, Flight or Turn."`,
-	suite_steps:   string `usage:"With --suite and --crowd, ways to compare, such as Bodies,CPU,Frustum,Levels,Occlusion, or all (default All, the whole of the new way)."`,
+	suite_steps:   string `usage:"With --suite and --crowd, ways to compare, such as Bodies,CPU,Frustum,Levels,Occlusion,All, or each for every one of them (default All, the whole of the new way)."`,
 	suite_mode:    string `usage:"With --suite, only modes with this in their name, such as Temporal."`,
 	report:        string `usage:"Save the --bench results here as JSON."`,
 	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,

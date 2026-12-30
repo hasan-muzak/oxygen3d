@@ -29,7 +29,7 @@ Crowd_Flag :: enum u32 {
 	No_Shadow = 12,
 	No_Probe  = 13, // left out of the pictures of probes
 	Moves     = 14, // often: its shadow is drawn in every frame, and its movement is known to the filters over time
-	Stands_For_All = 15, // of its group, from far away
+	Stands_For_All = 15, // of its group, from far away; also in shadows and mirrors, whatever its other flags say
 }
 Crowd_Flags :: bit_set[Crowd_Flag; u32]
 
@@ -247,7 +247,10 @@ cell_of :: proc "contextless" (p: [3]f64) -> (cell: [3]i32, at: [3]f32) {
 @(private)
 placed_of :: proc(d: Member_Desc) -> (p: Placed, cell: [3]i32) {
 	cell, p.at = cell_of(d.place)
-	p.kind = u32(d.shape + 1) | transmute(u32)d.flags
+	flags := d.flags
+	// When the members of a group give way, nobody else is left for shadows and mirrors.
+	if .Stands_For_All in flags do flags -= {.No_Shadow, .No_Probe}
+	p.kind = u32(d.shape + 1) | transmute(u32)flags
 	q := linalg.normalize(d.turn)
 	for v, i in ([4]f64{q.x, q.y, q.z, q.w}) do p.turn[i] = i16(math.round(v * 32767))
 	for v, i in d.stretch do p.wide[i] = f16(v)

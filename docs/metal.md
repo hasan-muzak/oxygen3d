@@ -17,9 +17,10 @@ pipelines, not Metal.
 | Load and store | by reading | Passes that cover the whole picture do not load it. Everything stored is read later |
 | Reuse of memory (heaps, aliasing) | by reading | Not done. Targets of effects that are off do not exist at all. Most memory is ground: 400 MB of tiles, which live from frame to frame and cannot share |
 | Shared memory of CPU and GPU | by reading | Constants and lists are written straight into shared buffers, three frames in turn; nothing is copied to the GPU a second time |
-| Indirect command buffers, argument buffers | by reading | Not done. The CPU records plants, terrain and shadows in under 0.1 ms, so there is nothing to win |
+| Indirect command buffers, argument buffers | by reading | Not done. The CPU records plants, terrain and shadows in under 0.1 ms, and a whole frame with 2,000 indirect draws in 0.4 ms |
 | Sizes of thread groups, SIMD-group functions | not tried | 8 x 8 everywhere |
 | Variants of shaders | by reading | Made when shaders are built, so what is off costs nothing. Function constants would do the same later |
+| Second queue for choosing what to draw | measured | It runs beside the last frame, so vertices of the next one start earlier: 2.5 of 13.5 ms with 100,000 stones, 1.1 of 10.6 with a million tufts of grass. Nothing tracks hazards between queues; the rules are at `gpu.begin_early` |
 | Synchronization | by reading | Metal tracks hazards; in the trace above it cost no visible time |
 
 ## Checked with Metal's own tools

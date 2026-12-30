@@ -226,7 +226,7 @@ crowds_start :: proc(k: ^Crowds, scene: Crowd_Scene, count: int, camera: ^Fly_Ca
 			// 80 squares at most get a shape of their own: they share a table of 512 levels.
 			if len(c.lots) < 400 {
 				one := render.add_crowd_shape(c, {level_of(all)})
-				append(&k.descs, render.Member_Desc{shape = one, place = middle, turn = frame, stretch = 1, color = {0.42, 0.4, 0.36}, roughness = 0.8, group = group, flags = {.Stands_For_All, .No_Shadow}})
+				append(&k.descs, render.Member_Desc{shape = one, place = middle, turn = frame, stretch = 1, color = {0.42, 0.4, 0.36}, roughness = 0.8, group = group, flags = {.Stands_For_All}})
 			} else do for &d in k.descs do if d.group == group do d.group = 0
 		}
 	}

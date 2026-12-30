@@ -16,6 +16,8 @@ What needs eyes or a moving camera is left. Start with `./build/oxygen --forest=
 | *Resolution and edges*: every *Way* while walking | No trails behind trees, no black frame at the change |
 | *GPU per frame* 6 ms, *May go down to* 50 % | "now ... inside" shrinks within seconds, no flashes |
 | *Reflections*: *Add here*, *Show probes* | A ball stands where the camera was; its picture comes within a second |
+| Start with `--crowd=City --crowd-count=100000`; *GPU-driven rendering*, *Hold what is seen*, then walk around a house | Houses that were hidden or beside the picture are missing |
+| The same, *Show levels of detail*, and fly up | Colours change without a jump in the picture |
 | F5, *Show*: every debug view, then None | Each shows something; the picture comes back without trails |
 | F5, *Quality*: Low to Cinematic | A short halt, then the picture; no errors in the terminal |
 | *Size, saving and measuring*: 4K, then *Save PNG* | The same picture, a little sharper; a file of 3840x2160 in `captures/` |
