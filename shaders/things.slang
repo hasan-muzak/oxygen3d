@@ -28,6 +28,7 @@
 #endif
 #include "things_common.slang"
 #include "lighting_common.slang"
+#include "wind.slang"
 #if CROWD
 #include "crowd_common.slang"
 #endif
@@ -172,6 +173,11 @@ Material_In material_point(Body b, float3 at, float3 normal, float3 rest, float3
     m.height = frame.view.x + dot(at, m.up);
     m.random = float(b.info.w >> 9 & 127u) / 128;
     m.time = now ? world.time.x : world.time.y;
+#if BENDS
+    m.gust = gust_at(m.place / 512, now ? frame.gusts.xyz : frame.gusts_before.xyz);
+#else
+    m.gust = 1;
+#endif
     m.noise = 0;
     m.sharper = 1;
     m.steady = 1;

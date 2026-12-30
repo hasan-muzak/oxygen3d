@@ -3,6 +3,7 @@
 // Shadow maps only need the first.
 #include "scatter_common.slang"
 #include "lighting_common.slang"
+#include "wind.slang"
 
 struct Shadow_View {
     float4x4 view_proj;  // from positions relative to the camera to the map
@@ -69,14 +70,13 @@ READ_PICTURE(read_details, details)
 
 #if !SHADOW
 // How far the wind moves a point of a plant. Gusts run over the land with the wind.
-float3 sway(Spread s, Instance o, float3 foot, float height, float3 v, bool leaf, float4 wind) {
+float3 sway(Spread s, Instance o, float3 foot, float height, float3 v, bool leaf, float4 wind, float3 drift) {
     float speed = length(wind.xyz);
     bool  tree = s.chance.y == 0;
     if (speed < 0.2 || height <= 0 || !(tree || leaf) || dot(foot, foot) > 1e6) return 0;
     float  t = wind.w, own = random_of(o.info);
-    float3 q = frame.place.xyz + foot / 512;
-    // All of these repeat with the tiles and with the hour.
-    float  gust = 0.55 + 0.3 * sin(2 * PI * (dot(q, float3(3, 5, 2)) - 0.11 * t)) + 0.25 * sin(2 * PI * (dot(q, float3(-7, 4, 9)) - 0.19 * t));
+    // The same gusts as in the grass around it.
+    float  gust = gust_at(frame.place.xyz + foot / 512, drift);
     float  tall = max(s.size.x * o.place.w, 0.3), x = saturate(height / tall);
     float  push = min(speed * speed, 400) * gust;
     // Tall trees bend farther and more slowly.
@@ -120,7 +120,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 #if !SHADOW
     // Shadow maps are kept, so they show plants as if they stood still.
     float3 still = world;
-    world += sway(spreads[o.info & 255u], o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind);
+    world += sway(spreads[o.info & 255u], o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind, frame.gusts.xyz);
 #endif
 
     Varyings r;
@@ -149,7 +149,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     if (tree && draw[0].cutoff > 0) r.sky *= lerp(0.55, 1, saturate(length(float2(v.x, v.z)) / s.size.y));
 #if MOVING
     // Only its own movement; the motion pass adds that of the camera.
-    float3 old = still + sway(s, o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind_before);
+    float3 old = still + sway(s, o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind_before, frame.gusts_before.xyz);
     float4 a = mul(frame.previous_view_proj, float4(old + frame.camera_step.xyz, 1)), b = mul(frame.previous_view_proj, float4(world + frame.camera_step.xyz, 1));
     r.moved = min(a.w, b.w) > 0.05 ? float3((a.xy / a.w - b.xy / b.w) * float2(0.5, -0.5), min(a.w, 60000)) : float3(0);
 #endif

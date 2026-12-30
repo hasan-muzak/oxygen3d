@@ -22,6 +22,7 @@ Settings :: struct {
 	material:     ^Material, // textures of the ground; nil for plain colours
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
+	grass:        bool,  // blades around the camera, where the material of the ground says so; needs the terrain and a material
 	things:       ^Things, // what moves by itself; nil for nothing
 	materials:    ^Materials, // of the things; nil for plain colours
 	crowd:        ^Crowd, // many stiff things that live on the GPU; nil for nothing
@@ -85,6 +86,8 @@ Frame_Constants :: struct {
 	wind_before:   [4]f32,
 	eye:           [4]f32,
 	clip:          [4]f32,
+	gusts:         [4]f32,
+	gusts_before:  [4]f32,
 }
 
 Renderer :: struct {
@@ -100,6 +103,7 @@ Renderer :: struct {
 	reflections: Local_Reflections, // mirrors and probes, placed by the app
 	smaa:        Smaa_Look, // with Anti_Aliasing.SMAA
 	crowd_look:  Crowd_Look,
+	grass_look:  Grass_Look,
 	debug:       Debug_View,
 	debug_layer: int,
 
@@ -112,6 +116,7 @@ Renderer :: struct {
 	light_packed: bool, // compressed as in common.slang
 	terrain:    Terrain,    // these are empty when off
 	scatter:    Scatter,
+	grass:      Grass,
 	atmosphere: Atmosphere,
 	sky_light:  Sky_Light,
 	shadows:    Shadows,
@@ -146,11 +151,13 @@ Renderer :: struct {
 	camera:     Camera, // of the last frame
 	step:       f64, // seconds since the last frame
 	seconds:    f64, // of real time, for what moves by itself
+	gusts:      [3]f64, // how far they have come, in tiles of 512 m
 }
 
 init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, anchor := [3]f64{}) -> bool {
 	settings := settings
 	settings.scatter &&= settings.terrain && settings.models != nil
+	settings.grass &&= settings.terrain && settings.material != nil
 	settings.shadows &&= settings.terrain && settings.outdoors
 	settings.glare &&= settings.outdoors
 	settings.weather &&= settings.outdoors
@@ -169,6 +176,8 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	if settings.weather do weather_init(&r.weather) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
+	if with_grass(settings) do grass_init(&r.grass, settings) or_return
+	r.grass_look = DEFAULT_GRASS
 	if with_things(settings) do things_init(&r.things, settings) or_return
 	if with_crowd(settings) do crowd_init(&r.crowd, settings) or_return
 	r.crowd_look = DEFAULT_CROWD_LOOK
@@ -188,6 +197,7 @@ destroy :: proc(r: ^Renderer) {
 	weather_destroy(&r.weather)
 	terrain_destroy(&r.terrain)
 	scatter_destroy(&r.scatter)
+	grass_destroy(&r.grass)
 	things_destroy(&r.things)
 	crowd_destroy(&r.crowd)
 	temporal_destroy(&r.temporal)
@@ -369,8 +379,11 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		f32(f.x), f32(f.y), f32(f.z), 0,
 	}
 	wind := vec4(r.settings.weather ? r.weather.wind : {}, wrap(r.seconds, 3600))
-	if cut do past = {view_proj = still, eye = camera.position, wind = wind}
-	r.past = {still, camera.position, camera.fov_y, wind, true}
+	// Gusts travel with the wind. Added up, so that they go on from where they are when it changes.
+	for k in 0 ..< 3 do r.gusts[k] = wrap(r.gusts[k] + f64(wind[k]) * dt / 512, 1)
+	gusts := vec4(r.gusts, 0)
+	if cut do past = {view_proj = still, eye = camera.position, wind = wind, gusts = gusts}
+	r.past = {still, camera.position, camera.fov_y, wind, gusts, true}
 	moved := camera.position - past.eye
 	constants := Frame_Constants {
 		// Reversed infinite projection; the camera sits at the origin.
@@ -394,6 +407,8 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		wind          = wind,
 		wind_before   = past.wind,
 		place         = wrapped(camera.position, 512),
+		gusts         = gusts,
+		gusts_before  = past.gusts,
 	}
 	if history {
 		for column in 0 ..< 3 {
@@ -426,6 +441,8 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 			scatter_look(&r.scatter, view.planes, camera.position, r.look_scale)
 		}
 	}
+
+	if with_grass(r.settings) do grass_make(r, view.planes, frame)
 
 	if with_shadows && (with_things(r.settings) || with_crowd(r.settings)) {
 		// Drawn in every frame, but in the same place for as long as it fits: edges would crawl with the sun otherwise.
@@ -476,6 +493,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	if with_things(r.settings) do things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {})
 	if with_crowd(r.settings) do crowd_draw(r, r.crowd.picture, t.moving ? .Crowd_Moving : .Crowd_Solid, r.crowd.solid, r.crowd.fading, frame)
 	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.holes, frame)
+	if with_grass(r.settings) do grass_draw(r, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.solid, frame)
 	gpu.end_render()

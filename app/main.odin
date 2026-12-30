@@ -91,6 +91,7 @@ Options :: struct {
 	page_copies:   int    `usage:"Pages copied to the GPU in a frame at most (default 48)."`,
 	page_cells:    int    `usage:"Pages that can be on their way at once, 70 KB each (default 192)."`,
 	ground_pages:  bool   `usage:"Mix the layers of the ground once, into pages that are kept, instead of for every pixel of every frame."`,
+	blades:        bool   `usage:"Blades of grass around the camera, where the material of the ground says so."`,
 	page_ahead:    f64    `usage:"Seconds that pages are fetched ahead of a moving camera; negative for not at all (default 0.12)."`,
 	picture_folders: string `usage:"With --scene Pictures, a folder of folders, each with color, normal, arm and height as .jpg or .png."`,
 	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
@@ -538,6 +539,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		report := profile.make_report()
 		profile.print_report(report)
 		if pages != nil do texture_report(&record, pages)
+		if n := render.grass_count(r); n.cells > 0 do fmt.printfln("grass: %d blades (%v) in %d cells and %d batches, %d triangles, %d lost", n.blades[0] + n.blades[1] + n.blades[2], n.blades, n.cells, n.batches, n.triangles, n.lost)
 		if g := &r.terrain.pages; r.settings.ground_pages do fmt.printfln("ground pages: %v, room for %d", g.numbers, len(g.places))
 		total := 0
 		for m in gpu.memory() {
@@ -817,6 +819,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			action = overlay.draw(panel, r, output, {
 				{"terrain", &settings.terrain},
 				{"models", &settings.scatter},
+				{"grass", &settings.grass},
 				{"outdoors", &settings.outdoors},
 				{"shadows", &settings.shadows},
 				{"glare", &settings.glare},
@@ -895,6 +898,7 @@ main :: proc() {
 	settings.quality = o.quality
 	settings.memory_budget = int(o.gpu_budget * 1e6)
 	settings.ground_pages = o.ground_pages
+	settings.grass = o.blades
 	settings.frame_budget = o.budget
 	settings.lowest_scale = o.lowest_scale > 0 ? f32(clamp(o.lowest_scale, 0.35, 1)) : 0
 	if o.custom != "" {

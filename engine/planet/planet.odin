@@ -407,6 +407,12 @@ load :: proc(p: ^Planet) {
 	profile.counter("terrain tiles generated", f64(len(p.new_tiles)))
 }
 
+// Where the tile in a slot lies in the quadtree.
+tile_node :: proc(p: ^Planet, slot: int) -> Node { return p.tiles[slot].node }
+
+// Metres that the middle of its ground lies above the sphere.
+tile_middle :: proc(p: ^Planet, slot: int) -> f64 { return p.tiles[slot].bound_height }
+
 // The ground has changed around a place: tiles that touch it are made again, those that are in use first.
 // `differs` may leave out some of them, and so does `finest`: samples that are not finer than those of a tile change nothing in it.
 refresh :: proc(p: ^Planet, dir: [3]f64, radius: f64, data: rawptr = nil, differs: proc(data: rawptr, dir: [3]f64, half_diag: f64) -> bool = nil, finest := math.INF_F64, calm := false) {

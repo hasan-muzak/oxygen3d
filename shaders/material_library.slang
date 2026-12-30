@@ -27,6 +27,7 @@ struct Material_In {
     float4 own;
     float3 color, wind;
     float  distance, height, random, time;
+    float  gust;         // how strong the wind blows here against its mean; 1 in materials that do not bend
     float  noise;        // another for each pixel and frame
     float  sharper;      // pictures are read finer by this factor
     uint   first;        // register of the material
@@ -444,7 +445,7 @@ float curvature(Material_In m, float strength) {
 float3 wind_bend(Material_In m, float amount, float stiffness, float flutter) {
     float  speed = length(m.wind), y = max(m.rest.y, 0);
     if (speed < 0.01) return 0;
-    float  gust = 0.6 + 0.4 * sin(2 * PI * (dot(m.place, float3(3, 5, 2)) / 512 * 4 - 0.27 * m.time) + m.random * 6);
+    float  gust = m.gust;
     float  lean = min(speed * speed, 400) * gust * 0.002 * pow(y, max(stiffness, 0.5));
     float  a = 2 * PI * (1.3 * m.time + m.random + dot(m.rest, float3(0.9, 0.7, 1.1)));
     float3 shake = float3(sin(a), cos(a * 2 + 1), sin(a + 2)) * 0.012 * min(speed * gust * 0.2, 2) * y * flutter;

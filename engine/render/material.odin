@@ -64,6 +64,18 @@ Material :: struct {
 	sizes:   [MAX_LAYERS]f64,
 	fresh:   bool, // smaller copies of the textures are still missing
 	pages:   ^Textures, // instead of `colors` and `details`; may be nil
+	grass:   [MAX_LAYERS]Grass_Kind, // what grows on each layer; no blades for nothing
+	grows:   bool, // something does
+}
+
+// Grass that grows on a layer.
+Grass_Rule :: struct {
+	blades:    f32,    // on a square metre
+	height:    [2]f32, // metres
+	width:     f32,    // metres
+	tip, root: [3]f32, // colours
+	dry:       f32,    // share of straw, 0 to 1
+	stiff:     f32,    // against the wind; 1 as usual
 }
 
 // `problem` is empty on success and lives in the temporary allocator. With `pages` only what is seen of the textures lies in
@@ -76,6 +88,7 @@ load_material :: proc(path: string, pages: ^Textures = nil) -> (m: Material, pro
 			size:   f64,
 			tint:   Maybe([3]f32),
 			bump:   Maybe(f32),
+			grass:  Maybe(Grass_Rule),
 			soft:   Maybe(f32), // 0.02 for stones that stick out with hard edges, 0.25 as usual, 1 for snow or sand that blows over
 		},
 		rules: []struct {
@@ -114,6 +127,17 @@ load_material :: proc(path: string, pages: ^Textures = nil) -> (m: Material, pro
 		rules[i].ramps[11] = {f32(len(file.rules)), 0}
 	}
 
+	for layer, i in file.layers do if g, there := layer.grass.?; there {
+		if !(g.blades > 0) || g.blades > 2000 || !(g.height[0] > 0) || g.height[1] < g.height[0] || g.height[1] > 1.4 || !(g.width > 0) || g.width > 0.05 {
+			return {}, fmt.tprintf("%s: the grass of \"%s\" needs 1 to 2000 blades, a height from low to high up to 1.4 m and a width up to 0.05 m", path, layer.name)
+		}
+		m.grass[i] = {
+			shape = {g.blades, g.height[0], g.height[1], g.width},
+			tip   = {g.tip.r, g.tip.g, g.tip.b, clamp(g.dry, 0, 1)},
+			root  = {g.root.r, g.root.g, g.root.b, g.stiff > 0 ? g.stiff : 1},
+		}
+		m.grows = true
+	}
 	for layer in file.layers do if layer.size <= 0 do return {}, fmt.tprintf("%s: \"%s\" needs a size in metres", path, layer.name)
 	if pages != nil {
 		folders: [MAX_LAYERS]string

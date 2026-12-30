@@ -1,8 +1,11 @@
 {
 	"layers": [
-		{"name": "meadow",    "size": 2.5, "tint": [0.22, 0.38, 0.24]},
-		{"name": "dry_grass", "size": 7.0, "tint": [0.75, 0.78, 0.90]},
-		{"name": "forest",    "size": 3.0, "tint": [0.26, 0.38, 0.36]},
+		{"name": "meadow",    "size": 2.5, "tint": [0.22, 0.38, 0.24],
+			"grass": {"blades": 320, "height": [0.12, 0.42], "width": 0.006, "tip": [0.115, 0.185, 0.040], "root": [0.030, 0.052, 0.012], "dry": 0.15}},
+		{"name": "dry_grass", "size": 7.0, "tint": [0.75, 0.78, 0.90],
+			"grass": {"blades": 200, "height": [0.20, 0.62], "width": 0.005, "tip": [0.250, 0.215, 0.090], "root": [0.075, 0.070, 0.028], "dry": 0.7, "stiff": 1.4}},
+		{"name": "forest",    "size": 3.0, "tint": [0.26, 0.38, 0.36],
+			"grass": {"blades": 45, "height": [0.08, 0.28], "width": 0.007, "tip": [0.070, 0.120, 0.028], "root": [0.020, 0.036, 0.010], "dry": 0.1}},
 		{"name": "scree",     "size": 4.0, "tint": [0.66, 0.62, 0.54]},
 		{"name": "rock",      "size": 5.0, "tint": [0.74, 0.80, 0.84]},
 		{"name": "sand",      "size": 9.0, "tint": [1.10, 1.05, 0.95], "soft": 0.5},
