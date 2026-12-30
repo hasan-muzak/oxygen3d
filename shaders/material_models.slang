@@ -4,7 +4,7 @@
 #define OXYGEN_MATERIAL_MODELS
 
 // Must match Model in engine/material/ir.odin.
-static const uint STANDARD_MODEL = 0, LEAF_MODEL = 1, COAT_MODEL = 2, STRETCHED_MODEL = 3, CLOTH_MODEL = 4, SUBSURFACE_MODEL = 5, UNLIT_MODEL = 6;
+static const uint STANDARD_MODEL = 0, LEAF_MODEL = 1, COAT_MODEL = 2, STRETCHED_MODEL = 3, CLOTH_MODEL = 4, SUBSURFACE_MODEL = 5, UNLIT_MODEL = 6, GLASS_MODEL = 7;
 
 // What the third and fourth target of the scene hold.
 struct Special {

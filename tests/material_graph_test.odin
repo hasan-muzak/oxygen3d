@@ -99,6 +99,23 @@ the_same_is_worked_out_once :: proc(t: ^testing.T) {
 	testing.expectf(t, strings.count(code, "noise(") == 1, "%s", code)
 }
 
+// Two colours in pins that take any type are colours, also after they were written to a file.
+@(test)
+numbers_keep_their_count :: proc(t: ^testing.T) {
+	TEXT :: `{version: 1, nodes: [
+		{name: "r", kind: "Random", at: [0, 0]},
+		{name: "mix", kind: "Lerp", at: [0, 0], in: {A: [0.1, 0.2, 0.3], B: [0.4, 0.5, 0.6], Share: "r.Out"}},
+		{name: "out", kind: "Output", at: [0, 0], in: {Base_Color: "mix.Out"}},
+	]}`
+	code := code_of(t, TEXT)
+	testing.expectf(t, strings.contains(code, "float3(0.1, 0.2, 0.3)") && strings.contains(code, "float3(0.4, 0.5, 0.6)"), "%s", code)
+	l: material.Library
+	defer material.destroy_library(&l)
+	g := parse(t, &l, TEXT)
+	defer material.destroy_graph(g)
+	testing.expect_value(t, code_of(t, material.write_graph(g, context.temp_allocator)), code)
+}
+
 @(test)
 mistakes_in_graphs_are_told :: proc(t: ^testing.T) {
 	circle := problem_of(t, `{version: 1, nodes: [
@@ -272,5 +289,54 @@ fuzz_never_gives_more_than_it_gets :: proc(t: ^testing.T) {
 		sum *= math.TAU / (N * N)
 		all_ := sum / max(1, share(r, nv) * 1.12)
 		testing.expectf(t, all_ <= 1.03, "roughness %.2f, angle %.2f: %.3f", r, nv, all_)
+	}
+}
+
+// Every material that comes with the engine is understood, and compiles for every way to draw it.
+@(test)
+all_materials_compile :: proc(t: ^testing.T) {
+	c: material.Compiler
+	testing.expect_value(t, material.start_compiler(&c, "shaders", "build/materials", 4), "")
+	defer material.stop_compiler(&c)
+	set: material.Set
+	defer material.destroy_set(&set)
+	testing.expect_value(t, material.open_set(&set, "assets/materials"), "")
+	files, err := os.read_all_directory_by_path("assets/materials", context.temp_allocator)
+	testing.expect(t, err == nil)
+	names := make(map[material.Key]string, context.temp_allocator)
+	for f in files {
+		if !strings.has_suffix(f.name, ".json") || f.name == "shared.json" do continue
+		name := f.name[:len(f.name) - 5]
+		number, problem := material.need_material(&set, name)
+		if problem != "" {
+			testing.expectf(t, false, "%s", problem)
+			continue
+		}
+		g := set.materials[material.master_of(&set, number)].graph
+		m, problems := material.compile_graph(g, set.shared[:], material.all_switches(&set, number))
+		defer material.destroy_compiled(&m)
+		for p in problems do testing.expectf(t, false, "%s: %s: %s", name, p.node >= 0 ? g.nodes[p.node].name : "", p.text)
+		if len(problems) > 0 do continue
+		for change in set.materials[number].changes {
+			known := false
+			for p in m.parameters do known ||= p.name == change.name
+			testing.expectf(t, known, "%s changes \"%s\", which the graph does not use", name, change.name)
+		}
+		for level in material.Level do for pass in material.Pass {
+			if !material.needs_shader(&m, pass) do continue
+			text, first := material.shader_text(&m, level, pass)
+			names[material.submit(&c, text, first_line = first)] = name
+			delete(text)
+		}
+	}
+	for done := 0; done < len(names); {
+		job, ok := material.take(&c)
+		if !ok {
+			time.sleep(2 * time.Millisecond)
+			continue
+		}
+		done += 1
+		testing.expectf(t, job.state == .Done, "%s: %s", names[job.key], job.log)
+		material.destroy_job(job)
 	}
 }

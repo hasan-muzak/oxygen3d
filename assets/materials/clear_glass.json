@@ -1,0 +1,10 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Color", "kind": "Color_Parameter", "at": [0, 0], "in": {"Value": [0.93, 0.97, 0.95]}},
+		{"name": "Roughness", "kind": "Number_Parameter", "at": [0, 112], "set": {"Low": "0", "High": "1"}, "in": {"Value": 0.02}},
+		{"name": "specular_from_index_1", "kind": "Specular_From_Index", "at": [0, 224], "in": {"Index": 1.5}},
+		{"name": "Thickness", "kind": "Number_Parameter", "at": [0, 336], "set": {"Low": "0", "High": "4"}, "in": {"Value": 1}},
+		{"name": "out", "kind": "Output", "at": [230, 0], "set": {"Model": "Glass"}, "in": {"Base_Color": "Color.Out", "Roughness": "Roughness.Out", "Specular": "specular_from_index_1.Out", "Thickness": "Thickness.Out"}}
+	]
+}

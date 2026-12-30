@@ -1,0 +1,15 @@
+{
+	"version": 1,
+	"parent": "rocky_cliff",
+	"parameters": {
+		"Snow": [
+			1,
+			0,
+			0,
+			0
+		]
+	},
+	"switches": {
+		"Snowy": true
+	}
+}

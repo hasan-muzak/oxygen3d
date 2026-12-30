@@ -183,7 +183,7 @@ BOX_SETTINGS :: []Setting{{name = "Space", kind = .Choice, usual = "Object", cho
 DEFS := [?]Def {
 	// ---- what comes out
 	{kind = "Output", group = "Output", help = "What the material is. Whatever does not lead here costs nothing.", outputs = {},
-		settings = {{name = "Model", kind = .Choice, usual = "Standard", choices = {"Standard", "Leaf", "Clear_Coat", "Anisotropic", "Cloth", "Subsurface", "Unlit"}}, {name = "Cutoff", kind = .Number, usual = "0.5", high = 1}, {name = "Thin", kind = .Flag, usual = "false"}}},
+		settings = {{name = "Model", kind = .Choice, usual = "Standard", choices = {"Standard", "Leaf", "Clear_Coat", "Anisotropic", "Cloth", "Subsurface", "Unlit", "Glass"}}, {name = "Cutoff", kind = .Number, usual = "0.5", high = 1}, {name = "Thin", kind = .Flag, usual = "false"}}},
 	{kind = "Surface", group = "Surface", help = "A whole surface in one connection, for mixing", outputs = {{name = "Surface", type = .Surface}}, build = build_make_surface},
 	{kind = "Split_Surface", group = "Surface", help = "The properties of a surface", inputs = {{name = "Surface", type = .Surface}}, build = build_split_surface},
 	{kind = "Mix_Surfaces", group = "Surface", help = "Everything of A where Share is 0, of B where it is 1", inputs = {{name = "A", type = .Surface}, {name = "B", type = .Surface}, {name = "Share", type = .Number, usual = 0.5, help = "0 to 1"}}, outputs = {{name = "Surface", type = .Surface}, {name = "Share", type = .Number}}, build = build_mix_surfaces,

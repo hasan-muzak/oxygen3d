@@ -72,6 +72,8 @@ Options :: struct {
 	crowd_count:   int    `usage:"With --crowd, how many (default 100000)."`,
 	crowd_steps:   Crowd_Steps `usage:"With --crowd, how much is done in the new way: All (default), Bodies, CPU, Frustum, Levels or Occlusion."`,
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
+	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
+	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
 	mirrors:       int    `usage:"Put this many mirrors in front of the camera, the first of them lying like a pond."`,
 	probes:        int    `usage:"Put this many probes for reflections in front of the camera, with a shiny ball in each."`,
 	mirror_scale:  f64    `usage:"Resolution of what is seen in mirrors, relative to the picture inside (default 0.5)."`,
@@ -403,7 +405,12 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		render.render(r, view, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
+		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 do continue
 		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) && render.crowd_pending(r) == 0 do break
+	}
+	if m := r.settings.materials; m != nil {
+		for g in m.groups do if g.problem != "" do fmt.eprintfln("%s: %s", m.set.materials[g.master].name, g.problem)
+		for p in m.pictures do if p.problem != "" do fmt.eprintln(p.problem)
 	}
 	r.debug = show
 	if show != .None do for _ in 0 ..< 40 {
@@ -733,6 +740,8 @@ main :: proc() {
 		o.width, o.height = size.x, size.y
 	}
 
+	if o.scene != .None && o.altitude == 0 && o.at == "" do o.altitude = o.scene == .Vegetation ? 2.4 : 5.5
+	if o.scene != .None && o.pitch == 0 && o.at == "" do o.pitch = o.scene == .Vegetation ? -4 : 1
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
 	settings.procedural = !o.only_map && o.world == ""
@@ -860,6 +869,14 @@ main :: proc() {
 		crowds_start(&crowds, o.crowd, o.crowd_count, &first, &start, o.crowd_steps == .Bodies)
 		if o.crowd_steps != .Bodies do settings.crowd = &crowds.crowd
 		else if settings.things == nil do settings.things = &crowds.things
+	}
+	scenes: Scenes
+	if o.scene != .None {
+		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain); problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		settings.things, settings.materials = &scenes.things, &scenes.materials
 	}
 	if !render.init(r, settings, env, anchor) do os.exit(1)
 	crowds_look(r, o.crowd_steps)

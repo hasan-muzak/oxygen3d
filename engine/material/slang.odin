@@ -17,6 +17,7 @@ Pass :: enum u8 {
 	Moving,  // the same, and writes how it moved
 	Side,    // for mirrors and probes
 	Shadow,
+	Glass,   // over the finished light; only for the model of that name
 	Preview, // lit in one go, for the editor
 }
 
@@ -110,7 +111,7 @@ compile_graph :: proc(g: ^Graph, shared: []Parameter = nil, switches: map[string
 		c.moves ||= !still
 		c.masked ||= !solid
 		usual, fixed := is_constant(b, s[.Specular])
-		c.special ||= c.model not_in bit_set[Model]{.Standard, .Leaf} || !fixed || usual.x != 0.5 || !all_are(b, s[.Emissive], 0)
+		c.special ||= c.model != .Glass && (c.model not_in bit_set[Model]{.Standard, .Leaf} || !fixed || usual.x != 0.5 || !all_are(b, s[.Emissive], 0))
 	}
 	for level in Level do c.code[level] = generate(builders[level], c.model, moved[level][.World_Offset], seen[level])
 	return
@@ -164,7 +165,9 @@ matters :: proc(m: Model, a: Attribute) -> bool {
 	case .Clear_Coat, .Clear_Coat_Roughness:  return m == .Clear_Coat
 	case .Anisotropy, .Anisotropy_Angle:      return m == .Anisotropic
 	case .Sheen_Color, .Sheen_Roughness:      return m == .Cloth
-	case .Subsurface_Color, .Thickness:       return m == .Subsurface
+	case .Subsurface_Color:                   return m == .Subsurface
+	case .Thickness:                          return m == .Subsurface || m == .Glass
+	case .Metallic, .Occlusion:               return m != .Glass && m != .Unlit
 	case .Opacity, .Emissive:                 return true
 	}
 	return m != .Unlit
@@ -357,6 +360,8 @@ expression :: proc(b: ^Builder, w: ^Writer, v: Value) -> string {
 
 // Whether a pass needs a shader of the material. Shadows of a whole and stiff one do not.
 needs_shader :: proc(c: ^Compiled, pass: Pass) -> bool {
+	if c.model == .Glass do return pass == .Glass || pass == .Preview
+	if pass == .Glass do return false
 	return pass != .Shadow || c.masked || c.moves
 }
 
@@ -369,8 +374,8 @@ shader_text :: proc(c: ^Compiled, level: Level, pass: Pass) -> (text: string, fi
 	special := c.special && (pass == .Solid || pass == .Moving)
 	fmt.sbprintf(&b, "// Made by engine/material; do not edit.\n#define MATERIAL 1\n#define MASKED %d\n#define BENDS %d\n#define MODEL %d\n#define THIN %d\n#define SPECIAL %d\n",
 		int(c.masked), int(c.moves), int(c.model), int(c.thin), int(special))
-	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n",
-		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview))
+	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n#define GLASS %d\n",
+		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview), int(pass == .Glass))
 	fmt.sbprintf(&b, "static const float CUTOFF = %s;\n", number_text(c.cutoff))
 	// First the one that declares what is bound, since the order of that counts.
 	strings.write_string(&b, "#include \"things.slang\"\n")

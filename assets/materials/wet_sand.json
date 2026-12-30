@@ -1,0 +1,12 @@
+{
+	"version": 1,
+	"parent": "sandy_beach",
+	"parameters": {
+		"Wet": [
+			0.35,
+			0,
+			0,
+			0
+		]
+	}
+}

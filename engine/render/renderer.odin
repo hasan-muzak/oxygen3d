@@ -497,6 +497,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		gpu.end_compute()
 	}
 	lighting_draw(r, frame, air, shadows, camera.position)
+	if with_things(r.settings) && r.settings.materials != nil && r.settings.outdoors && r.debug == .None do things_draw_glass(r, frame)
 	if r.settings.weather && r.debug == .None do lightning_draw(&r.lightning, r, frame, camera.position)
 
 	picture := r.scene

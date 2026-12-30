@@ -123,6 +123,8 @@ Thing_Run :: struct {
 Things_Draw :: struct {
 	solid, shadow: gpu.Render_Pipeline,
 	view, sun:     Thing_List, // of this frame
+	glass:         Thing_List,
+	behind:        gpu.Texture, // the picture before the glass; only once there was some
 	cascade:       Cascade, // the shadow map of the things
 	shown, casting: int,
 }
@@ -241,6 +243,7 @@ things_pipelines :: proc(d: ^Things_Draw, s: Settings) -> bool {
 things_destroy :: proc(d: ^Things_Draw) {
 	gpu.destroy_render_pipeline(&d.solid)
 	gpu.destroy_render_pipeline(&d.shadow)
+	gpu.destroy_texture(&d.behind)
 	d^ = {}
 }
 
@@ -289,6 +292,7 @@ things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f
 	profile.zone("things")
 	seen := make([dynamic]Seen_Body, context.temp_allocator)
 	casting := make([dynamic]Seen_Body, context.temp_allocator)
+	glass := make([dynamic]Seen_Glass, context.temp_allocator)
 	rf := &r.reflections
 	beside: [len(rf.views)][dynamic]Seen_Body
 	for &b in beside do b.allocator = context.temp_allocator
@@ -307,29 +311,41 @@ things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f
 		for plane in planes do if linalg.dot(plane, at) < -radius do inside = false
 		if inside {
 			shader, level := body_shader(mats, &b, radius, far, r.look_scale, r.temporal.moving ? .Moving : .Solid)
-			append(&seen, Seen_Body{b.mesh, i, shader, level})
+			if shader > 0 && is_glass(mats, shader) do append(&glass, Seen_Glass{{b.mesh, i, shader, level}, far})
+			else if shader != GONE do append(&seen, Seen_Body{b.mesh, i, shader, level})
 		}
 		views: for &v, k in rf.views[:rf.view_count] {
 			if v.probe && b.no_probe do continue
 			from := center - v.eye
 			for plane in v.planes do if linalg.dot(plane.xyz, from) + plane.w < -radius do continue views
 			shader, level := body_shader(mats, &b, radius, linalg.length(from), r.look_scale, .Side)
-			append(&beside[k], Seen_Body{b.mesh, i, shader, level})
+			if shader != GONE do append(&beside[k], Seen_Body{b.mesh, i, shader, level})
 		}
 		if with_shadows && !b.no_shadow {
 			q := center - d.cascade.center
 			x, y, z := linalg.dot(q, d.cascade.right), linalg.dot(q, d.cascade.up), linalg.dot(q, sun)
 			if abs(x) < d.cascade.radius + radius && abs(y) < d.cascade.radius + radius && z < towards && z > -behind {
 				shader, level := body_shader(mats, &b, radius, far, r.look_scale, .Shadow)
-				append(&casting, Seen_Body{b.mesh, i, shader, level})
+				if shader != GONE do append(&casting, Seen_Body{b.mesh, i, shader, level})
 			}
 		}
 	}
 	d.shown, d.casting = min(len(seen), MAX_DRAWN), min(len(casting), MAX_DRAWN)
 	profile.counter("things", f64(d.shown))
 	fill_list(r, &d.view, seen[:d.shown], camera, eye_before)
+	// From far to near, each over the ones behind it.
+	slice.sort_by(glass[:], proc(a, b: Seen_Glass) -> bool { return a.far > b.far })
+	panes := make([]Seen_Body, min(len(glass), MAX_DRAWN), context.temp_allocator)
+	for &p, i in panes do p = glass[len(glass) - len(panes) + i].body
+	fill_list(r, &d.glass, panes, camera, eye_before, sorted = true)
 	fill_list(r, &d.sun, casting[:d.casting], camera, eye_before)
 	for &v, k in rf.views[:rf.view_count] do fill_list(r, &v.things, beside[k][:min(len(beside[k]), MAX_DRAWN)], camera, eye_before)
+}
+
+@(private)
+Seen_Glass :: struct {
+	body: Seen_Body,
+	far:  f64,
 }
 
 @(private)
@@ -339,13 +355,13 @@ Seen_Body :: struct {
 }
 
 @(private)
-fill_list :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen_Body, camera, eye_before: [3]f64) {
+fill_list :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen_Body, camera, eye_before: [3]f64, sorted := false) {
 	clear(&list.runs)
 	if len(chosen) == 0 do return
 	t := r.settings.things
 	bones := make([dynamic]Bone, context.temp_allocator)
 	append(&bones, Bone{})
-	slice.sort_by(chosen, proc(a, b: Seen_Body) -> bool { 
+	if !sorted do slice.sort_by(chosen, proc(a, b: Seen_Body) -> bool { 
 		if a.shader != b.shader do return a.shader < b.shader
 		if a.level != b.level do return a.level < b.level
 		return a.mesh != b.mesh ? a.mesh < b.mesh : a.body < b.body
@@ -397,6 +413,33 @@ things_remember :: proc(r: ^Renderer) {
 		b.jumped = false
 	}
 	for &m in t.meshes do m.before, m.changed, m.replaced = m.now, false, false
+}
+
+// Glass, over the finished light. It sees what the picture showed before it, so not other glass.
+@(private)
+things_draw_glass :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
+	d, t, mats := &r.things, r.settings.things, r.settings.materials
+	if len(d.glass.runs) == 0 do return
+	w, h := r.scene.desc.width, r.scene.desc.height
+	if d.behind.desc.width != w || d.behind.desc.height != h {
+		gpu.destroy_texture(&d.behind)
+		d.behind = gpu.create_texture({label = "behind glass", width = w, height = h, format = .RGBA16F, usage = {.Sampled, .Target}, mips = true})
+	}
+	gpu.copy_layers(r.scene, d.behind, 1)
+	gpu.generate_mips(d.behind)
+	gpu.begin_render("glass", r.scene, r.depth, keep = 1)
+	for run in d.glass.runs {
+		m := &t.meshes[run.mesh]
+		bodies := d.glass.bodies
+		bodies.offset += run.first * size_of(Body_Constants)
+		pipe := &mats.pipes[mats.groups[run.shader - 1].shown.keys[run.level][.Glass]]
+		gpu.draw_indexed_u32(pipe.pipeline, {
+			buffers  = {frame, {buffer = m.vertices[m.now]}, d.glass.bones, bodies, {buffer = mats.buffers[mats.now]}, mats.world, {buffer = r.exposure.state}},
+			textures = {mats.textures, d.behind, r.sky_light.mirror},
+			samplers = {r.tiling, r.sampler},
+		}, m.indices, m.count, run.count)
+	}
+	gpu.end_render()
 }
 
 @(private)

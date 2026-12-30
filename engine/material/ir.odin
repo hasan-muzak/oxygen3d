@@ -98,6 +98,7 @@ Model :: enum u8 {
 	Cloth,
 	Subsurface,
 	Unlit,
+	Glass, // drawn after everything else is lit, over what is behind it
 }
 
 // The two versions of a shader: `Far` leaves out what cannot be seen from there.
@@ -536,7 +537,12 @@ get_pin :: proc(b: ^Builder, n: ^Node, pin: Pin, index: int) -> Id {
 	}
 	if !p.given && pin.source != .None do return convert(b, input(b, pin.source), pin.type)
 	if pin.type == .Look do return call(b, "look_flat", input(b, .UV))
-	return constant(b, pin.type == .None ? .Number : pin.type, p.given ? p.value : pin.usual)
+	type := pin.type
+	if type == .None {
+		types := [5]Type{.Number, .Number, .Vec2, .Vec3, .Vec4}
+		type = p.given ? types[clamp(p.count, 0, 4)] : .Number
+	}
+	return constant(b, type, p.given ? p.value : pin.usual)
 }
 
 get :: proc(b: ^Builder, n: ^Node, name: string) -> Id {

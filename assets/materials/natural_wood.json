@@ -1,0 +1,14 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Rings", "kind": "Number_Parameter", "at": [0, 0], "set": {"Low": "5", "High": "120"}, "in": {"Value": 38}},
+		{"name": "wood", "kind": "Function", "at": [230, 0], "set": {"File": "wood"}, "in": {"Rings": "Rings.Out", "Rough": 0.68}},
+		{"name": "Light", "kind": "Color_Parameter", "at": [0, 112], "in": {"Value": [0.5, 0.31, 0.16]}},
+		{"name": "Dark", "kind": "Color_Parameter", "at": [0, 224], "in": {"Value": [0.23, 0.115, 0.05]}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [460, 0], "in": {"A": "Light.Out", "B": "Dark.Out", "Share": "wood.Dark"}},
+		{"name": "lerp_2", "kind": "Lerp", "at": [460, 138], "in": {"A": 0.8, "B": 1.2, "Share": "wood.Broad"}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [690, 0], "in": {"A": "lerp_1.Out", "B": "lerp_2.Out"}},
+		{"name": "bump_from_height_1", "kind": "Bump_From_Height", "at": [460, 276], "in": {"Height": "wood.Height", "Strength": 1}},
+		{"name": "out", "kind": "Output", "at": [920, 0], "set": {"Model": "Standard"}, "in": {"Base_Color": "multiply_1.Out", "Roughness": "wood.Roughness", "Normal": "bump_from_height_1.Bump"}}
+	]
+}

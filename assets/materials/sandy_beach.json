@@ -1,0 +1,24 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "Wet", "kind": "Number_Parameter", "at": [0, 0], "set": {"Low": "0", "High": "1"}, "in": {"Value": 0}},
+		{"name": "Size", "kind": "Number_Parameter", "at": [0, 112], "set": {"Low": "0.2", "High": "8"}, "in": {"Value": 2}},
+		{"name": "Tint", "kind": "Color_Parameter", "at": [0, 224], "in": {"Value": [1.15, 1.06, 0.95]}},
+		{"name": "box_look_1", "kind": "Box_Look", "at": [230, 0], "set": {"Way": "Hexagons", "Space": "Object"}, "in": {"Size": "Size.Out"}},
+		{"name": "pictures_1", "kind": "Pictures", "at": [460, 0], "set": {"Folder": "assets/ground/sand"}, "in": {"Look": "box_look_1.Look", "Bump": 1}},
+		{"name": "noise_1", "kind": "Noise", "at": [0, 336], "set": {"Octaves": "3"}, "in": {"Scale": 0.35}},
+		{"name": "multiply_1", "kind": "Multiply", "at": [690, 0], "in": {"A": "pictures_1.Color", "B": "Tint.Out"}},
+		{"name": "lerp_1", "kind": "Lerp", "at": [230, 112], "in": {"A": 0.82, "B": 1.18, "Share": "noise_1.Out"}},
+		{"name": "multiply_2", "kind": "Multiply", "at": [920, 0], "in": {"A": "multiply_1.Out", "B": "lerp_1.Out"}},
+		{"name": "maximum_1", "kind": "Maximum", "at": [230, 250], "in": {"A": "Wet.Out", "B": 0}},
+		{"name": "multiply_3", "kind": "Multiply", "at": [230, 362], "in": {"A": "Wet.Out", "B": 1.15}},
+		{"name": "subtract_1", "kind": "Subtract", "at": [690, 112], "in": {"A": "multiply_3.Out", "B": "pictures_1.Height"}},
+		{"name": "smoothstep_1", "kind": "Smoothstep", "at": [920, 112], "in": {"From": 0.0, "To": 0.35, "A": "subtract_1.Out"}},
+		{"name": "wet", "kind": "Function", "at": [1150, 0], "set": {"File": "wet"}, "in": {"Color": "multiply_2.Out", "Roughness": "pictures_1.Roughness", "Wet": "Wet.Out"}},
+		{"name": "lerp_2", "kind": "Lerp", "at": [1380, 0], "in": {"A": "wet.Wet_Roughness", "B": 0.04, "Share": "smoothstep_1.Out"}},
+		{"name": "lerp_3", "kind": "Lerp", "at": [1150, 138], "in": {"A": 1, "B": 0.04, "Share": "smoothstep_1.Out"}},
+		{"name": "multiply_4", "kind": "Multiply", "at": [1380, 138], "in": {"A": "pictures_1.Bump", "B": "lerp_3.Out"}},
+		{"name": "lerp_4", "kind": "Lerp", "at": [1150, 276], "in": {"A": "pictures_1.Occlusion", "B": 1, "Share": "smoothstep_1.Out"}},
+		{"name": "out", "kind": "Output", "at": [1610, 0], "in": {"Base_Color": "wet.Wet_Color", "Roughness": "lerp_2.Out", "Normal": "multiply_4.Out", "Occlusion": "lerp_4.Out", "Height": "pictures_1.Height"}}
+	]
+}

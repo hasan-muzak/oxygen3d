@@ -224,6 +224,7 @@ pass_desc :: proc(c: ^material.Compiled, pass: material.Pass) -> (d: gpu.Render_
 	case .Shadow:
 		d.color, d.depth_clamp = .None, true
 		if !c.masked do d.fragment = ""
+	case .Glass:   d.color, d.depth_write = .RGBA16F, false
 	case .Preview: d.color = .BGRA8
 	}
 	return
@@ -242,6 +243,7 @@ finish_pipe :: proc(data: rawptr, job: ^material.Job) -> (result: rawptr, proble
 	if has(job, "#define SIDE 1\n") do pass = .Side
 	if has(job, "#define SHADOW 1\n") do pass = .Shadow
 	if has(job, "#define PREVIEW 1\n") do pass = .Preview
+	if has(job, "#define GLASS 1\n") do pass = .Glass
 	desc, formats := pass_desc(&c, pass)
 	desc.more_colors = formats[:]
 	p, wrong := gpu.create_render_pipeline_from(job.path, desc)
@@ -359,7 +361,7 @@ swap_versions :: proc(m: ^Materials) {
 	for &g in m.groups {
 		if g.next == nil do continue
 		ready, failed := true, false
-		check: for level in material.Level do for pass in material.Pass do if g.used[level][pass] && (pass != .Shadow || material.needs_shader(&g.next.compiled, pass)) {
+		check: for level in material.Level do for pass in material.Pass do if g.used[level][pass] && material.needs_shader(&g.next.compiled, pass) {
 			p := pipe_of(m, g.next, level, pass)
 			if p == nil || !p.done do ready = false
 			else if p.problem != "" {
@@ -693,7 +695,7 @@ materials_frame :: proc(m: ^Materials, r: ^Renderer, sun_height: f64) {
 		// Stay with the old shader until the new one is there.
 		ready := true
 		g := &m.groups[s.wanted]
-		if s.group >= 0 do for level in material.Level do for pass in material.Pass do if g.used[level][pass] && (pass != .Shadow || material.needs_shader(&g.shown.compiled, pass)) {
+		if s.group >= 0 do for level in material.Level do for pass in material.Pass do if g.used[level][pass] && material.needs_shader(&g.shown.compiled, pass) {
 			p := pipe_of(m, g.shown, level, pass)
 			if p == nil || !p.done do ready = false
 		}
@@ -729,6 +731,15 @@ materials_frame :: proc(m: ^Materials, r: ^Renderer, sun_height: f64) {
 	m.world = gpu.upload(&k)
 }
 
+// For bodies that a pass leaves out.
+@(private)
+GONE :: -1
+
+@(private)
+is_glass :: proc(m: ^Materials, shader: int) -> bool {
+	return shader > 0 && m.groups[shader - 1].shown.model == .Glass
+}
+
 // How a body is drawn in one pass: the number of its group plus one, or 0 for the plain colour.
 @(private)
 body_shader :: proc(m: ^Materials, b: ^Body, radius, distance, look_scale: f64, pass: material.Pass) -> (shader: int, level: material.Level) {
@@ -737,6 +748,12 @@ body_shader :: proc(m: ^Materials, b: ^Body, radius, distance, look_scale: f64, 
 	if s.group < 0 do return
 	g := &m.groups[s.group]
 	if g.shown == nil do return
+	pass := pass
+	if g.shown.model == .Glass {
+		// It throws no shadow and is not seen in mirrors.
+		if pass != .Solid && pass != .Moving do return GONE, .Near
+		pass = .Glass
+	}
 	small := pass == .Side || pass == .Shadow || radius * look_scale / max(distance, 1e-3) < f64(g.far_size)
 	level = small ? .Far : .Near
 	if !material.needs_shader(&g.shown.compiled, pass) do return 0, .Near
@@ -747,7 +764,7 @@ body_shader :: proc(m: ^Materials, b: ^Body, radius, distance, look_scale: f64, 
 		// The other one is better than none.
 		level = level == .Far ? .Near : .Far
 		if q := g.shown; q.asked[level][pass] do if o := pipe_of(m, q, level, pass); o != nil && o.pipeline.native != nil do return s.group + 1, level
-		return 0, .Near
+		return pass == .Glass ? GONE : 0, .Near
 	}
 	return s.group + 1, level
 }

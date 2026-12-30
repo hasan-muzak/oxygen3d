@@ -38,6 +38,7 @@ Input :: struct {
 	from:  int, // node, or -1
 	pin:   int, // its output
 	given: bool, // `value` counts
+	count: int, // numbers in it; a pin that takes any type gets its own from that
 	value: [4]f32,
 }
 
@@ -322,7 +323,8 @@ read_graph :: proc(l: ^Library, top: json.Object, path: string) -> (g: ^Graph, p
 			} else {
 				ok: bool
 				if to.value, ok = read_numbers(v); !ok do return g, fmt.tprintf("%s: the input \"%s\" of \"%s\" needs numbers or the name of a node", path, key, n.name)
-				to.given = true
+				to.given, to.count = true, 1
+				if list, is_list := v.(json.Array); is_list do to.count = len(list)
 			}
 		}
 	}
@@ -386,7 +388,7 @@ write_graph :: proc(g: ^Graph, allocator := context.allocator) -> string {
 				if outs := outputs_of(from); len(outs) > 1 do fmt.sbprintf(&b, "\"%s.%s\"", from.name, outs[p.pin].name)
 				else do fmt.sbprintf(&b, "%q", from.name)
 			} else {
-				count := max(size_of_type(pins[k].type), 1)
+				count := pins[k].type == .None ? clamp(p.count, 1, 4) : max(size_of_type(pins[k].type), 1)
 				if count == 1 do fmt.sbprintf(&b, "%v", p.value.x)
 				else {
 					strings.write_byte(&b, '[')

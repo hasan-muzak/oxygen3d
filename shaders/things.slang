@@ -5,15 +5,16 @@
 //   MASKED   material_opacity: parts are not there      BENDS    material_offset: its points move by themselves
 //   MODEL    see material_models.slang                  THIN     without thickness
 //   SPECIAL  writes two more targets
-//   PREVIEW  lit in one go, for the editor
+//   PREVIEW  lit in one go, for the editor              GLASS    over the finished light
 #ifndef MATERIAL
 #define MATERIAL 0
 #define MASKED 0
 #define BENDS 0
 #define SPECIAL 0
 #define PREVIEW 0
+#define GLASS 0
 #endif
-#if PREVIEW || SPECIAL
+#if PREVIEW || SPECIAL || GLASS
 #define MODELS 1
 #endif
 #include "things_common.slang"
@@ -70,6 +71,12 @@ StructuredBuffer<float4>       numbers;  // parameters of all materials; the fir
 ConstantBuffer<Material_World> world;
 Texture2DArray<float4>         pictures;
 SamplerState                   tiling;
+#if GLASS
+Texture2D<float4>              behind;    // the lit picture without glass, with smaller copies
+Texture2DArray<float4>         sky;       // see sky_in_mirror
+SamplerState                   linear_clamp;
+StructuredBuffer<Exposure>     exposure;
+#endif
 #include "material_library.slang"
 #endif
 
@@ -268,7 +275,75 @@ Surface material_result(Material_In m, Material_Out o, Body b) {
 }
 #endif
 
-#if PREVIEW
+#if GLASS || PREVIEW && MODEL == 7
+// The way out of something solid, for a ray that enters where the normal is n. The far side is taken for what it would be
+// on a ball: exact there, and close on anything round.
+float3 through_glass(float3 d, float3 n, float index, out float inside) {
+#if THIN
+    inside = 0;
+    return d;
+#else
+    float3 t = refract(d, n, 1 / index);
+    inside = 2 * abs(dot(t, n));
+    float3 m = safe_normalize(n + t * inside), o = refract(t, -m, index);  // the ray comes from inside
+    return dot(o, o) < 0.5 ? reflect(t, m) : o;
+#endif
+}
+
+float index_of(float specular) { float r = sqrt(clamp(0.08 * specular, 0, 0.9)); return (1 + r) / (1 - r); }
+#endif
+
+#if GLASS
+[shader("fragment")]
+float4 fragment_main(Varyings i) : SV_Target0 {
+    Body   b = bodies[i.body];
+    float3 facing_ = cross(ddx(i.world), ddy(i.world)), n = safe_normalize(i.normal);
+#if !THIN
+    // No depth is written here, and the way through already counts the far side.
+    if (dot(n, i.world - frame.eye.xyz) > 0) discard;
+#endif
+    if (dot(facing_, i.world - frame.eye.xyz) > 0) facing_ = -facing_;
+    if (dot(n, facing_) < 0) n = -n;
+    Material_In m = material_pixel(i, b, n);
+#if MASKED
+    if (material_opacity(m) < CUTOFF) discard;
+#endif
+    Material_Out o = material_surface(m);
+    Surface s = material_result(m, o, b);
+    float3 d = -m.view;
+    float  inside, light = exposure[0].now;
+    float3 way = through_glass(d, s.normal, index_of(s.specular), inside);
+    // What lies there is taken from the picture, as if it were far away compared with the thing.
+    float4 seen = mul(frame.view_proj, float4(i.world + way * max(m.distance * 2, 10), 1));
+    float2 uv = seen.w > 0 ? seen.xy / seen.w * float2(0.5, -0.5) + 0.5 : float2(-1);
+    float2 room = min(uv, 1 - uv);
+    float  known = saturate(min(room.x, room.y) * 12);
+    float3 open = sky_in_mirror(sky, linear_clamp, way, s.roughness) * frame.sun_color.rgb * light, color = open;
+    if (known > 0) {
+        // Rough glass spreads the light over a cone: several looks, each into a copy that is as coarse as they are apart.
+        float  wide = s.roughness * s.roughness * 0.6, level = max(log2(wide * float(frame.size.y) * 0.35), 0), turn = m.noise * 2 * PI;
+        float2 shape = float2(float(frame.size.y) / float(frame.size.x), 1) * wide;
+        float3 sum = 0;
+        const int LOOKS = 6;
+        for (int k = 0; k < LOOKS; k++) {
+            float a = turn + float(k) * 2.399963, far = sqrt((float(k) + 0.5) / float(LOOKS));
+            sum += behind.SampleLevel(linear_clamp, uv + float2(cos(a), sin(a)) * far * shape, level).rgb;
+        }
+        color = lerp(open, sum / float(LOOKS), known);
+    }
+    // Beer and Lambert: the colour is what is left after a thickness of 1.
+    color *= pow(max(s.albedo, 1e-4), max(o.thickness, 0) * (THIN ? 1.0 : saturate(inside * 0.5 + 0.1)));
+    float  nv = saturate(dot(s.normal, m.view));
+    float3 f = fresnel(reflectance(s), nv);
+    float2 share = reflected_share(s.roughness, nv);
+    float3 shine = sky_in_mirror(sky, linear_clamp, reflect(d, s.normal), s.roughness) * (reflectance(s) * share.x + share.y) * frame.sun_color.rgb;
+    float3 body = s.albedo;
+    s.albedo = 0;
+    float3 sun = reflect_light(s, m.view, frame.sun.xyz, frame.sun.w) * frame.sun_color.rgb;
+    color = color * (1 - f) * (THIN ? float3(1) : 1 - reflectance(s)) + (shine + sun + s.glow) * light;
+    return float4(min(color, 60000), 1);
+}
+#elif PREVIEW
 // Lights the thing by itself: a sun, and a sky that is brighter towards it. Must match Preview_Light in materials.odin,
 // which puts it into fields of the frame that a preview does not need otherwise.
 float3 preview_sky(float3 d, float roughness) {
@@ -311,6 +386,12 @@ float4 fragment_main(Varyings i) : SV_Target0 {
     float3 plane = preview_sky(s.normal, 1) * PI, back = preview_sky(-s.normal, 1) * PI;
     float3 c = reflect_light_special(s, m.view, frame.sun.xyz, 0.02) * frame.sun_color.rgb
              + reflect_sky_special(s, m.view, plane, back, preview_sky(r, s.roughness), over) + s.glow;
+#if MODEL == 7
+    float  inside;
+    float3 through = preview_sky(through_glass(-m.view, s.normal, index_of(s.specular), inside), s.roughness) * pow(max(s.albedo, 1e-4), max(o.thickness, 0));
+    s.albedo = 0;
+    c = through * (1 - fresnel(reflectance(s), saturate(dot(s.normal, m.view)))) + reflect_light(s, m.view, frame.sun.xyz, 0.02) * frame.sun_color.rgb + reflect_sky(s, m.view, 0, 0, preview_sky(r, s.roughness)) + s.glow;
+#endif
     return float4(preview_shown(c), 1);
 }
 #else

@@ -86,14 +86,14 @@ seen :: proc(b: ^Bench, ball, of: int) -> (color: [3]f32, roughness: f32) {
 materials_reach_the_picture :: proc(t: ^testing.T) {
 	context.allocator = runtime.default_allocator()
 	b: Bench
-	if !bench_start(t, &b, "assets/materials", {"plain", "rock_picture", "varnish"}) do return
+	if !bench_start(t, &b, "assets/materials", {"plain", "rocky_cliff", "ceramic"}) do return
 	defer bench_end(&b)
 	settle(t, &b)
 	expect_fine(t, &b.materials)
 	color, roughness := seen(&b, 0, 3)
 	testing.expectf(t, abs(color.r - 0.8) < 0.02 && abs(roughness - 0.4) < 0.02, "plain: %v, roughness %v", color, roughness)
 	color, _ = seen(&b, 2, 3)
-	testing.expectf(t, abs(color.r - 0.5) < 0.02 && color.g < 0.05, "varnish: %v", color)
+	testing.expectf(t, abs(color.r - 0.78) < 0.02 && abs(color.b - 0.73) < 0.02, "ceramic: %v", color)
 	testing.expect(t, b.stage.r.lighting.special)
 	_ = os.make_directory("build/pictures")
 	save_ppm(b.stage.target, "build/pictures/materials.ppm")
@@ -119,4 +119,36 @@ save_ppm :: proc(target: gpu.Texture, path: string) {
 	append(&out, fmt.tprintf("P6\n%d %d\n255\n", w, h))
 	for i in 0 ..< w * h do append(&out, raw[i * 4 + 2], raw[i * 4 + 1], raw[i * 4])
 	_ = os.write_entire_file(path, out[:])
+}
+
+// Where a material of the glass kind is drawn, and what is seen in its upper and lower half.
+@(private = "file")
+halves :: proc(b: ^Bench) -> (upper, lower: [3]f32) {
+	w, h := b.stage.target.desc.width, b.stage.target.desc.height
+	raw := make([]byte, w * h * 4)
+	defer delete(raw)
+	gpu.wait_idle()
+	gpu.read_texture(b.stage.target, raw, 4)
+	radius := f32(h) / 2 / 0.5463 / 6
+	mean :: proc(raw: []byte, w, x, y: int) -> (sum: [3]f32) {
+		for dy in -3 ..= 3 do for dx in -3 ..= 3 {
+			at := ((y + dy) * w + x + dx) * 4
+			sum += {f32(raw[at + 2]), f32(raw[at + 1]), f32(raw[at])} / 49
+		}
+		return
+	}
+	return mean(raw, w, w / 2, h / 2 - int(radius * 0.45)), mean(raw, w, w / 2, h / 2 + int(radius * 0.45))
+}
+
+// A ball of glass turns what is behind it upside down: blue sky below, land above.
+@(test)
+glass_turns_the_world_over :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	b: Bench
+	if !bench_start(t, &b, "assets/materials", {"clear_glass"}) do return
+	defer bench_end(&b)
+	settle(t, &b)
+	expect_fine(t, &b.materials)
+	upper, lower := halves(&b)
+	testing.expectf(t, lower.b > lower.r && lower.b - lower.r > upper.b - upper.r + 20, "above %v, below %v", upper, lower)
 }
