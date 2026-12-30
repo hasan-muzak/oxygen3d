@@ -41,11 +41,16 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	// These are in lighting.slang again.
 	Reflection_Source, // of what shines: red a mirror, green the picture, blue a probe, yellow the maps of the ground, dark the sky
 	Reflection_Probes, // their volumes, and a ball at each; `debug_layer` says how rough
+	Metal,         // white for metals, grey for what lets light through
+	Shading_Model, // a colour for each; dark for the plain one
+	Special,       // what the model gets beyond colour, normal and roughness
+	Emissive,
+	Wrong_Numbers, // red where a surface cannot be, yellow where its light cannot
 }
 
 // These are shown as they are, without exposure and tone mapping.
 @(private)
-RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source}
+RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source, .Metal, .Shading_Model, .Special, .Wrong_Numbers}
 
 @(private)
 Lighting :: struct {
@@ -57,6 +62,10 @@ Lighting :: struct {
 	debug:       gpu.Compute_Pipeline, // made when first needed
 	local:       gpu.Compute_Pipeline, // the same with mirrors and probes in the world
 	debug_local: gpu.Compute_Pipeline,
+	extra, glow: gpu.Texture, // see Special in shaders/material_models.slang; only once something needed them
+	special:     bool, // they hold something in this frame
+	models:      gpu.Compute_Pipeline, // the light for them; knows of mirrors and probes, too
+	debug_models: gpu.Compute_Pipeline,
 }
 
 @(private)
@@ -66,16 +75,16 @@ GBUFFER_NORMALS :: gpu.Format.RGB10A2
 
 @(private)
 lighting_init :: proc(l: ^Lighting, s: Settings) -> bool {
-	l.light = gpu.create_compute_pipeline(lighting_shader(s, false, false), "light", {8, 8, 1}) or_return
+	l.light = gpu.create_compute_pipeline(lighting_shader(s, false, ""), "light", {8, 8, 1}) or_return
 	if s.outdoors do l.find_sun = gpu.create_compute_pipeline(s.weather ? "sun_shadows_weather" : "sun_shadows", "find_sun", {8, 8, 1}) or_return
 	return true
 }
 
 // The variant that knows of the features that are on.
 @(private)
-lighting_shader :: proc(s: Settings, debug, local: bool) -> string {
+lighting_shader :: proc(s: Settings, debug: bool, more: string) -> string {
 	if !s.outdoors do return "lighting_unlit"
-	return fmt.tprintf("lighting%s%s%s%s%s", debug ? "_debug" : "", s.weather ? "_weather" : "", s.indirect ? "_indirect" : "", s.occlusion ? "_occlusion" : "", local ? "_local" : "")
+	return fmt.tprintf("lighting%s%s%s%s%s", debug ? "_debug" : "", s.weather ? "_weather" : "", s.indirect ? "_indirect" : "", s.occlusion ? "_occlusion" : "", more)
 }
 
 @(private)
@@ -91,6 +100,8 @@ lighting_free_targets :: proc(l: ^Lighting) {
 	gpu.destroy_texture(&l.colors)
 	gpu.destroy_texture(&l.normals)
 	gpu.destroy_texture(&l.sun_visible)
+	gpu.destroy_texture(&l.extra)
+	gpu.destroy_texture(&l.glow)
 }
 
 @(private)
@@ -101,6 +112,8 @@ lighting_destroy :: proc(l: ^Lighting) {
 	gpu.destroy_compute_pipeline(&l.debug)
 	gpu.destroy_compute_pipeline(&l.local)
 	gpu.destroy_compute_pipeline(&l.debug_local)
+	gpu.destroy_compute_pipeline(&l.models)
+	gpu.destroy_compute_pipeline(&l.debug_models)
 	l^ = {}
 }
 
@@ -124,14 +137,15 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice, camer
 	gpu.dispatch(l.find_sun, {find_buffers[:weather ? 3 : 2], find_textures[:weather ? 6 : 4], samplers[:weather ? 2 : 1]}, size)
 	gpu.end_compute()
 
-	local, debug := with_local(r), r.debug != .None
+	local, debug := with_local(r) || l.special, r.debug != .None
 	p := l.light
-	if local || debug do p = need(debug ? (local ? &l.debug_local : &l.debug) : &l.local, lighting_shader(r.settings, debug, local), "light")
+	if l.special do p = need(debug ? &l.debug_models : &l.models, lighting_shader(r.settings, debug, "_models"), "light")
+	else if local || debug do p = need(debug ? (local ? &l.debug_local : &l.debug) : &l.local, lighting_shader(r.settings, debug, local ? "_local" : ""), "light")
 	a, s := &r.atmosphere, &r.sky_light
 	// Same order as the declarations in shaders/lighting.slang; the last ones are for debug views.
 	samplers_of_light := samplers[:1]
 	buffers: [dynamic; 8]gpu.Buffer_Slice
-	textures: [dynamic; 32]gpu.Texture
+	textures: [dynamic; 40]gpu.Texture
 	append(&buffers, frame, air, gpu.Buffer_Slice{buffer = r.exposure.state}, gpu.Buffer_Slice{buffer = s.harmonics})
 	append(&textures, r.depth, l.colors, l.normals, r.scene, l.sun_visible, a.transmittance, a.multiple, a.irradiance, a.sky_view,
 		s.mirror, a.light, a.through)
@@ -159,6 +173,7 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice, camer
 		append(&textures, rf.planar.native != nil ? rf.planar : any, rf.planar_far.native != nil ? rf.planar_far : any, rf.light.native != nil ? rf.light : any)
 		samplers_of_light = samplers[:2]
 	}
+	if l.special do append(&textures, l.extra, l.glow)
 	if debug {
 		append(&buffers, shadows, gpu.Buffer_Slice{buffer = r.exposure.histogram})
 		append(&textures, maps)

@@ -125,7 +125,8 @@ Parameter :: struct {
 Parameter_Kind :: enum u8 {
 	Number,
 	Pictures, // a folder with color, normal, arm and height; takes two layers
-	Picture,  // a single file; takes one
+	Picture,  // a single file with colours; takes one
+	Data,     // the same with numbers that are taken as they are
 	Shared,   // belongs to all materials; `register` is fixed by its place in the file
 }
 

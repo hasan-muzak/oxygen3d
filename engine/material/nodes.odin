@@ -597,7 +597,7 @@ build_pictures :: proc(b: ^Builder, n: ^Node, outs: []Slot) {
 @(private)
 build_picture :: proc(b: ^Builder, n: ^Node, outs: []Slot) {
 	// Colours are kept as their square roots; see materials.odin.
-	v := call(b, "read_picture", get(b, n, "Look"), picture_layer(b, n, "File", .Picture))
+	v := call(b, "read_picture", get(b, n, "Look"), picture_layer(b, n, "File", setting(n, "Holds") == "Colors" ? .Picture : .Data))
 	if setting(n, "Holds") == "Colors" {
 		rgb := member(b, v, ".xyz", .Vec3)
 		v = join(b, .Vec4, ..split_all(b, op(b, .Mul, rgb, rgb), member(b, v, ".w", .Number)))
@@ -616,7 +616,7 @@ split_all :: proc(b: ^Builder, rgb, a: Id) -> []Id {
 
 @(private)
 build_normal_picture :: proc(b: ^Builder, n: ^Node, outs: []Slot) {
-	outs[0].id = call(b, "read_bump", get(b, n, "Look"), picture_layer(b, n, "File", .Picture), get(b, n, "Strength"))
+	outs[0].id = call(b, "read_bump", get(b, n, "Look"), picture_layer(b, n, "File", .Data), get(b, n, "Strength"))
 }
 
 @(private)

@@ -224,7 +224,7 @@ every_node_compiles :: proc(t: ^testing.T) {
 		for p in problems do testing.expectf(t, false, "%s: %s: %s", group, p.node >= 0 ? g.nodes[p.node].def.kind : "", p.text)
 		if len(problems) > 0 do continue
 		for level in material.Level {
-			text, first := material.shader_text(&m, level, .Solid, false)
+			text, first := material.shader_text(&m, level, .Solid)
 			origins := make([]material.Origin, len(m.code[level].origins), context.temp_allocator)
 			copy(origins, m.code[level].origins)
 			append(&sent, Sent{material.submit(&c, text, first_line = first), fmt.tprintf("%s %v", group, level), first, g, origins})

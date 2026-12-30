@@ -185,22 +185,32 @@ load_picture :: proc(folder, name: string) -> (pixels: []byte, problem: string) 
 		if os.exists(joined) do path = joined
 	}
 	if path == "" do return nil, fmt.tprintf("no %s.jpg or .png in %s", name, folder)
+	return read_picture(path, 3)
+}
+
+// The same for one file, with three or four channels. Without an alpha of its own a picture is solid.
+@(private)
+read_picture :: proc(path: string, wanted: int) -> (pixels: []byte, problem: string) {
 	picture, err := image.load_from_file(path, {}, context.temp_allocator)
 	if err != nil do return nil, fmt.tprintf("cannot read %s (%v)", path, err)
 	w, h, channels := picture.width, picture.height, picture.channels
 	if picture.depth != 8 || w < 1 || h < 1 do return nil, fmt.tprintf("%s needs 8 bits per channel", path)
 	raw := picture.pixels[:]
 	N :: LAYER_TEXTURE
-	pixels = make([]byte, N * N * 3, context.temp_allocator)
+	pixels = make([]byte, N * N * wanted, context.temp_allocator)
 	for y in 0 ..< N do for x in 0 ..< N {
 		// Every pixel of a larger picture counts; a smaller one is repeated.
 		x0, y0 := x * w / N, y * h / N
 		x1, y1 := max(x0 + 1, (x + 1) * w / N), max(y0 + 1, (y + 1) * h / N)
-		for k in 0 ..< 3 {
-			from := channels < 3 ? 0 : k
+		for k in 0 ..< wanted {
+			from := k == 3 ? channels - 1 : channels < 3 ? 0 : k
+			if k == 3 && channels % 2 == 1 {
+				pixels[(y * N + x) * wanted + k] = 255
+				continue
+			}
 			sum := 0
 			for v in y0 ..< y1 do for u in x0 ..< x1 do sum += int(raw[(v * w + u) * channels + from])
-			pixels[(y * N + x) * 3 + k] = u8(sum / ((x1 - x0) * (y1 - y0)))
+			pixels[(y * N + x) * wanted + k] = u8(sum / ((x1 - x0) * (y1 - y0)))
 		}
 	}
 	return

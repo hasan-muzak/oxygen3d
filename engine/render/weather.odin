@@ -71,6 +71,8 @@ Weather_Field :: struct {
 	fill:     gpu.Compute_Pipeline,
 	constants: gpu.Buffer_Slice, // of this frame
 	foggy:    bool,      // somewhere on the map
+	wet:      f64,       // of the ground at the camera, 0 to 1
+	snow:     f64,       // that lies there, metres
 	white:    f64,       // how much snow covers the land at the camera, 0 to 1
 	no_history: gpu.Buffer_Slice, // the same, but nothing from earlier frames may be used
 }
@@ -257,9 +259,11 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 
 	{
 		g := (at - w.center) / w.half * 0.5 + 0.5
-		snow := cells[clamp(int(g.y * FIELD), 0, FIELD - 1) * FIELD + clamp(int(g.x * FIELD), 0, FIELD - 1)][2]
+		cell := &cells[clamp(int(g.y * FIELD), 0, FIELD - 1) * FIELD + clamp(int(g.x * FIELD), 0, FIELD - 1)]
+		snow := cell[2]
 		k := clamp(altitude < 2000 ? altitude / 1000 : 2 + (altitude - 2000) / 2000, 0, 2.999)
 		depth := math.lerp(f64(snow[int(k)]), f64(snow[int(k) + 1]), k - math.floor(k))
+		w.wet, w.snow = f64(cell[1].z), depth
 		w.white = clamp(depth / 0.08, 0, 1) * clamp(2 - altitude / 5000, 0, 1)
 	}
 	w.foggy = thickest > 0.02 && altitude < SPACE_HEIGHT

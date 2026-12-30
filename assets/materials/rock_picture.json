@@ -1,0 +1,8 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "look", "kind": "Box_Look", "at": [0, 0]},
+		{"name": "rock", "kind": "Pictures", "at": [240, 0], "set": {"Folder": "assets/ground/rock"}, "in": {"Look": "look.Look"}},
+		{"name": "out", "kind": "Output", "at": [520, 0], "in": {"Base_Color": "rock.Color", "Normal": "rock.Bump", "Roughness": "rock.Roughness", "Occlusion": "rock.Occlusion"}}
+	]
+}

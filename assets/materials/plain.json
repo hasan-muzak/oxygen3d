@@ -1,0 +1,9 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "color", "kind": "Color_Parameter", "at": [0, 0], "in": {"Value": [0.8, 0.8, 0.8]}},
+		{"name": "roughness", "kind": "Number_Parameter", "at": [0, 120], "in": {"Value": 0.4}},
+		{"name": "metallic", "kind": "Number_Parameter", "at": [0, 240], "in": {"Value": 0}},
+		{"name": "out", "kind": "Output", "at": [360, 0], "in": {"Base_Color": "color.Out", "Roughness": "roughness.Out", "Metallic": "metallic.Out"}}
+	]
+}

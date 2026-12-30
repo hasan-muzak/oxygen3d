@@ -22,6 +22,7 @@ Settings :: struct {
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
 	things:       ^Things, // what moves by itself; nil for nothing
+	materials:    ^Materials, // of the things; nil for plain colours
 	outdoors:     bool,  // sun, sky and air; off shows plain colours before black
 	shadows:      bool,  // of the sun; needs outdoors and the terrain
 	glare:        bool,  // around bright things; needs outdoors
@@ -134,6 +135,7 @@ Renderer :: struct {
 	work:       f64, // share of the work that may vary, see budget.odin
 	frame:      u32,
 	camera:     Camera, // of the last frame
+	step:       f64, // seconds since the last frame
 	seconds:    f64, // of real time, for what moves by itself
 }
 
@@ -308,6 +310,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	resize_targets(r, output)
 	r.frame += 1
 	r.seconds += dt
+	r.step = dt
 
 	altitude := linalg.length(camera.position) - EARTH_RADIUS
 	ground := 0.0
@@ -409,6 +412,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 	}
 
+	if with_things(r.settings) && r.settings.materials != nil do materials_frame(r.settings.materials, r, sun_height)
 	if with_things(r.settings) do things_prepare(r, view.planes, camera.position, past.eye, sun.direction, with_shadows)
 
 	air, shadows: gpu.Buffer_Slice
@@ -442,11 +446,23 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	targets := [2]gpu.Texture{r.lighting.normals, t.moved}
 	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = targets[:t.moving ? 2 : 1])
 	// What the models hide of the ground need not be drawn.
-	if with_things(r.settings) do things_draw(r, &r.things.view, r.things.solid, frame, {}, t.moving)
+	if with_things(r.settings) do things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {})
 	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.holes, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.solid, frame)
 	gpu.end_render()
+	r.lighting.special = has_special(r)
+	if r.lighting.special {
+		// Last, so that hardly anything of it is drawn over. What the others cannot say goes into two more targets.
+		l := &r.lighting
+		fit(&l.extra, "special surfaces", r.scene.desc.width, r.scene.desc.height, SPECIAL, {.Sampled, .Target})
+		fit(&l.glow, "special surfaces", r.scene.desc.width, r.scene.desc.height, SPECIAL, {.Sampled, .Target})
+		more := [4]gpu.Texture{l.normals, t.moved, l.extra, l.glow}
+		if !t.moving do more = {l.normals, l.extra, l.glow, {}}
+		gpu.begin_render("special surfaces", l.colors, r.depth, more_colors = more[:t.moving ? 4 : 3], keep = t.moving ? 3 : 2)
+		things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {}, special = true)
+		gpu.end_render()
+	}
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
 	if with_pyramid(r.settings) do occlusion_draw(r, frame)
 	// Before the light, because what is mirrored comes from the last picture.

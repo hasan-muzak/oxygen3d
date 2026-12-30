@@ -52,10 +52,11 @@ for weather in "" _weather; do
 		i=$([ -n "$indirect" ] && echo 1 || echo 0)
 		for occlusion in "" _occlusion; do
 			o=$([ -n "$occlusion" ] && echo 1 || echo 0)
-			for local in "" _local; do
+			for local in "" _local _models; do
 				l=$([ -n "$local" ] && echo 1 || echo 0)
-				compile lighting "lighting$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l"
-				compile lighting "lighting_debug$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l"
+				m=$([ "$local" = _models ] && echo 1 || echo 0)
+				compile lighting "lighting$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l" -DMODELS="$m"
+				compile lighting "lighting_debug$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l" -DMODELS="$m"
 			done
 		done
 		compile side_light "side_light_planar$weather$indirect" -DPLANAR=1 -DWEATHER="$w" -DINDIRECT="$i"

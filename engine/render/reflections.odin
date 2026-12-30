@@ -521,7 +521,7 @@ draw_side :: proc(r: ^Renderer, v: ^Side_View, usual: Frame_Constants, camera: [
 	}
 	normals := [1]gpu.Texture{t.normals}
 	gpu.begin_render(v.probe ? "probe" : "mirror", t.colors, t.depth, more_colors = normals[:])
-	if with_things(r.settings) do things_draw(r, &v.things, need_side(&rf.things, "things_side", {depth_write = true}), frame, {}, false)
+	if with_things(r.settings) do things_draw(r, &v.things, .Side, need_side(&rf.things, "things_side", {depth_write = true}), frame, {})
 	if plants do scatter_draw(r, &rf.selection, need_side(&rf.holes, "scatter_holes_side", {depth_write = true}), frame)
 	if r.settings.terrain {
 		p := need_side(&rf.terrain, r.terrain.material != nil ? "terrain_layers_side" : "terrain_side", {depth_write = true, cull = r.terrain.pipeline.cull})

@@ -1,0 +1,8 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "color", "kind": "Color_Parameter", "at": [0, 0], "in": {"Value": [0.5, 0.03, 0.02]}},
+		{"name": "noise", "kind": "Noise", "at": [0, 160], "in": {"Scale": 6}},
+		{"name": "out", "kind": "Output", "at": [360, 0], "set": {"Model": "Clear_Coat"}, "in": {"Base_Color": "color.Out", "Roughness": "noise.Out", "Clear_Coat": 1}}
+	]
+}

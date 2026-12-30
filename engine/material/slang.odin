@@ -362,13 +362,15 @@ needs_shader :: proc(c: ^Compiled, pass: Pass) -> bool {
 
 // The whole file for one pass, in the allocator of the context. `first_line` is where the code of the surface begins,
 // counted from 1, or 0 if it is not in there.
-shader_text :: proc(c: ^Compiled, level: Level, pass: Pass, room: bool) -> (text: string, first_line: int) {
+shader_text :: proc(c: ^Compiled, level: Level, pass: Pass) -> (text: string, first_line: int) {
 	b := strings.builder_make()
 	code := &c.code[level]
+	// Mirrors and probes light everything the plain way.
+	special := c.special && (pass == .Solid || pass == .Moving)
 	fmt.sbprintf(&b, "// Made by engine/material; do not edit.\n#define MATERIAL 1\n#define MASKED %d\n#define MOVES %d\n#define MODEL %d\n#define THIN %d\n#define SPECIAL %d\n",
-		int(c.masked), int(c.moves), int(c.model), int(c.thin), int(c.special && room))
-	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n#define ROOM %d\n",
-		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview), int(room))
+		int(c.masked), int(c.moves), int(c.model), int(c.thin), int(special))
+	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n",
+		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview))
 	fmt.sbprintf(&b, "static const float CUTOFF = %s;\n", number_text(c.cutoff))
 	// First the one that declares what is bound, since the order of that counts.
 	strings.write_string(&b, "#include \"things.slang\"\n")

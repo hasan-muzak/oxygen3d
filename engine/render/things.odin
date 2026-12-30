@@ -1,6 +1,7 @@
 package render
 
 import "../gpu"
+import "../material"
 import "../profile"
 import "core:math"
 import "core:math/linalg"
@@ -76,6 +77,7 @@ Past_Body :: struct {
 	size:  f64,
 	wave:  f64,
 	pose:  [dynamic]Bone,
+	number: u32, // 1 to 127, stays with the body; materials make their chances from it
 }
 
 // Must be made with make_things and be destroyed after the renderer that shows it.
@@ -104,8 +106,17 @@ THING_SHADOWS :: 60.0
 @(private)
 Thing_List :: struct {
 	bodies: gpu.Buffer_Slice,
-	runs:   [dynamic; 256][3]int, // mesh, first body, number of them
+	runs:   [dynamic; 1024]Thing_Run,
 	bones:  gpu.Buffer_Slice,
+}
+
+// Bodies that are drawn at once.
+@(private)
+Thing_Run :: struct {
+	mesh:         int,
+	shader:       int, // see body_shader; 0 for the plain colour
+	level:        material.Level,
+	first, count: int, // bodies
 }
 
 @(private)
@@ -274,7 +285,7 @@ wave_at :: proc(w: Wave, seconds: f64) -> f64 {
 // Chooses what the camera and the sun see. Once per frame, after shadows_plan.
 @(private)
 things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f64, sun: [3]f64, with_shadows: bool) {
-	d, t := &r.things, r.settings.things
+	d, t, mats := &r.things, r.settings.things, r.settings.materials
 	profile.zone("things")
 	seen := make([dynamic]Seen_Body, context.temp_allocator)
 	casting := make([dynamic]Seen_Body, context.temp_allocator)
@@ -286,20 +297,33 @@ things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f
 	for &b, i in t.bodies {
 		if b.hidden || b.mesh < 0 || b.mesh >= len(t.meshes) || b.size <= 0 do continue
 		center, radius := body_bounds(t, &b)
+		radius += material_reach(mats, &b, radius)
+		if b.past.number == 0 {
+			if mats != nil do mats.numbered += 1
+			b.past.number = u32((mats != nil ? mats.numbered : 1) * 79 % 127) + 1
+		}
 		at := center - camera
+		far := linalg.length(at)
 		inside := true
 		for plane in planes do if linalg.dot(plane, at) < -radius do inside = false
-		if inside do append(&seen, Seen_Body{b.mesh, i})
+		if inside {
+			shader, level := body_shader(mats, &b, radius, far, r.look_scale, r.temporal.moving ? .Moving : .Solid)
+			append(&seen, Seen_Body{b.mesh, i, shader, level})
+		}
 		views: for &v, k in rf.views[:rf.view_count] {
 			if v.probe && b.no_probe do continue
 			from := center - v.eye
 			for plane in v.planes do if linalg.dot(plane.xyz, from) + plane.w < -radius do continue views
-			append(&beside[k], Seen_Body{b.mesh, i})
+			shader, level := body_shader(mats, &b, radius, linalg.length(from), r.look_scale, .Side)
+			append(&beside[k], Seen_Body{b.mesh, i, shader, level})
 		}
 		if with_shadows && !b.no_shadow {
 			q := center - d.cascade.center
 			x, y, z := linalg.dot(q, d.cascade.right), linalg.dot(q, d.cascade.up), linalg.dot(q, sun)
-			if abs(x) < d.cascade.radius + radius && abs(y) < d.cascade.radius + radius && z < towards && z > -behind do append(&casting, Seen_Body{b.mesh, i})
+			if abs(x) < d.cascade.radius + radius && abs(y) < d.cascade.radius + radius && z < towards && z > -behind {
+				shader, level := body_shader(mats, &b, radius, far, r.look_scale, .Shadow)
+				append(&casting, Seen_Body{b.mesh, i, shader, level})
+			}
 		}
 	}
 	d.shown, d.casting = min(len(seen), MAX_DRAWN), min(len(casting), MAX_DRAWN)
@@ -311,7 +335,8 @@ things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f
 
 @(private)
 Seen_Body :: struct {
-	mesh, body: int,
+	mesh, body, shader: int,
+	level: material.Level,
 }
 
 @(private)
@@ -321,12 +346,16 @@ fill_list :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen_Body, camera, 
 	t := r.settings.things
 	bones := make([dynamic]Bone, context.temp_allocator)
 	append(&bones, Bone{})
-	slice.sort_by(chosen, proc(a, b: Seen_Body) -> bool { return a.mesh != b.mesh ? a.mesh < b.mesh : a.body < b.body })
+	slice.sort_by(chosen, proc(a, b: Seen_Body) -> bool { 
+		if a.shader != b.shader do return a.shader < b.shader
+		if a.level != b.level do return a.level < b.level
+		return a.mesh != b.mesh ? a.mesh < b.mesh : a.body < b.body
+	})
 	out := make([]Body_Constants, len(chosen), context.temp_allocator)
 	for c, i in chosen {
 		b, m := &t.bodies[c.body], &t.meshes[c.mesh]
-		if n := len(list.runs); n > 0 && list.runs[n - 1][0] == c.mesh do list.runs[n - 1][2] += 1
-		else if n < cap(list.runs) do append(&list.runs, [3]int{c.mesh, i, 1})
+		if n := len(list.runs); n > 0 && list.runs[n - 1].mesh == c.mesh && list.runs[n - 1].shader == c.shader && list.runs[n - 1].level == c.level do list.runs[n - 1].count += 1
+		else if n < cap(list.runs) do append(&list.runs, Thing_Run{c.mesh, c.shader, c.level, i, 1})
 		else do break
 		p := &b.past
 		d := b.place - p.place
@@ -339,7 +368,8 @@ fill_list :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen_Body, camera, 
 		wave := wave_at(b.wave, r.seconds)
 		k.wave = vec4(b.wave.along, wave)
 		k.push = vec4(b.wave.push, fresh ? wave : p.wave)
-		k.info.w = (b.metal ? 2 : 0) | (fresh ? 256 : 0)
+		k.info.w = (b.metal ? 2 : 0) | (fresh ? 256 : 0) | p.number << 9
+		if mats := r.settings.materials; mats != nil && b.material > 0 && b.material <= len(mats.states) do k.info.w |= u32(mats.states[b.material - 1].first) << 16
 		k.own = b.own
 		if len(b.pose) > 0 && len(b.pose) >= len(m.joints) {
 			k.info.x, k.info.z = u32(len(bones)), 1
@@ -370,21 +400,38 @@ things_remember :: proc(r: ^Renderer) {
 	for &m in t.meshes do m.before, m.changed, m.replaced = m.now, false, false
 }
 
-// `view` is the matrix of a shadow map, or nothing for the picture.
 @(private)
-things_draw :: proc(r: ^Renderer, list: ^Thing_List, p: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, view: gpu.Buffer_Slice, moving: bool) {
-	t := r.settings.things
+has_special :: proc(r: ^Renderer) -> bool {
+	if r.settings.materials == nil || !with_things(r.settings) do return false
+	for run in r.things.view.runs do if is_special(r.settings.materials, run.shader) do return true
+	return false
+}
+
+// `view` is the matrix of a shadow map, or nothing for the picture. `p` is for bodies without a material. Those with one
+// that writes more than the usual targets are drawn on their own, with `special`.
+@(private)
+things_draw :: proc(r: ^Renderer, list: ^Thing_List, pass: material.Pass, p: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, view: gpu.Buffer_Slice, special := false) {
+	t, mats := r.settings.things, r.settings.materials
+	moving := pass == .Moving
 	for run in list.runs {
-		m := &t.meshes[run[0]]
-		buffers: [dynamic; 6]gpu.Buffer_Slice
+		if (pass == .Solid || pass == .Moving) && is_special(mats, run.shader) != special do continue
+		m := &t.meshes[run.mesh]
+		buffers: [dynamic; 8]gpu.Buffer_Slice
 		append(&buffers, frame)
 		if view.buffer.native != nil do append(&buffers, view)
 		append(&buffers, gpu.Buffer_Slice{buffer = m.vertices[m.now]})
 		if moving do append(&buffers, gpu.Buffer_Slice{buffer = m.vertices[m.before]})
 		bodies := list.bodies
-		bodies.offset += run[1] * size_of(Body_Constants)
+		bodies.offset += run.first * size_of(Body_Constants)
 		append(&buffers, list.bones, bodies)
-		gpu.draw_indexed_u32(p, {buffers = buffers[:]}, m.indices, m.count, run[2])
+		if run.shader == 0 {
+			gpu.draw_indexed_u32(p, {buffers = buffers[:]}, m.indices, m.count, run.count)
+			continue
+		}
+		v := mats.groups[run.shader - 1].shown
+		pipe := &mats.pipes[v.keys[run.level][pass]]
+		append(&buffers, gpu.Buffer_Slice{buffer = mats.buffers[mats.now]}, mats.world)
+		gpu.draw_indexed_u32(pipe.pipeline, {buffers = buffers[:], textures = {mats.textures}, samplers = {r.tiling}}, m.indices, m.count, run.count)
 	}
 }
 
@@ -397,6 +444,6 @@ things_draw_shadows :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, camera: [3]f6
 	if d.casting == 0 do return
 	view := shadow_view(cascade_constants(&d.cascade, camera, s.quality.shadow_size))
 	gpu.begin_render("thing shadows", {}, s.maps, layer = len(s.cascades))
-	things_draw(r, &d.sun, d.shadow, frame, gpu.upload(&view), false)
+	things_draw(r, &d.sun, .Shadow, d.shadow, frame, gpu.upload(&view))
 	gpu.end_render()
 }

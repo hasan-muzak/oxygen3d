@@ -1,0 +1,5 @@
+{
+	// Four numbers each, the same for all materials; render.set_shared_parameter changes them.
+	"Wetness": [0, 0, 0, 0],
+	"Dust": [0, 0, 0, 0]
+}

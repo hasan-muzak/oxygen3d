@@ -4,7 +4,7 @@
 // With MATERIAL, the code that engine/material makes stands around this file and says what the surface is. It defines
 //   MASKED   material_opacity: parts are not there      MOVES    material_offset: its points move by themselves
 //   MODEL    see material_models.slang                  THIN     without thickness
-//   SPECIAL  writes the third and fourth target         ROOM     these are bound, whoever writes them
+//   SPECIAL  writes two more targets
 //   PREVIEW  lit in one go, for the editor
 #ifndef MATERIAL
 #define MATERIAL 0

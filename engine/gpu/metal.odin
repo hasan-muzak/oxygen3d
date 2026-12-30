@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 @(private)
@@ -45,6 +46,7 @@ ctx: struct {
 	gpu_ms:     f64,
 	gpu_end:    f64, // when the last finished frame ended, seconds
 	compiling:  Compile_Cost,
+	counting:   sync.Mutex, // for `compiling`, which workers add to as well
 	library:    ^MTL.Library, // of the shader that was loaded last
 	library_name: string,
 	compute:    ^MTL.ComputeCommandEncoder,
@@ -398,7 +400,10 @@ compile_cost :: proc() -> Compile_Cost {
 @(private)
 load_function :: proc(shader, entry: string) -> ^MTL.Function {
 	began := time.tick_now()
-	defer ctx.compiling.reading += time.duration_seconds(time.tick_since(began))
+	defer {
+		sync.guard(&ctx.counting)
+		ctx.compiling.reading += time.duration_seconds(time.tick_since(began))
+	}
 	library := shader_library(shader)
 	if library == nil do return nil
 	name := ns_string(entry)
@@ -429,21 +434,9 @@ shader_library :: proc(shader: string) -> ^MTL.Library {
 		}
 	}
 	if library == nil {
-		source, read_err := os.read_entire_file(path, context.temp_allocator)
-		if read_err != nil {
-			fmt.eprintfln("gpu: cannot read shader %s (%v)", path, read_err)
-			return nil
-		}
-		text := ns_string(string(source))
-		defer text->release()
-		options := MTL.CompileOptions.alloc()->init()
-		defer options->release()
-		// For shaders that draw the same things twice and compare depths; see build_shaders.sh.
-		options->setPreserveInvariance(strings.contains(string(source), "[[position, invariant]]"))
-		err: ^NS.Error
-		library, err = ctx.device->newLibraryWithSource(text, options)
-		if library == nil {
-			fmt.eprintfln("gpu: %s: %s", path, err->localizedDescription()->odinString())
+		problem: string
+		if library, problem = library_from_source(path); library == nil {
+			fmt.eprintfln("gpu: %s", problem)
 			return nil
 		}
 	}
@@ -453,8 +446,45 @@ shader_library :: proc(shader: string) -> ^MTL.Library {
 	return library
 }
 
+// Any thread may call this. `problem` lives in its temporary allocator.
+@(private)
+library_from_source :: proc(path: string) -> (library: ^MTL.Library, problem: string) {
+	source, read_err := os.read_entire_file(path, context.temp_allocator)
+	if read_err != nil do return nil, fmt.tprintf("cannot read shader %s (%v)", path, read_err)
+	text := ns_string(string(source))
+	defer text->release()
+	options := MTL.CompileOptions.alloc()->init()
+	defer options->release()
+	// For shaders that draw the same things twice and compare depths; see build_shaders.sh.
+	options->setPreserveInvariance(strings.contains(string(source), "[[position, invariant]]"))
+	err: ^NS.Error
+	library, err = ctx.device->newLibraryWithSource(text, options)
+	if library == nil do problem = fmt.tprintf("%s: %s", path, err->localizedDescription()->odinString())
+	return
+}
+
+// A pipeline from Metal source anywhere on the disk; `desc.shader` is only its name. Any thread may call this, also
+// while frames are drawn. `problem` is empty on success and lives in the temporary allocator of the thread.
+create_render_pipeline_from :: proc(path: string, desc: Render_Pipeline_Desc) -> (p: Render_Pipeline, problem: string) {
+	NS.scoped_autoreleasepool()
+	library: ^MTL.Library
+	if library, problem = library_from_source(path); library == nil do return
+	defer library->release()
+	functions: [2]^MTL.Function
+	defer for f in functions do if f != nil do f->release()
+	for entry, i in ([2]string{desc.vertex, desc.fragment}) {
+		if entry == "" do continue
+		name := ns_string(entry)
+		defer name->release()
+		functions[i] = library->newFunctionWithName(name)
+		if functions[i] == nil do return {}, fmt.tprintf("%s has no entry point '%s'", path, entry)
+	}
+	return finish_render_pipeline(functions[0], functions[1], desc)
+}
+
 @(private)
 count_pipeline :: proc(began: time.Tick) {
+	sync.guard(&ctx.counting)
 	ctx.compiling.finishing += time.duration_seconds(time.tick_since(began))
 	ctx.compiling.pipelines += 1
 }
@@ -485,7 +515,16 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 		if fs == nil do return
 	}
 	defer if fs != nil do fs->release()
+	problem: string
+	if p, problem = finish_render_pipeline(vs, fs, desc); problem != "" {
+		fmt.eprintfln("gpu: %s", problem)
+		return
+	}
+	return p, true
+}
 
+@(private)
+finish_render_pipeline :: proc(vs, fs: ^MTL.Function, desc: Render_Pipeline_Desc) -> (p: Render_Pipeline, problem: string) {
 	d := MTL.RenderPipelineDescriptor.alloc()->init()
 	defer d->release()
 	d->setVertexFunction(vs)
@@ -520,10 +559,7 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 	began := time.tick_now()
 	state, err := ctx.device->newRenderPipelineStateWithDescriptor(d)
 	count_pipeline(began)
-	if state == nil {
-		fmt.eprintfln("gpu: %s: %s", desc.shader, err->localizedDescription()->odinString())
-		return
-	}
+	if state == nil do return {}, fmt.tprintf("%s: %s", desc.shader, err->localizedDescription()->odinString())
 	p.native = state
 	p.cull = desc.cull
 	p.depth_clamp = desc.depth_clamp
@@ -534,7 +570,7 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 		ds->setDepthWriteEnabled(desc.depth_write)
 		p.depth_state = ctx.device->newDepthStencilStateWithDescriptor(ds)
 	}
-	return p, true
+	return
 }
 
 // ---------------------------------------------------------------- frame
@@ -767,9 +803,18 @@ generate_mips :: proc(textures: ..Texture) {
 	e->endEncoding()
 }
 
+// Copies the first layers of an array, with their mips, to another of the same size.
+copy_layers :: proc(from, to: Texture, layers: int) {
+	e := frame().cmd->blitCommandEncoder()
+	a, b := (^MTL.Texture)(from.native), (^MTL.Texture)(to.native)
+	e->copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(a, 0, 0, b, 0, 0, NS.UInteger(layers), a->mipmapLevelCount())
+	e->endEncoding()
+}
+
 // `more_colors` are drawn to together with `color`. `layer` is the one to draw to in
-// every target that is an array.
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0) {
+// every target that is an array. With `keep`, that many of the first colors and the depth go on where an earlier pass
+// left them, and only the others are cleared.
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0, keep := 0) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	for i in 0 ..= len(more_colors) {
 		texture := i == 0 ? color : more_colors[i - 1]
@@ -777,7 +822,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 		c := d->colorAttachments()->object(NS.UInteger(i))
 		c->setTexture((^MTL.Texture)(texture.native))
 		if texture.desc.layers > 0 do c->setSlice(NS.UInteger(layer))
-		switch load {
+		switch i < keep ? .Keep : load {
 		case .Clear:   c->setLoadAction(.Clear)
 		case .Discard: c->setLoadAction(.DontCare)
 		case .Keep:    c->setLoadAction(.Load)
@@ -789,7 +834,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
 		z->setSlice(NS.UInteger(layer))
-		z->setLoadAction(.Clear)
+		z->setLoadAction(keep > 0 ? .Load : .Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
 	}

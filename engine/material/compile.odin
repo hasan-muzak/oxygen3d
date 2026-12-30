@@ -20,6 +20,9 @@ import "core:time"
 SLANGC  :: "tools/slang/bin/slangc"
 OPTIONS := [?]string{"-target", "metal", "-matrix-layout-column-major", "-O2"}
 
+// What the code of a material includes, and what those include.
+LIBRARY_FILES := [?]string{"things.slang", "things_common.slang", "material_library.slang", "material_noise.slang", "material_models.slang", "lighting_common.slang", "common.slang"}
+
 Key :: distinct u128
 
 Job_State :: enum u8 {
@@ -316,11 +319,42 @@ run :: proc(c: ^Compiler, job: ^Job) -> Job_State {
 		job.log = len(text) > 0 ? strings.clone(string(text)) : fmt.aprintf("%s stopped with %d", SLANGC, state.exit_code)
 		return .Failed
 	}
+	if strings.contains(job.text, "#define SIDE 1\n") {
+		if problem := name_clip_distance(half); problem != "" {
+			job.log = strings.clone(problem)
+			return .Failed
+		}
+	}
 	if moved := os.rename(half, job.path); moved != nil {
 		job.log = fmt.aprintf("cannot write %s (%v)", job.path, moved)
 		return .Failed
 	}
 	return .Done
+}
+
+// Slang (2026) knows clip distances but writes them without their name, and hands them to the fragments, where Metal has
+// none. build_shaders.sh does the same for the other shaders.
+@(private)
+name_clip_distance :: proc(path: string) -> (problem: string) {
+	text, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil do return fmt.tprintf("cannot read %s (%v)", path, err)
+	b := strings.builder_make(context.temp_allocator)
+	named := false
+	rest := string(text)
+	for line in strings.split_lines_iterator(&rest) {
+		s := line
+		if strings.has_prefix(s, "    float clip_") && strings.has_suffix(s, " [[]];") {
+			s = fmt.tprintf("%s [[clip_distance]];", s[:len(s) - 6])
+			named = true
+		} else if strings.has_prefix(s, "[[fragment]]") do if at := strings.index(s, " float clip_"); at >= 0 {
+			if end := strings.index_byte(s[at:], ','); end >= 0 do s = fmt.tprintf("%s%s", s[:at], s[at + end + 1:])
+		}
+		strings.write_string(&b, s)
+		strings.write_byte(&b, '\n')
+	}
+	if !named do return fmt.tprintf("%s has no clip distance where one was expected", path)
+	if wrong := os.write_entire_file(path, transmute([]byte)strings.to_string(b)); wrong != nil do return fmt.tprintf("cannot write %s (%v)", path, wrong)
+	return
 }
 
 // The node that a complaint of the compiler is about, or -1. They look like "file.slang(12): error 30015: ...".
