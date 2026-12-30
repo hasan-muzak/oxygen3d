@@ -218,7 +218,7 @@ shaped_ground_is_made_again :: proc(t: ^testing.T) {
 	landscape.generate(l, recipe)
 	maps: render.Maps
 	defer render.destroy_maps(&maps)
-	land, problem := render.show_landscape(&maps, l, landscape.DEFAULT_CLIMATE, center)
+	land, problem := render.show_landscape(&maps, l, center)
 	if !testing.expect(t, problem == "", problem) do return
 	defer render.hide_landscape(land)
 	// There and back.
@@ -410,6 +410,7 @@ landscapes_survive_a_file :: proc(t: ^testing.T) {
 		landscape.finish_stroke(l, &s)
 	}
 	b.locked = true
+	l.climate.rain = 0.9
 	path := fmt.tprintf("build/landscape_test_%d.land", os.get_pid())
 	defer os.remove(path)
 	problem := landscape.save(l, path)
@@ -417,7 +418,7 @@ landscapes_survive_a_file :: proc(t: ^testing.T) {
 	k, wrong := landscape.load(path)
 	if !testing.expect(t, wrong == "", wrong) do return
 	defer landscape.destroy(k)
-	testing.expect(t, slice.equal(l.height, k.height) && slice.equal(l.paint, k.paint) && slice.equal(l.bounds, k.bounds))
+	testing.expect(t, slice.equal(l.height, k.height) && slice.equal(l.paint, k.paint) && slice.equal(l.bounds, k.bounds) && l.climate == k.climate)
 	testing.expect(t, len(k.layers) == 2 && k.layers[1].name == "Wege und Bäche" && k.layers[1].locked && k.layers[1].opacity == 0.7)
 	data, _ := os.read_entire_file(path, context.temp_allocator)
 	// Cut off, or one bit wrong, anywhere.
@@ -443,7 +444,7 @@ ground_answers_questions :: proc(t: ^testing.T) {
 	landscape.generate(l, recipe)
 	maps: render.Maps
 	defer render.destroy_maps(&maps)
-	land, problem := render.show_landscape(&maps, l, landscape.DEFAULT_CLIMATE, dry_place(9))
+	land, problem := render.show_landscape(&maps, l, dry_place(9))
 	if !testing.expect(t, problem == "", problem) do return
 	defer render.hide_landscape(land)
 	material, wrong := render.load_material("assets/ground/material.json")

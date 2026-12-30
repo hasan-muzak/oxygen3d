@@ -21,6 +21,7 @@ Head :: struct #packed {
 	spacing:        f64,
 	check:          u32, // of all that follows
 	unused:         u32,
+	climate:        Climate,
 }
 
 @(private)
@@ -41,7 +42,7 @@ save :: proc(l: ^Landscape, path: string) -> (problem: string) {
 	out := make([dynamic]byte, 0, size_of(Head) + len(l.base) * 4 + layer_bytes(l) + 4096)
 	defer delete(out)
 	put :: proc(out: ^[dynamic]byte, p: rawptr, n: int) { append(out, ..mem.byte_slice(p, n)) }
-	head := Head{magic = MAGIC, version = VERSION, size = u32(l.size), layers = u32(len(l.layers)), spacing = l.spacing}
+	head := Head{magic = MAGIC, version = VERSION, size = u32(l.size), layers = u32(len(l.layers)), spacing = l.spacing, climate = l.climate}
 	put(&out, &head, size_of(head))
 	put(&out, raw_data(l.base), len(l.base) * 4)
 	for layer in l.layers {
@@ -81,6 +82,7 @@ load :: proc(path: string) -> (l: ^Landscape, problem: string) {
 		return nil, fmt.tprintf("%s is damaged", path)
 	}
 	l = make_landscape(int(head.size), head.spacing)
+	l.climate = head.climate
 	ok := false
 	defer if !ok {
 		destroy(l)

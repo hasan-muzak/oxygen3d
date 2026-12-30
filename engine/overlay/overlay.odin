@@ -39,6 +39,7 @@ Overlay :: struct {
 	outdoors: Outdoors_Panel,
 	picture:  Picture_Panel,
 	editor:   Material_Editor,
+	land:     Landscape_Panel,
 	items:    [dynamic]Item, // what the interface has no commands for
 
 	// Tables are refreshed a few times per second so they can be read.
@@ -81,6 +82,7 @@ init :: proc(o: ^Overlay, scale: f32) -> bool {
 
 destroy :: proc(o: ^Overlay) {
 	destroy_editor(&o.editor)
+	destroy_landscape(&o.land)
 	gpu.destroy_texture(&o.atlas)
 	gpu.destroy_texture(&o.blank)
 	gpu.destroy_render_pipeline(&o.pipeline)
@@ -94,17 +96,18 @@ EDITOR_TITLE   :: "Materials   F8 hide"
 
 // Whether any panel is on the screen, so the pointer is needed.
 any_panel :: proc(o: ^Overlay) -> bool {
-	return o.visible || o.outdoors.visible || o.picture.visible || o.editor.visible
+	return o.visible || o.outdoors.visible || o.picture.visible || o.editor.visible || o.land.visible
 }
 
 // Whether a panel lies under a place, which then gets the mouse instead of the game. Asks for the areas themselves:
 // what the interface remembers about the pointer is one frame old, and nothing before the pointer has moved.
 wants_mouse :: proc(o: ^Overlay, x, y: i32) -> bool {
+	if o.ui.frame == 0 do return false // nothing has been drawn, and the interface cannot be asked yet
 	if o.ui.focus_id != 0 && any_panel(o) do return true
 	panels := [?]struct {
 		visible: bool,
 		title:   string,
-	}{{o.visible, PROFILER_TITLE}, {o.outdoors.visible, OUTDOORS_TITLE}, {o.picture.visible, PICTURE_TITLE}, {o.editor.visible, EDITOR_TITLE}}
+	}{{o.visible, PROFILER_TITLE}, {o.outdoors.visible, OUTDOORS_TITLE}, {o.picture.visible, PICTURE_TITLE}, {o.editor.visible, EDITOR_TITLE}, {o.land.visible, LANDSCAPE_TITLE}}
 	for p in panels {
 		if !p.visible do continue
 		c := mu.get_container(&o.ui, p.title)
@@ -360,7 +363,7 @@ panel :: proc(o: ^Overlay, switches: []Switch) -> (action: Action) {
 draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []Switch) -> (action: Action) {
 	profiler := o.visible && profile.ENABLED
 	settings := o.outdoors.visible && r.settings.outdoors
-	if !profiler && !settings && !o.picture.visible && !o.editor.visible do return
+	if !profiler && !settings && !o.picture.visible && !o.editor.visible && !o.land.visible do return
 	profile.zone("overlay")
 	clear(&o.items)
 	mu.begin(&o.ui)
@@ -368,9 +371,11 @@ draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []
 	if settings do outdoors_panel(o, &o.outdoors, r)
 	if o.picture.visible do picture_panel(o, &o.picture, r)
 	if o.editor.visible do material_editor(o, &o.editor, r)
+	if o.land.visible do landscape_panel(o, &o.land, r)
 	mu.end(&o.ui)
 
 	clear(&o.rects)
+	push_ring(o)
 	clip := [4]f32{0, 0, 1e6, 1e6}
 	command: ^mu.Command
 	for variant in mu.next_command_iterator(&o.ui, &command) {
@@ -401,7 +406,7 @@ draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []
 	gpu.begin_render("overlay", target, load = .Keep)
 	gpu.draw(o.pipeline, {
 		buffers  = {gpu.upload(&size), gpu.upload_slice(o.rects[:])},
-		textures = {o.atlas, o.editor.large.native != nil ? o.editor.large : o.atlas, o.editor.small.native != nil ? o.editor.small : o.blank},
+		textures = {o.atlas, o.editor.large.native != nil ? o.editor.large : o.atlas, o.editor.small.native != nil ? o.editor.small : o.blank, o.land.picture.native != nil ? o.land.picture : o.atlas},
 	}, 6, len(o.rects))
 	gpu.end_render()
 	return
@@ -431,7 +436,7 @@ push :: proc(o: ^Overlay, clip: [4]f32, r, src: mu.Rect, color: mu.Color, solid:
 // is cut off and covered like everything else.
 @(private)
 Item :: struct {
-	kind:  enum u8 { Wire, Text, Large, Small },
+	kind:  enum u8 { Wire, Text, Large, Small, Map },
 	a, b:  [2]f32, // both ends of a wire, or two corners
 	width: f32, // of a wire, or the size of a text
 	layer: int,
@@ -498,6 +503,7 @@ push_item :: proc(o: ^Overlay, clip: [4]f32, item: ^Item) {
 		}
 	case .Large: part(o, clip, {item.a.x, item.a.y, item.b.x - item.a.x, item.b.y - item.a.y}, {0, 0, 1, 1}, color, {3, 0, 0, 0})
 	case .Small: part(o, clip, {item.a.x, item.a.y, item.b.x - item.a.x, item.b.y - item.a.y}, {0, 0, 1, 1}, color, {4, f32(item.layer), 0, 0})
+	case .Map:   part(o, clip, {item.a.x, item.a.y, item.b.x - item.a.x, item.b.y - item.a.y}, {0, 0, 1, 1}, color, {5, 0, 0, 0})
 	}
 }
 

@@ -4,7 +4,6 @@ package main
 import "../engine/environment"
 import "../engine/forest"
 import "../engine/gpu"
-import "../engine/landscape"
 import "../engine/overlay"
 import "../engine/planet"
 import "../engine/profile"
@@ -68,6 +67,8 @@ Options :: struct {
 	rocks:         int    `usage:"With --forest, stones around the camera (default one for ten trees)."`,
 	tree_reach:    f64    `usage:"With --forest, metres up to which trees stand (default 1500)."`,
 	landscape:     int    `usage:"Ground made by rivers from this number, which can be shaped."`,
+	landscape_file: string `usage:"Landscape to go on with, as saved in the F9 panel."`,
+	show_landscape: bool `usage:"Start with the tools for the landscape (F9); in a picture, they are drawn as well."`,
 	landscape_size: f64   `usage:"With --landscape, its width in km (default 8)."`,
 	landscape_samples: int `usage:"With --landscape, heights along a side, an even number (default 1024)."`,
 	grass_reach:   f64    `usage:"With --forest, metres up to which grass stands (default from its number)."`,
@@ -231,12 +232,12 @@ find_plain :: proc(size: f64) -> (direction: [3]f64, height: f64) {
 make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera) {
 	direction, heading := find_start()
 	altitude, pitch: f64
-	if o.map_file != "" || o.landscape > 0 {
+	if o.map_file != "" || with_landscape(o) {
 		// South of the middle of the map, looking across it.
 		size := o.map_file != "" ? o.map_size * 1000 : landscape_width(o)
 		center, _ := find_plain(size)
 		heading = linalg.normalize([3]f64{0, 0, 1} - center * center.z)
-		if o.landscape > 0 && o.place != "" {
+		if with_landscape(o) && o.place != "" {
 			// --place counts from the north-west corner, as for a world.
 			east := linalg.cross(heading, center)
 			x, _, y := strings.partition(o.place, ",")
@@ -244,7 +245,7 @@ make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera) {
 			v, _ := strconv.parse_f64(y)
 			center = linalg.normalize(center + (east * (u - 0.5) + heading * (0.7 - v)) * (size / render.EARTH_RADIUS))
 		}
-		direction = linalg.normalize(center - heading * (size * (o.landscape > 0 ? 0.2 : 0.4) / render.EARTH_RADIUS))
+		direction = linalg.normalize(center - heading * (size * (with_landscape(o) ? 0.2 : 0.4) / render.EARTH_RADIUS))
 		heading = linalg.normalize(heading - direction * linalg.dot(heading, direction))
 	}
 	if o.world != "" {
@@ -405,7 +406,7 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera) 
 	_ = sdl3.SetWindowTitle(window, fmt.ctprint(message))
 }
 
-run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^Crowds) -> bool {
+run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^Crowds, land: ^render.Shown_Landscape) -> bool {
 	ground := render.make_ground(r.settings)
 	camera := make_camera(o, &ground)
 	target := gpu.create_texture({
@@ -465,10 +466,11 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	}
 	profile.reset(gpu.FRAMES_IN_FLIGHT)
 	panel := new(overlay.Overlay)
-	if (o.profiler || o.settings || o.show_picture || o.show_materials) && !overlay.init(panel, 1) do return false
+	if (o.profiler || o.settings || o.show_picture || o.show_materials || o.show_landscape) && !overlay.init(panel, 1) do return false
 	panel.visible, panel.outdoors.visible, panel.picture.visible = o.profiler, o.settings, o.show_picture
 	panel.editor.visible = o.show_materials
-	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture || o.show_materials ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
+	panel.land.shown, panel.land.visible = land, o.show_landscape
+	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture || o.show_materials || o.show_landscape ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
 		gpu.autorelease_scope()
 		profile.begin_frame()
 		gpu.begin_frame()
@@ -481,6 +483,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		if o.things > 0 do movers_step(movers, f64(i) / 60)
 		crowds_step(crowds, i)
 		if o.strike > 0 && i == 10 do render.strike_lightning(r, camera.position + camera.heading * o.strike)
+		if panel.land.visible do overlay.landscape_hand(panel, r, view, {f32(o.width), f32(o.height)}, {f32(o.width) * 0.6, f32(o.height) * 0.6}, false)
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
 		gpu.end_frame()
@@ -567,7 +570,7 @@ save_trace :: proc(panel: ^overlay.Overlay) {
 	overlay.set_message(panel, profile.write_trace(name) ? fmt.tprintf("saved %s", name) : "could not save the trace")
 }
 
-run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers, crowds: ^Crowds) {
+run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers, crowds: ^Crowds, land: ^render.Shown_Landscape) {
 	settings := r.settings
 	surface := render.make_ground(settings)
 	camera := make_camera(o, &surface)
@@ -578,7 +581,10 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 	panel.outdoors.path = o.environment != "" ? o.environment : "captures/environment.json"
 	panel.picture.path = o.picture != "" ? o.picture : "captures/picture.json"
 	terrain := settings.terrain
+	panel.land.shown, panel.land.visible = land, o.show_landscape
+	panel.land.path = o.landscape_file != "" ? o.landscape_file : "captures/landscape.land"
 	captured, running := false, true
+	shaping, looking := false, false // the left button works on the land; the right one looks around meanwhile
 	previous := time.tick_now()
 	title_time: f64
 	title_frames: int
@@ -602,10 +608,24 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 				running = false
 			case .MOUSE_BUTTON_DOWN:
 				if captured do continue
+				if panel.land.visible && land != nil && event.button.button == sdl3.BUTTON_RIGHT && !shaping {
+					captured, looking = true, true
+					_ = sdl3.SetWindowRelativeMouseMode(window, true)
+					continue
+				}
 				if overlay.mouse_down(panel, i32(event.button.x), i32(event.button.y)) do continue
+				if panel.land.visible && land != nil {
+					shaping = event.button.button == sdl3.BUTTON_LEFT
+					continue
+				}
 				captured = true
 				_ = sdl3.SetWindowRelativeMouseMode(window, true)
 			case .MOUSE_BUTTON_UP:
+				if event.button.button == sdl3.BUTTON_LEFT do shaping = false
+				if looking && event.button.button == sdl3.BUTTON_RIGHT {
+					captured, looking = false, false
+					_ = sdl3.SetWindowRelativeMouseMode(window, false)
+				}
 				if !captured do mu.input_mouse_up(&panel.ui, i32(event.button.x), i32(event.button.y), .LEFT)
 			case .MOUSE_MOTION:
 				if captured {
@@ -638,11 +658,20 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 					case .HOME: overlay.editor_key(panel, .Frame)
 					}
 				}
+				if !captured && panel.land.visible && !panel.editor.visible {
+					command := event.key.mod & (sdl3.KMOD_GUI | sdl3.KMOD_CTRL) != {}
+					#partial switch event.key.scancode {
+					case .Z: if command do overlay.landscape_key(panel, event.key.mod & sdl3.KMOD_SHIFT != {} ? .Redo : .Undo)
+					case .LEFTBRACKET: overlay.landscape_key(panel, .Smaller)
+					case .RIGHTBRACKET: overlay.landscape_key(panel, .Larger)
+					case .RETURN: overlay.landscape_key(panel, .Finish)
+					}
+				}
 				#partial switch event.key.scancode {
 				case .ESCAPE:
 					// First the pointer, then the panels. It never closes the program: that would lose everything set in them.
-					if !captured do panel.visible, panel.outdoors.visible, panel.picture.visible, panel.editor.visible = false, false, false, false
-					captured = false
+					if !captured do panel.visible, panel.outdoors.visible, panel.picture.visible, panel.editor.visible, panel.land.visible = false, false, false, false, false
+					captured, looking, shaping = false, false, false
 				case .F1: panel.visible = !panel.visible
 				case .F2: profile.toggle_pause()
 				case .F3: save_trace(panel)
@@ -650,13 +679,14 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 				case .F6: panel.picture.visible = !panel.picture.visible
 				case .F7: panel.picture.wish = .Save_PNG
 				case .F8: panel.editor.visible = !panel.editor.visible
+				case .F9: panel.land.visible, shaping = !panel.land.visible, false
 				case .F4:
 					copy_view(window, panel, camera)
 					title_time, title_frames = -3, 0 // leave the message up for a while
 				}
 				// A panel is of no use without the pointer.
 				#partial switch event.key.scancode {
-				case .F1, .F5, .F6, .F8: if overlay.any_panel(panel) do captured = false
+				case .F1, .F5, .F6, .F8, .F9: if overlay.any_panel(panel) do captured = false
 				}
 				_ = sdl3.SetWindowRelativeMouseMode(window, captured)
 			}
@@ -683,7 +713,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 		if keys[sdl3.Scancode.LSHIFT] do speed *= 5
 		move := view.forward * axis(keys, .W, .S) + view.right * axis(keys, .D, .A) + up * axis(keys, .SPACE, .LCTRL)
 		// While somebody types, letters are letters, and with Command they are orders to the editor.
-		if !captured && (overlay.wants_keys(panel) || panel.editor.visible && (keys[sdl3.Scancode.LGUI] || keys[sdl3.Scancode.RGUI] || keys[sdl3.Scancode.LCTRL])) do move = {}
+		if !captured && (overlay.wants_keys(panel) || (panel.editor.visible || panel.land.visible) && (keys[sdl3.Scancode.LGUI] || keys[sdl3.Scancode.RGUI] || keys[sdl3.Scancode.LCTRL])) do move = {}
 		if typing := !captured && overlay.wants_keys(panel); typing != sdl3.TextInputActive(window) {
 			if typing do _ = sdl3.StartTextInput(window)
 			else do _ = sdl3.StopTextInput(window)
@@ -705,6 +735,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 				fmt.eprintln(problem)
 			} else if r.scene.native != nil || panel.picture.size == {} do wanted = panel.picture.size // at the start, one frame comes first to know its memory
 			if wanted == {} do render.preview_destroy(&preview)
+		}
+		{
+			// The land changes before anything of this frame is drawn.
+			x, y: f32
+			_ = sdl3.GetMouseState(&x, &y)
+			density := max(1, sdl3.GetWindowPixelDensity(window))
+			if land != nil && min(w, h) > 0 do overlay.landscape_hand(panel, r, camera_basis(&camera), {f32(w), f32(h)} / density, captured ? {-1, -1} : {x, y}, shaping && !captured)
 		}
 		wish := panel.picture.wish
 		panel.picture.wish = .None
@@ -872,9 +909,7 @@ main :: proc() {
 		os.exit(1)
 	}
 	maps: render.Maps
-	land: ^landscape.Landscape
 	shaped: ^render.Shown_Landscape
-	_, _ = land, shaped
 	if o.world != "" && settings.terrain {
 		file, problem := render.load_world(fmt.tprintf("%s/world.json", o.world), WORLD_CENTER)
 		if problem == "" do maps, problem = render.load_maps({file})
@@ -883,9 +918,9 @@ main :: proc() {
 			os.exit(1)
 		}
 		settings.maps = &maps
-	} else if o.landscape > 0 && settings.terrain {
+	} else if with_landscape(o) && settings.terrain {
 		problem: string
-		land, shaped, problem = make_landscape(o, &maps)
+		shaped, problem = make_landscape(o, &maps)
 		if problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
@@ -997,11 +1032,11 @@ main :: proc() {
 	}
 	r.debug, r.debug_layer = o.show, o.show_layer
 	if headless {
-		if !run_headless(r, o, &movers, &crowds) do os.exit(1)
+		if !run_headless(r, o, &movers, &crowds, shaped) do os.exit(1)
 	} else {
 		if !sdl3.ShowWindow(window) || !sdl3.RaiseWindow(window) do fmt.eprintln("SDL:", sdl3.GetError())
-		fmt.println("Click to look around, WASD to move, Shift for faster, F1 F5 F6 for panels (with fn where they are media keys), Esc for the pointer.")
-		run_window(r, o, window, &movers, &crowds)
+		fmt.println("Click to look around, WASD to move, Shift for faster, F1 F5 F6 F9 for panels (with fn where they are media keys), Esc for the pointer.")
+		run_window(r, o, window, &movers, &crowds, shaped)
 		sdl3.Quit()
 	}
 }

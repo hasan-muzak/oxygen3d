@@ -1,9 +1,11 @@
 package tests
 
+import "../engine/landscape"
 import "../engine/overlay"
 import "../engine/render"
 import "base:runtime"
 import "core:log"
+import "core:slice"
 import "core:testing"
 import mu "vendor:microui"
 
@@ -102,4 +104,75 @@ picture_panel_takes_clicks :: proc(t: ^testing.T) {
 	testing.expect(t, s.r.picture.contrast > 1.3, "redo did nothing")
 	testing.expect(t, click(&h, "Neutral"))
 	testing.expect(t, s.r.picture == render.NEUTRAL_PICTURE)
+}
+
+// Shapes the land with the mouse: a stroke on the ground, one that begins on the panel, undoing, a road, and layers.
+@(test)
+landscape_panel_shapes_the_land :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	l := landscape.make_landscape(512, 4)
+	defer landscape.destroy(l)
+	for &h in l.base do h = 200
+	landscape.compose(l, landscape.whole(l))
+	maps: render.Maps
+	defer render.destroy_maps(&maps)
+	land, problem := render.show_landscape(&maps, l, dry_place(9))
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.hide_landscape(land)
+	settings := render.DEFAULT_SETTINGS
+	settings.quality, settings.weather, settings.maps, settings.anti_aliasing, settings.render_scale = .Low, false, &maps, .Off, 1
+	s: Stage
+	if !testing.expect(t, stage_start(&s, settings, 1280, 720, .Clear)) do return
+	defer stage_end(&s)
+	stage_look(&s, 0, -25)
+	stage_settle(&s)
+	o := new(overlay.Overlay)
+	defer free(o)
+	if !testing.expect(t, overlay.init(o, 1)) do return
+	defer overlay.destroy(o)
+	o.land.shown, o.land.visible = land, true
+	h := Hand{&s, o}
+	hand :: proc(h: ^Hand, x, y: f32, down: bool) {
+		overlay.landscape_hand(h.o, h.s.r, h.s.camera, {1280, 720}, {x, y}, down)
+		hand_frame(h)
+	}
+	for _ in 0 ..< 3 do hand(&h, 900, 500, false)
+	before := slice.clone(l.height)
+	defer delete(before)
+	bare := stage_picture(&s)
+	defer delete(bare)
+	at, there := o.land.aim.?
+	testing.expect(t, there && len(o.land.ring) > 40, "no brush is seen on the ground")
+	// On the panel, the button belongs to the panel.
+	hand(&h, 100, 300, true)
+	hand(&h, 100, 300, false)
+	testing.expect(t, slice.equal(l.height, before), "a press on the panel shaped the land")
+	o.land.brush.radius = 30
+	for i in 0 ..< 12 do hand(&h, 900 - f32(i) * 8, 500, true)
+	hand(&h, 800, 500, false)
+	testing.expectf(t, landscape.height_at(l, at) > 201, "the brush left %.2f m of 200", landscape.height_at(l, at))
+	testing.expect(t, len(l.undo) == 1, "one stroke must be one step")
+	for _ in 0 ..< 30 do hand(&h, 1270, 5, false)
+	shaped := stage_picture(&s)
+	defer delete(shaped)
+	testing.expectf(t, likeness(bare, shaped) < 38, "the hill is not seen (%.1f dB)", likeness(bare, shaped))
+	testing.expect(t, click(&h, "Undo"))
+	hand(&h, 1270, 5, false)
+	testing.expect(t, slice.equal(l.height, before), "Undo did not bring the land back")
+	testing.expect(t, click(&h, "Redo"))
+	testing.expect(t, !slice.equal(l.height, before), "Redo did nothing")
+	overlay.landscape_key(o, .Undo)
+	// A road by three clicks, some forty metres long as the eye is close to the ground.
+	o.land.work = .Road
+	for p in ([3][2]f32{{700, 600}, {850, 450}, {1100, 420}}) {
+		hand(&h, p.x, p.y, true)
+		hand(&h, p.x, p.y, false)
+	}
+	painted := 0
+	for p in l.paint do if p.amount > 200 do painted += 1
+	testing.expectf(t, len(o.land.points) == 3 && painted > 5, "the road has %d points and covers %d samples", len(o.land.points), painted)
+	layers := len(l.layers)
+	testing.expect(t, click(&h, "New layer"))
+	testing.expect(t, len(l.layers) == layers + 1, "no new layer")
 }

@@ -46,6 +46,7 @@ Step :: struct {
 Landscape :: struct {
 	size:    int, // samples along a side
 	spacing: f64, // metres between them
+	climate: Climate,
 	base:    []f32, // as it was made or read, in metres
 	layers:  [dynamic]^Layer, // later ones lie on top
 	height:  []f32, // all of it together
@@ -62,7 +63,7 @@ Landscape :: struct {
 
 make_landscape :: proc(size: int, spacing: f64, most_undo := 256 << 20) -> ^Landscape {
 	l := new(Landscape)
-	l.size, l.spacing, l.most = size, spacing, most_undo
+	l.size, l.spacing, l.most, l.climate = size, spacing, most_undo, DEFAULT_CLIMATE
 	l.base, l.height, l.paint = make([]f32, size * size), make([]f32, size * size), make([]Paint, size * size)
 	blocks := (size + BLOCK - 1) / BLOCK
 	l.bounds = make([][2]f32, blocks * blocks)

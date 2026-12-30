@@ -106,7 +106,8 @@ find_water :: proc(s: ^Signs, l: ^Landscape) {
 SIGN_REACH :: 14
 
 // Everything else, in a region of the landscape.
-find_signs :: proc(s: ^Signs, l: ^Landscape, c: Climate, area: Region) -> Region {
+find_signs :: proc(s: ^Signs, l: ^Landscape, area: Region) -> Region {
+	c := l.climate
 	r := grow(l, area, SIGN_REACH)
 	if is_empty(r) do return r
 	low, high := r.low / 2, (r.high + 1) / 2

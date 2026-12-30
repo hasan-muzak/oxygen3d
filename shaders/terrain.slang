@@ -24,6 +24,7 @@ struct Varyings {
     float2 uv       : TEXCOORD1;
     nointerpolation uint slot : TEXCOORD2;
     nointerpolation int  parent : TEXCOORD3;
+    nointerpolation int  level  : TEXCOORD5;
     float  morph    : TEXCOORD4;
 #if SIDE
     float  clip     : SV_ClipDistance;
@@ -40,6 +41,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     o.uv = (float2(g.grid) * float(TEXELS - 1) / float(QUADS) + 0.5) / float(TEXELS);
     o.slot = uint(q.info.y);
     o.parent = q.info.w;
+    o.level = q.origin.w;
     o.morph = g.morph;
 #if SIDE
     o.clip = dot(frame.clip.xyz, g.world) + frame.clip.w;
@@ -158,6 +160,45 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
 }
 #endif
 
+// What the views of the ground in lighting.odin show, from 39 on.
+float3 ground_view(float3 world, float2 uv, int level, float3 n, float4 low, float4 high) {
+    int show = int(frame.debug.x) - 39;
+    if (show <= 1) {
+        float3 c = 0.5 + 0.45 * cos(float(level) * 2.4 + float3(0, 2.1, 4.2));
+        float2 g = uv * float(TEXELS) - 0.5, wide = fwidth(g);
+        g /= float(TEXELS - 1);
+        wide /= float(TEXELS - 1);
+        float2 edge = min(g, 1 - g) / wide;
+        if (show == 0) return c * (min(edge.x, edge.y) < 1.2 ? 0.25 : 1);
+        float2 q = g * QUADS, w = wide * QUADS, line = min(frac(q), 1 - frac(q)) / w;
+        float  slant = abs(frac(q.x - q.y + 0.5) - 0.5) / fwidth(q.x - q.y);
+        return min(min(line.x, line.y), slant) < 0.7 ? c * 0.25 : c;
+    }
+    float3 up = frame.up.xyz;
+    if (show == 2) {
+        float along = dot(world, up);
+        float h = frame.view.x + along + (dot(world, world) - along * along) / (2 * 6371000.0); // the planet falls away
+        float2 off = abs(frac(h / float2(10, 100) + 0.5) - 0.5) * float2(10, 100) / max(fwidth(h), 1e-4);
+        float3 c = lerp(float3(0.1, 0.35, 0.2), float3(0.85, 0.75, 0.6), saturate(h / 900));
+        return off.y < 1.2 ? float3(0.02) : off.x < 0.7 ? c * 0.55 : c;
+    }
+    if (show == 3) {
+        float d = acos(saturate(dot(n, normalize(up + world / 6371000.0)))) * (180 / PI);
+        return lerp(lerp(float3(0.1, 0.5, 0.15), float3(0.9, 0.8, 0.1), saturate((d - 10) / 15)), float3(0.8, 0.1, 0.05), saturate((d - 25) / 20));
+    }
+    float top = max(max(max(low.x, low.y), max(low.z, low.w)), max(max(high.x, high.y), max(high.z, high.w)));
+    if (show == 4) {
+        int count = 0;
+        for (int k = 0; k < 8; k++) {
+            float s = k < 4 ? low[k] : high[k - 4];
+            count += s == top || (s >= 0.12 && s * 1.5 + 1 > top * 1.5 - 0.25) ? 1 : 0;
+        }
+        return count <= 1 ? float3(0.1, 0.25, 0.8) : count == 2 ? float3(0.1, 0.65, 0.2) : float3(0.85, 0.15, 0.1);
+    }
+    int layer = clamp(int(frame.debug.y), 0, 7);
+    return float3(layer < 4 ? low[layer] : high[layer - 4]);
+}
+
 [shader("fragment")]
 GBuffer fragment_main(Varyings i) {
     float3 uvw = float3(i.uv, i.slot);
@@ -189,6 +230,9 @@ GBuffer fragment_main(Varyings i) {
     s.normal = d.normal;
     s.roughness = d.roughness;
     s.occlusion *= d.occlusion;
+    if (frame.debug.x >= 39) s.albedo = ground_view(i.world, i.uv, i.level, normalize(packed * 2 - 1), w.low, w.high);
+#else
+    if (frame.debug.x >= 39) s.albedo = ground_view(i.world, i.uv, i.level, s.normal, float4(1, 0, 0, 0), 0);
 #endif
     return pack_surface(s);
 }

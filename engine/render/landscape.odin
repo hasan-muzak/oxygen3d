@@ -13,14 +13,13 @@ import "core:mem"
 Shown_Landscape :: struct {
 	ground:  ^landscape.Landscape, // owned by the caller
 	signs:   landscape.Signs,
-	climate: landscape.Climate,
 	maps:    ^Maps,
 	number:  int, // among the maps
 	water:   bool, // where water runs is out of date
 }
 
 // Adds a landscape to maps that hold nothing else. `maps` must stay where it is.
-show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, climate: landscape.Climate, center: [3]f64, fade := 0.1, detail := 1.0) -> (s: ^Shown_Landscape, problem: string) {
+show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, center: [3]f64, fade := 0.1, detail := 1.0) -> (s: ^Shown_Landscape, problem: string) {
 	n := ground.size
 	place := planet.Placement{center = center, size = f64(n) * ground.spacing, low = 0, high = 1, fade = fade, detail = detail}
 	m: planet.Height_Map
@@ -32,7 +31,7 @@ show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, climate: lands
 	maps.values = gpu.create_buffer("landscape", (heights + 2 * half) * 4, true)
 	append(&maps.list, m)
 	s = new(Shown_Landscape)
-	s^ = {ground = ground, signs = landscape.make_signs(ground), climate = climate, maps = maps, number = len(maps.list) - 1}
+	s^ = {ground = ground, signs = landscape.make_signs(ground), maps = maps, number = len(maps.list) - 1}
 	landscape.find_water(&s.signs, ground)
 	landscape.take_changed(ground)
 	copy_landscape(s, landscape.whole(ground))
@@ -53,7 +52,7 @@ copy_landscape :: proc(s: ^Shown_Landscape, area: landscape.Region) -> landscape
 	for y in area.low.y ..< area.high.y {
 		mem.copy(&values[int(m.origin.w) + y * l.size + area.low.x], &l.height[y * l.size + area.low.x], (area.high.x - area.low.x) * 4)
 	}
-	seen := landscape.find_signs(&s.signs, l, s.climate, area)
+	seen := landscape.find_signs(&s.signs, l, area)
 	low, high := seen.low / 2, seen.high / 2
 	for y in low.y ..< high.y {
 		at := y * s.signs.size + low.x
@@ -131,7 +130,7 @@ ask_ground :: proc(s: ^Shown_Landscape, ground: ^planet.Ground, m: ^Material, po
 	dn := (at(ground, foot + north * STEP) - at(ground, foot - north * STEP)) / (2 * STEP)
 	a.normal = linalg.normalize(up - east * de - north * dn)
 	a.slope = f32(math.to_degrees(math.acos(clamp(linalg.dot(a.normal, up), 0, 1))))
-	a.place = landscape.place_at(&s.signs, s.ground, s.climate, landscape_place(s, position))
+	a.place = landscape.place_at(&s.signs, s.ground, landscape_place(s, position))
 	if m == nil do return
 	pole := [3]f64{0, 0, up.z < 0 ? -1 : 1}
 	shade := f32(linalg.dot(a.normal, linalg.normalize(pole - up * linalg.dot(pole, up) + 1e-6)))

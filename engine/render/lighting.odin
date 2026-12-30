@@ -49,11 +49,21 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	Special,       // what the model gets beyond colour, normal and roughness
 	Emissive,
 	Wrong_Numbers, // red where a surface cannot be, yellow where its light cannot
+	// Of the ground; see terrain.slang. Everything else is dark.
+	Ground_Levels, // of detail, a colour for each; dark lines around patches
+	Ground_Triangles,
+	Ground_Height, // a line every 10 metres, a strong one every 100
+	Ground_Slope,  // green up to 20 degrees, yellow, red from 45
+	Ground_Layers, // how many of the auto material are read: one blue, two green, three red
+	Ground_Weights, // of the layer `debug_layer`
 }
+
+// The first and the last view that the ground draws itself.
+GROUND_VIEWS :: [2]Debug_View{.Ground_Levels, .Ground_Weights}
 
 // These are shown as they are, without exposure and tone mapping.
 @(private)
-RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source, .Crowd_Levels, .Crowd_Chunks, .Farthest_Depth, .Metal, .Shading_Model, .Special, .Wrong_Numbers}
+RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source, .Crowd_Levels, .Crowd_Chunks, .Farthest_Depth, .Metal, .Shading_Model, .Special, .Wrong_Numbers, .Ground_Levels, .Ground_Triangles, .Ground_Height, .Ground_Slope, .Ground_Layers, .Ground_Weights}
 
 @(private)
 Lighting :: struct {

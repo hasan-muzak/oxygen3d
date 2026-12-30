@@ -47,7 +47,8 @@ Place :: struct {
 	biome:                   Biome, // the strongest
 }
 
-place_at :: proc(s: ^Signs, l: ^Landscape, c: Climate, at: [2]f64) -> (p: Place) {
+place_at :: proc(s: ^Signs, l: ^Landscape, at: [2]f64) -> (p: Place) {
+	c := &l.climate
 	n := s.size
 	q := at / (l.spacing * 2) - 0.25 // the middle of two by two samples
 	x, y := clamp(q.x, 0, f64(n - 1)), clamp(q.y, 0, f64(n - 1))

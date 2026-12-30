@@ -4,7 +4,7 @@ struct Rect {
     float4 uv;     // the same in the font atlas
     float4 color;
     float4 more;   // x: 0 as above, 1 a piece of a wire from uv.xy to uv.zw in pixels that is 2 * y wide,
-                   //    2 letters in another size, 3 the large picture, 4 layer y of the small ones; uv from 0 to 1 for both
+                   //    2 letters in another size, 3 the large picture, 4 layer y of the small ones, 5 the map of the landscape; uv from 0 to 1 for these
 };
 
 struct Screen_Size {
@@ -16,6 +16,7 @@ StructuredBuffer<Rect>      rects;
 Texture2D<float>            atlas;
 Texture2D<float4>           large;
 Texture2DArray<float4>      small;
+Texture2D<float4>           land;
 
 struct Varyings {
     float4 position : SV_Position;
@@ -62,6 +63,11 @@ float4 fragment_main(Varyings i) : SV_Target {
         uint w, h, n;
         small.GetDimensions(w, h, n);
         return float4(small.Load(int4(int2(i.uv * float2(w, h)), int(r.more.y), 0)).rgb, i.color.a);
+    }
+    case 5: {
+        uint w, h;
+        land.GetDimensions(w, h);
+        return float4(land.Load(int3(int2(i.uv * float2(w, h)), 0)).rgb, i.color.a);
     }
     }
     return float4(i.color.rgb, i.color.a * atlas.Load(int3(int2(i.uv), 0)));
