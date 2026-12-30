@@ -11,15 +11,15 @@ Branch `texture-streaming`, from `material-system`. How it works and what was me
 | Page table, cache, fallback to coarser pages, places kept for good | Done, for pictures of materials |
 | Wishes from the GPU, read later and never waited for | Done, for things, glass and decals; written for crowds, where only the picture is tested, not that wishes come |
 | Reading, dropping and repeating requests in threads, limited copies in a frame | Done |
-| Fewer mips when not everything fits | Written; no test looks at it alone |
+| Fewer mips when not everything fits, and more again | Done |
 | Mip streaming of whole textures (trees, stones) | Not begun |
 | Ground layers of the terrain in pages (would save the 90.4 MB they take now) | Not begun |
 | Runtime virtual texture for the terrain | Not begun |
-| One budget for all memory of the GPU | Not begun; the pool of pages has a fixed size |
+| One budget for all memory of the GPU | Not begun; the pool of pages has a fixed size that can be set |
 | Fetching ahead of a moving camera | Not begun |
 | Nodes for materials (residency, mip bias, runtime textures) | Not begun; `Picture` and `Ground` nodes read pages without any change to materials |
 | F6: statistics and views | Not begun; the numbers are collected in `Texture_Numbers` |
-| Benchmarks: many materials, 4K and 8K sets, fast flight, jumps, little memory, three sizes | Not begun |
+| Benchmarks | Done at 1080p for 64 sets of 4096 x 4096: standing, flying, jumping, little memory. Not begun: 8K sets, large terrain, 1440p and 4K, against whole textures of that size |
 
 ## Checked
 
@@ -33,9 +33,15 @@ Branch `texture-streaming`, from `material-system`. How it works and what was me
 
 | Scene | Whole textures | Pages |
 |---|---|---|
-| Cliff, GPU frame | 8.6 ms | 9.3 ms |
-| Gallery, GPU frame | 8.3 ms | 8.3 ms |
-| Gallery, memory for pictures of materials | 90.4 MB | 98.4 MB |
+| Cliff, GPU frame | 8.1 ms | 8.8 ms |
+| Gallery, GPU frame | 7.8 ms | 7.8 ms |
+| Gallery, memory for pictures of materials | 90.4 MB | 102.8 MB |
+| 64 sets of 4096 x 4096, memory | 11 GB (worked out) | 102.8 MB |
 
-So for the four small pictures there are today, pages cost a little and save nothing. What they are for, more and larger
-pictures than fit into memory, still has to be measured.
+For the four small pictures there are today, pages cost a little and save nothing. With many large ones they are what makes
+it possible. In fast flight, what is shown is 0.3 mips coarser than it should be.
+
+## Found on the way
+
+- `stretched_members_keep_their_material` failed whenever its shaders came from the cache, on `material-system` as well: it
+  did not wait for the ground. It does now.

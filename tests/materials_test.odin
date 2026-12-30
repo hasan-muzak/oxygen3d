@@ -501,6 +501,8 @@ stretched_members_keep_their_material :: proc(t: ^testing.T) {
 		append(&b.things.bodies, body)
 		members[i] = render.add_member(&b.crowd, {shape = shape, place = away, turn = body.turn, stretch = s, color = body.color, roughness = body.roughness, material = number, flags = {.Moves}})
 	}
+	// The ground behind them has to be there as well. With shaders from the cache nothing else would wait for it.
+	stage_settle(&b.stage)
 	pictures: [2][2][]byte
 	defer for p in pictures do for q in p do delete(q)
 	for &p, round in pictures {

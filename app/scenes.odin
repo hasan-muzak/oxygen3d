@@ -20,6 +20,7 @@ Material_Scene :: enum {
 	Wet,        // what water changes, in the rain
 	Decals,     // paint and stains on a wall, a rock and the ground
 	Stress,     // very many bodies, every one with numbers of its own
+	Pictures,   // an alley of balls with as many different pictures as there are folders in --picture-folders
 }
 
 Scenes :: struct {
@@ -47,8 +48,8 @@ all_materials :: proc(folder: string, decals := true) -> []string {
 	return out[:]
 }
 
-scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^Fly_Camera, ground: ^planet.Ground, terrain: bool, whole_textures := false) -> (problem: string) {
-	if problem = render.open_materials(&s.materials, "assets/materials", whole = whole_textures); problem != "" do return
+scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^Fly_Camera, ground: ^planet.Ground, terrain: bool, whole_textures := false, picture_folders := "", pages := render.DEFAULT_TEXTURES) -> (problem: string) {
+	if problem = render.open_materials(&s.materials, "assets/materials", pages = pages, whole = whole_textures); problem != "" do return
 	s.materials.watching = true
 	view := camera_basis(camera)
 	level := linalg.normalize(camera.heading)
@@ -118,6 +119,29 @@ scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^F
 		append(&t.decals, render.make_decal(stone.place, render.decal_turn(-level, up), {1.6, 0.8, 4}, paint))
 		on_ground := linalg.normalize(camera.position + level * 26 + view.right * 6)
 		append(&t.decals, render.make_decal(on_ground * ground_radius(ground, on_ground, terrain), render.decal_turn(on_ground, level), {12, 5, 4}, paint))
+	case .Pictures:
+		folders, err := os.read_all_directory_by_path(picture_folders, context.temp_allocator)
+		if err != nil || len(folders) == 0 do return fmt.tprintf("--scene Pictures needs --picture-folders with folders of pictures in it (%q)", picture_folders)
+		slice.sort_by(folders, proc(a, b: os.File_Info) -> bool { return a.name < b.name })
+		numbers := make([dynamic]int, context.temp_allocator)
+		master := -1
+		for f in folders do if f.type == .Directory {
+			path := fmt.tprintf("%s/%s", picture_folders, f.name)
+			if master < 0 {
+				text := fmt.tprintf(PICTURE_GRAPH, path)
+				if master, problem = material.make_master(&s.materials.set, "picture_set", text); problem != "" do return
+			}
+			n := material.make_instance(&s.materials.set, master, fmt.tprintf("picture_set_%s", f.name))
+			material.change_parameter(&s.materials.set, n, "Pictures", {}, path)
+			append(&numbers, n + 1)
+		}
+		if len(numbers) == 0 do return fmt.tprintf("there are no folders in %s", picture_folders)
+		round := render.add_ball(t, 32)
+		// Four on either side and three above each other, for 300 m.
+		for i in 0 ..< 2400 {
+			x, y, z := i % 8, i / 8 % 3, i / 24
+			put(s, camera, ground, terrain, view, level, round, numbers[i * 37 % len(numbers)], 6 + f64(z) * 3, (f64(x) - 3.5) * 2.6 + (x < 4 ? -1.2 : 1.2), 1 + f64(y) * 2.6, 1.2, even = true)
+		}
 	case .Stress:
 		// Instances of their own, so that thousands of numbers and all shaders are in use at once.
 		numbers := make([dynamic]int, context.temp_allocator)
@@ -135,6 +159,62 @@ scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^F
 		}
 	}
 	return
+}
+
+// One folder of pictures from three sides, two metres wide.
+@(private = "file")
+PICTURE_GRAPH :: `{{version: 1, nodes: [
+	{{name: "look", kind: "Box_Look", at: [0, 0], set: {{Space: "Object"}}, in: {{Size: 2}}}},
+	{{name: "pictures", kind: "Pictures", at: [200, 0], set: {{Name: "Pictures", Folder: "%s"}}, in: {{Look: "look.Look", Bump: 1}}}},
+	{{name: "out", kind: "Output", at: [400, 0], in: {{Base_Color: "pictures.Color", Roughness: "pictures.Roughness", Normal: "pictures.Bump", Occlusion: "pictures.Occlusion"}}}},
+]}}`
+
+// How pages came and went while frames were counted.
+Texture_Record :: struct {
+	waiting: [dynamic]f32, // share of the pages that were seen and not there, of each frame that looked
+	bytes:   [dynamic]f32,
+	seen:    [dynamic]f32,
+	coarser: [dynamic]f32,
+	full:    [dynamic]f32,
+	first:   render.Texture_Numbers,
+	most:    f32,
+}
+
+texture_record :: proc(k: ^Texture_Record, m: ^render.Materials, begin := false) {
+	n := &m.pages.numbers
+	if begin do k.first = n^
+	else {
+		append(&k.waiting, n.seen > 0 ? f32(n.missing) / f32(n.seen) * 100 : 0)
+		append(&k.bytes, f32(n.bytes) / 1e6)
+		append(&k.seen, f32(n.seen))
+		append(&k.coarser, n.coarser)
+		append(&k.full, n.full * 100)
+		k.most = max(k.most, n.bias)
+	}
+}
+
+texture_report :: proc(k: ^Texture_Record, m: ^render.Materials) {
+	line :: proc(name, unit: string, values: []f32) {
+		v := slice.clone(values, context.temp_allocator)
+		if len(v) == 0 do return
+		slice.sort(v)
+		at :: proc(v: []f32, share: f64) -> f32 { return v[min(int(f64(len(v)) * share), len(v) - 1)] }
+		fmt.printfln("%-28s %8.2f %8.2f %8.2f %8.2f %s", name, at(v, 0.5), at(v, 0.95), at(v, 0.99), v[len(v) - 1], unit)
+	}
+	n := &m.pages.numbers
+	fmt.printfln("%-28s %8s %8s %8s %8s", "pages of pictures", "median", "95%", "99%", "worst")
+	line("seen", "", k.seen[:])
+	line("seen but not there yet", "%", k.waiting[:])
+	line("coarser than asked for", "mips, on average", k.coarser[:])
+	line("places that are needed", "%", k.full[:])
+	line("copied in a frame", "MB", k.bytes[:])
+	line("from the wish to the copy", "ms (of the last 256)", n.latency[:min(n.latencies, len(n.latency))])
+	places, used := 0, 0
+	for c in m.pages.caches {
+		places += len(c.slots)
+		for s in c.slots do if s.page >= 0 do used += 1
+	}
+	fmt.printfln("%d pages came, %d wishes dropped, %d failed; %d of %d places in use; %.2f mips coarser at most", n.copied_all - k.first.copied_all, n.dropped - k.first.dropped, n.failed, used, places, k.most)
 }
 
 // Leaves around a stem, all of them the same sheet, turned every way.

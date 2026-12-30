@@ -49,7 +49,7 @@ Texture_Settings :: struct {
 	cache:         string, // folder for cooked files
 }
 
-DEFAULT_TEXTURES :: Texture_Settings{folder_layers = 4, single_layers = 1, cells = 128, per_frame = 24, readers = 2, cache = "build/textures"}
+DEFAULT_TEXTURES :: Texture_Settings{folder_layers = 4, single_layers = 1, cells = 192, per_frame = 48, readers = 2, cache = "build/textures"}
 
 // Must match Sheet in shaders/pages.slang. The first two stand for what is not there, and the first also says what holds
 // for the whole frame.
@@ -112,11 +112,13 @@ Page_Cell :: struct {
 
 Texture_Numbers :: struct {
 	seen, missing:   int, // pages in the last notes
+	coarser:         f32, // mips between what they asked for and what stood in for it, on average
 	copied, bytes:   int, // in this frame
 	copied_all:      int,
 	bytes_all:       int,
 	dropped:         int, // asked for and no longer wanted
 	failed:          int,
+	full:            f32, // share of the places that hold something seen just now
 	bias:            f32, // mips that everything is coarser by, because not everything fits
 	latency:         [256]f32, // of the last pages: ms from the wish to the copy
 	latencies:       int,
@@ -145,7 +147,8 @@ Textures :: struct {
 	threads:  [dynamic]^thread.Thread,
 	quit:     bool,
 	quiet:    int, // frames since something was last missing or came
-	crowded:  int, // frames for which no place could be found
+	heard:    bool, // wishes were read in this frame
+	crowded, roomy: int, // times in a row that wishes filled the places, or left many of them alone
 	frozen:   bool, // what is there stays, for a look at it
 	numbers:  Texture_Numbers,
 	extra_bias: f32, // set by the app
@@ -348,8 +351,9 @@ textures_frame :: proc(t: ^Textures, width, height: int) {
 		read_wishes(t)
 	}
 	for &c, i in t.caches {
-		// Places have to be empty for some frames before they are filled again.
-		if !t.frozen do texture.keep_free(&c, min(2 * t.settings.per_frame, len(c.slots) / 8))
+		// An empty place rests until no frame reads it any more, and pages are only asked for when there is one. With too
+		// few of them, those that rest would hold up what is on its way.
+		if !t.frozen do texture.keep_free(&c, min(t.settings.per_frame * (gpu.FRAMES_IN_FLIGHT + LATE), len(c.slots) / 4))
 		base, offset := i == 0 ? 0 : TABLE_PAGES[0], i == 0 ? u32(0) : u32(t.settings.folder_layers * SHEET_SLOTS)
 		// Neighbours go together, even with a few in between that have not changed.
 		slice.sort_by(c.dirty[:], proc(a, b: [2]int) -> bool { return a[0] < b[0] })
@@ -544,7 +548,10 @@ read_wishes :: proc(t: ^Textures) {
 	n := &t.numbers
 	b := &t.seen[t.now]
 	words := slice.reinterpret([]u64, b.mapped[:b.size])
-	if t.noted[t.now] do n.seen, n.missing = 0, 0
+	t.heard = t.noted[t.now]
+	if t.heard do n.seen, n.missing = 0, 0
+	behind := 0
+	defer if t.heard do n.coarser = f32(behind) / f32(max(n.seen, 1))
 	t.noted[t.now] = false
 	Wish :: struct { cache, page, mip: int }
 	wishes := make([dynamic]Wish, context.temp_allocator)
@@ -559,6 +566,7 @@ read_wishes :: proc(t: ^Textures) {
 			if page >= len(c.table) || c.spaces[c.owner[page]].free do continue // its picture has gone meanwhile
 			n.seen += 1
 			if c.in_slot[page] == texture.NO_PAGE do n.missing += 1
+			behind += int(c.table[page].coarser)
 			s := &c.spaces[c.owner[page]]
 			// All that lie between it and what is there.
 			for at := page; true; {
@@ -589,7 +597,6 @@ read_wishes :: proc(t: ^Textures) {
 		if !ask(t, w.cache, w.page, w.mip) do break
 		places[w.cache] -= 1
 	}
-	t.crowded = short ? t.crowded + 1 : 0
 	if len(wishes) > 0 && !short do t.quiet = 0
 }
 
@@ -636,19 +643,24 @@ ask :: proc(t: ^Textures, cache, page, mip: int) -> bool {
 @(private = "file")
 settle_bias :: proc(t: ^Textures) {
 	b := &t.numbers.bias
-	if t.frozen do return
-	if t.crowded > 20 {
-		b^ = min(b^ + 0.25, 4)
-		t.crowded = 0
-		return
-	}
-	if b^ == 0 || t.frame % 60 != 0 do return
-	roomy := true
+	if t.frozen || !t.heard do return
+	full: f32
 	for &c in t.caches {
 		used := 0
-		for s in c.slots do if s.page != texture.NO_PAGE && (s.pinned || c.frame - s.used < 60) do used += 1
-		// A quarter of a mip finer needs up to 1.41 times as many pages.
-		if used * 100 > len(c.slots) * 60 do roomy = false
+		for s in c.slots do if s.page != texture.NO_PAGE && (s.pinned || c.frame - s.used < 2 * WISH_EVERY) do used += 1
+		full = max(full, f32(used) / f32(len(c.slots)))
 	}
-	if roomy do b^ = max(b^ - 0.25, 0)
+	t.numbers.full = full
+	// Some places are always empty, so that pages can come.
+	t.crowded = full > 0.7 ? t.crowded + 1 : 0
+	t.roomy = full < 0.45 ? t.roomy + 1 : 0
+	if t.crowded >= 8 {
+		b^ = min(b^ + 0.25, 4)
+		t.crowded = 0
+	}
+	// A quarter of a mip finer needs up to 1.41 times as many pages, which must not make it crowded again.
+	if t.roomy >= 30 {
+		b^ = max(b^ - 0.25, 0)
+		t.roomy = 0
+	}
 }

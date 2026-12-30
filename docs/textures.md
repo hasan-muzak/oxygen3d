@@ -67,11 +67,12 @@ Cliff at 1080p:
 | pages, wishes in the same shader | 12.1 ms |
 | the same, without the early test of depth | 31.0 ms |
 | the same, without wishes | 8.8 ms |
-| pages, wishes in a pass of their own | 9.3 ms (whole textures in that run: 8.6 ms) |
+| pages, wishes in a pass of their own | 8.8 ms (whole textures in that run: 8.1 ms) |
 
 So things are drawn once more, every second frame, at an eighth of the size and without colours; the compiler drops
 everything but the lookups. Glass and decals blend and ask for themselves. Shadows, mirrors and probes ask for nothing and
-show what is there. The pass does not know what the ground hides, so pages behind a hill are fetched for nothing.
+show what is there. The pass costs what the triangles cost: 1.1 to 1.5 ms for 2400 balls of 2048 triangles, but 8 to 12 ms
+when each had 18,432. The pass does not know what the ground hides, so pages behind a hill are fetched for nothing.
 
 A wish is a bit for each page, so there is nothing to sort out and nothing can overflow.
 
@@ -91,19 +92,40 @@ A folder of 1024 x 1024 takes 6 MB on disk. The four of the Gallery take about a
 ## In a frame
 
 1. Take over pictures that a thread has opened. The last page of each is fetched first and stays for good.
-2. Copy pages that have arrived, the coarsest first, 24 at most (1.7 MB).
+2. Copy pages that have arrived, the coarsest first, 48 at most (3.3 MB).
 3. Read the wishes of some frames ago. For a missing page, those between it and what is there are fetched too, the coarsest
    first, but never more than there are places for.
 4. Empty the places least worth keeping: not seen for longest, with a bonus for what was seen often. Nothing seen in the
-   last frames goes, so a full cache does not go round in circles. An empty place rests until no frame reads it any more.
+   last frames goes, so a full cache does not go round in circles. An empty place rests until no frame reads it any more,
+   so up to a quarter of them is kept empty: with only 48, resting places held everything up to about ten pages a frame.
 5. Bring the table up to date.
 
-When more is seen than fits, everything gets a quarter of a mip coarser, up to four mips, and finer again once less than
-60 % of the places are in use.
+When more than 70 % of the places hold something seen just now, everything gets a quarter of a mip coarser, up to four mips,
+and finer again below 45 %.
+
+## Many large pictures
+
+`--scene Pictures --picture-folders <folder>` is an alley of 2400 balls. Here with 64 folders of 4096 x 4096, made from four
+of `assets/ground` by enlarging them, at 1080p without terrain, 300 frames. Uncompressed and whole they would need 11 GB
+(worked out, not tried). Medians, with the 95 % value in brackets:
+
+| | standing | 20 m/s | 40 m further every 60 frames | 20 m/s, a quarter of the room |
+|---|---|---|---|---|
+| Memory for pages, with those on their way | 102.8 MB | 102.8 MB | 102.8 MB | 40.8 MB |
+| Pages seen | 527 (549) | 663 (733) | 527 (667) | 178 (203) |
+| Seen and not there yet | 0 % (0.2) | 30 % (42) | 0.8 % (26) | 21 % (32) |
+| Shown coarser than asked for, mips on average | 0 (0) | 0.32 (0.50) | 0.01 (0.31) | 0.21 (0.36) |
+| Copied in a frame | 0 (0) | 3.3 MB (3.3) | 0 (3.3) | 0.2 MB (2.4) |
+| From the wish to the copy | 4.6 ms (4.8) | 5.8 ms (9.0) | 4.3 ms (20.8) | 4.2 ms (5.0) |
+
+- With a quarter of the room, less is missing only because less is asked for: everything is made coarser.
+- Frames took 4 to 5 ms here while the camera moved as if they took 16.7, so pages had less time to come than in a game.
+  The files were on the internal disk and probably partly in the memory of the system, so reading may be slower elsewhere.
+- In flight the limit of 48 pages a frame is reached all the time. Nothing is fetched ahead yet.
 
 ## Limits today
 
-- The pool has a fixed size (`Texture_Settings`): 89.5 MB, and 8.9 MB for pages on their way. For four pictures of 1024 x
-  1024 that is no less than whole textures took. It pays off with more or larger pictures; that is not measured yet.
+- The pool has a fixed size (`Texture_Settings`, `--page-layers`): 89.5 MB, and 13.3 MB for pages on their way. For the four
+  small pictures of the Gallery that is more than the 90.4 MB of whole textures.
 - The table has room for 262,144 pages: 35 folders and 11 single pictures of 8192 x 8192.
 - No HDR (BC6H), and no picture that does not repeat.

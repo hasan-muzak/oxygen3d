@@ -186,6 +186,13 @@ a_small_cache_never_shows_holes :: proc(t: ^testing.T) {
 			used, pinned := texture.occupied(c)
 			log.infof("%d of %d places used, %d for good; %d pages came, %d went, %d found no place; %.2f mips coarser", used, len(c.slots), pinned, c.filled, c.evicted, c.refused, b.materials.pages.numbers.bias)
 			testing.expect(t, c.evicted > 0 && pinned == len(SIZES))
+			// What is seen does not fit, so all of it becomes coarser. With nothing to see it becomes finer again.
+			show_ball(&b, 0, 1.15)
+			stage_draw(&b.stage, 200, 0)
+			testing.expect(t, b.materials.pages.numbers.bias > 0)
+			show_ball(&b, -1, 0)
+			stage_draw(&b.stage, 1200, 0)
+			testing.expect_value(t, b.materials.pages.numbers.bias, 0)
 		}
 	}
 }
