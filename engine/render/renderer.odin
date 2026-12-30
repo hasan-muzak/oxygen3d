@@ -457,9 +457,9 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	// What the models hide of the ground need not be drawn.
 	if with_things(r.settings) do things_draw(r, &r.things.view, r.things.solid, frame, {}, t.moving)
 	if with_crowd(r.settings) do crowd_draw(r, r.crowd.picture, r.crowd.solid, r.crowd.fading, frame)
-	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.holes, frame)
+	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.holes, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
-	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.solid, frame)
+	if r.settings.scatter do scatter_draw(r, r.scatter.view, r.scatter.solid, frame)
 	gpu.end_render()
 	if crowd_asks_depth(r) do crowd_draw_late(r, view.planes, frame, targets[:t.moving ? 2 : 1])
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
