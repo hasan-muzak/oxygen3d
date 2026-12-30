@@ -780,7 +780,7 @@ main :: proc() {
 			fmt.eprintln("SDL:", sdl3.GetError())
 			os.exit(1)
 		}
-		window = sdl3.CreateWindow("Oxygen3D", 1280, 720, {.METAL, .RESIZABLE, .HIGH_PIXEL_DENSITY})
+		window = sdl3.CreateWindow("Oxygen3D", 1280, 720, {.METAL, .RESIZABLE, .HIGH_PIXEL_DENSITY, .HIDDEN}) // shown when there is something to show, as it cannot answer before
 		if window == nil {
 			fmt.eprintln("SDL:", sdl3.GetError())
 			os.exit(1)
@@ -900,6 +900,8 @@ main :: proc() {
 	if headless {
 		if !run_headless(r, o, &movers, &crowds) do os.exit(1)
 	} else {
+		if !sdl3.ShowWindow(window) || !sdl3.RaiseWindow(window) do fmt.eprintln("SDL:", sdl3.GetError())
+		fmt.println("Click to look around, WASD to move, Shift for faster, F1 F5 F6 for panels (with fn where they are media keys), Esc for the pointer.")
 		run_window(r, o, window, &movers, &crowds)
 		sdl3.Quit()
 	}

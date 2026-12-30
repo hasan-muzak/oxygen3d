@@ -201,6 +201,7 @@ crowds_start :: proc(k: ^Crowds, scene: Crowd_Scene, count: int, camera: ^Fly_Ca
 			all := Mesh_Data{}
 			all.vertices.allocator, all.indices.allocator = context.temp_allocator, context.temp_allocator
 			group := render.add_crowd_group(c, middle, 110, 0.6)
+			square := len(k.descs) // where the things of this square begin
 			for i in 0 ..< 16 {
 				if len(k.descs) >= count do break
 				kind := int(random(k, 0, 7.999))
@@ -227,7 +228,7 @@ crowds_start :: proc(k: ^Crowds, scene: Crowd_Scene, count: int, camera: ^Fly_Ca
 			if len(c.lots) < 400 {
 				one := render.add_crowd_shape(c, {level_of(all)})
 				append(&k.descs, render.Member_Desc{shape = one, place = middle, turn = frame, stretch = 1, color = {0.42, 0.4, 0.36}, roughness = 0.8, group = group, flags = {.Stands_For_All}})
-			} else do for &d in k.descs do if d.group == group do d.group = 0
+			} else do for &d in k.descs[square:] do d.group = 0
 		}
 	}
 	if bodies {
