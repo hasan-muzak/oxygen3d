@@ -33,6 +33,7 @@ Options :: struct {
 	report:        string `usage:"Save the --bench results here as JSON."`,
 	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,
 	trace:         string `usage:"Save a Perfetto trace of the --bench frames here."`,
+	capture:       string `usage:"With --bench or --shot, record one finished frame here as .gputrace for Xcode. Needs MTL_CAPTURE_ENABLED=1."`,
 	profiler:      bool   `usage:"Show the profiler."`,
 	fly:           f64    `usage:"Move forward at this speed (m/s, at 60 FPS steps) during --bench."`,
 	view:          string `usage:"Start view: ground, high or orbit."`,
@@ -414,6 +415,15 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 	if o.forest > 0 {
 		n := render.scatter_count(r, camera.position)
 		fmt.printfln("made-up forest: %d trees, %d stones, %d tufts of grass around the camera; %d drawn with %d triangles, %d left out", n.standing[.Trees], n.standing[.Shrubs], n.standing[.Herbs], n.drawn, n.triangles, n.lost)
+	}
+	if o.capture != "" {
+		gpu.wait_idle()
+		if !gpu.start_capture(o.capture) do return false
+		gpu.begin_frame()
+		render.render(r, view, target)
+		gpu.end_frame()
+		gpu.stop_capture()
+		fmt.println("recorded a frame in", o.capture)
 	}
 	profile.reset(gpu.FRAMES_IN_FLIGHT)
 	panel := new(overlay.Overlay)

@@ -598,6 +598,34 @@ wait_idle :: proc() {
 	}
 }
 
+// Records everything sent to the GPU until `stop_capture`, for Xcode to open and replay. The system only allows it for programs
+// started with MTL_CAPTURE_ENABLED=1. The file, a .gputrace, must not exist yet.
+start_capture :: proc(path: string) -> bool {
+	NS.scoped_autoreleasepool()
+	m := MTL.CaptureManager.sharedCaptureManager()
+	if !m->supportsDestination(.GPUTraceDocument) {
+		fmt.eprintln("gpu: start with MTL_CAPTURE_ENABLED=1 to record frames")
+		return false
+	}
+	d := MTL.CaptureDescriptor.alloc()->init()
+	defer d->release()
+	name := ns_string(path)
+	defer name->release()
+	url := NS.URL.alloc()->initFileURLWithPath(name)
+	defer url->release()
+	d->setCaptureObject(ctx.device)
+	d->setDestination(.GPUTraceDocument)
+	d->setOutputURL(url)
+	ok, err := m->startCaptureWithDescriptor(d)
+	if !ok do fmt.eprintfln("gpu: cannot record frames: %s", err->localizedDescription()->odinString())
+	return bool(ok)
+}
+
+stop_capture :: proc() {
+	wait_idle()
+	MTL.CaptureManager.sharedCaptureManager()->stopCapture()
+}
+
 // GPU time of the most recently finished frame, in milliseconds.
 gpu_ms :: proc() -> f64 {
 	return ctx.gpu_ms
