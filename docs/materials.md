@@ -72,9 +72,15 @@ crosses a register; the first 16 belong to `shared.json`. There is a copy for ea
 says where its registers begin. A member of a crowd says which material it has, and a table at the end of the buffer says where that begins,
 because registers move when shaders are swapped and nobody wants to touch a million members then.
 
-Pictures are layers of one array, 1024 x 1024 with smaller copies, RGBA8 with square roots of linear colours. A folder with `color`, `normal`,
-`arm` and `height` takes two layers and two reads. They are loaded by a thread, one is copied per frame, and grey stands for what is missing.
-They are not compressed: 5.6 MB for each layer.
+Pictures lie in memory in pages, as far as they are seen; see [textures.md](textures.md). Colours are kept as their square roots. A folder with
+`color`, `normal`, `arm` and `height` is read with two reads per place, and grey stands for what is missing. `Picture` and `Pictures` with a
+*Name* are parameters: every instance can have files of its own. Three nodes are about pages and the world:
+
+| Node | Use |
+|---|---|
+| `Coarser_Look` | reads so many mips coarser, for what need not be sharp; that saves pages |
+| `Picture_State` | how much coarser than it should be a picture is right now, and whether it is there at all, to fade something in |
+| `World_UV` | places by where something stands in the world, so that pictures go on from body to body |
 
 ## Shading models
 

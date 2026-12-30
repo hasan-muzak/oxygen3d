@@ -122,6 +122,7 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	if section(o, "Size, saving and measuring", false, "preview") do size_panel(ui, p, r)
 	if r.settings.outdoors && section(o, "Reflections", false, "mirror", "mirror light", "probe", "probe light", "probe blur") do reflections_panel(ui, p, r)
 	if r.settings.crowd != nil && section(o, "GPU-driven rendering", false, "crowd update", "crowd look", "crowd in the sun", "crowd in mirrors", "farthest depth", "crowd look again", "scene again") do crowd_panel(ui, r)
+	if section(o, "Textures and memory", false, "texture wishes") do textures_panel(ui, r)
 	if section(o, "Grading and film", true, "color table", "post") {
 		choose_one(ui, "Tone", &now.tone)
 		if now.tone == .Filmic {
@@ -255,6 +256,81 @@ crowd_panel :: proc(ui: ^mu.Context, r: ^render.Renderer) {
 	mu.label(ui, fmt.tprintf("drawn %d with %d triangles, %d of them in the second step%s", n.drawn, n.triangles, n.late, k.hidden == .Auto ? (r.crowd.pays ? "; hidden ones are left out" : "; not much is hidden") : ""))
 	mu.label(ui, fmt.tprintf("left out: %d beside the picture, %d hidden, %d too small", n.outside, n.hidden, n.small))
 	mu.label(ui, fmt.tprintf("%d chunks looked into; room for %d%s", n.chunks, r.crowd.room, n.lost > 0 ? fmt.tprintf(", %d lost", n.lost) : ""))
+}
+
+// What is streamed to the GPU, how it gets there, and the limit for all of its memory.
+@(private)
+textures_panel :: proc(ui: ^mu.Context, r: ^render.Renderer) {
+	say :: proc(ui: ^mu.Context, name, text: string, color := WHITE) {
+		mu.layout_row(ui, {150, -1})
+		line(ui, color, name, text)
+	}
+	m := &r.memory
+	limit := f64(m.limit)
+	if slide(ui, "Limit for memory", &limit, 256e6, max(f64(render.memory_limit()), 512e6), "MB", .Powers, 1e-6, "%.0f") do r.settings.memory_budget = int(limit)
+	say(ui, "held in all", fmt.tprintf("%s, of that %s streamed", bytes_text(f64(m.total)), bytes_text(f64(m.streamed))))
+	if m.over > 0 do say(ui, "above the limit", bytes_text(f64(m.over)), RED)
+
+	all := render.textures_in_use(r)
+	if len(all) == 0 {
+		mu.layout_row(ui, {-1})
+		mu.label(ui, "no pictures in pages")
+	}
+	for t, i in all {
+		mu.push_id(ui, uintptr(i + 1))
+		defer mu.pop_id(ui)
+		n := &t.numbers
+		say(ui, "pictures in pages", fmt.tprintf("%d; %d pages on their way", len(t.pictures), render.textures_pending(t)))
+		say(ui, "room for pages", fmt.tprintf("%d + %d + %d of at most %d + %d + %d layers", t.layers[0], t.layers[1], t.layers[2], t.settings.folder_layers, t.settings.single_layers, t.settings.light_layers))
+		say(ui, "seen just now", fmt.tprintf("%d pages, %d missing; %.0f %% of the room", n.seen, n.missing, n.full * 100))
+		say(ui, "coarser than asked", fmt.tprintf("%.2f mips, and all by %.2f to fit", n.coarser, n.bias))
+		say(ui, "copied", fmt.tprintf("%d now, %d since the start, %s", n.copied, n.copied_all, bytes_text(f64(n.bytes_all))))
+		thrown, refused := 0, 0
+		for c in t.caches {
+			thrown += c.evicted
+			refused += c.refused
+		}
+		say(ui, "thrown out", fmt.tprintf("%d; %d found no place, %d not wanted any more", thrown, refused, n.dropped))
+		middle, slow := render.page_latency(t)
+		say(ui, "from wish to picture", fmt.tprintf("%.0f ms, 95 %% below %.0f ms", middle, slow))
+		if n.failed > 0 do say(ui, "could not be read", fmt.tprintf("%d pages", n.failed), RED)
+		shown := 0
+		for p in t.pictures do if p.problem != "" && shown < 4 {
+			shown += 1
+			mu.layout_row(ui, {-1})
+			line(ui, RED, p.problem)
+		}
+		bias := f64(t.extra_bias)
+		if slide(ui, "Coarser by", &bias, -1, 4, "mips") do t.extra_bias = f32(bias)
+		slide(ui, "Look ahead", &t.settings.ahead, 0, 0.5, "s")
+		mu.layout_row(ui, {150, -1})
+		mu.checkbox(ui, "Hold the pages", &t.frozen)
+		if .SUBMIT in mu.button(ui, "Forget all pages") do render.forget_pages(t)
+	}
+	if g := &r.terrain.pages; r.settings.ground_pages && g.layers > 0 {
+		n := &g.numbers
+		say(ui, "ground, mixed", fmt.tprintf("%d pages seen, %d missing, room for %d; all %.2f mips coarser", n.seen, n.missing, len(g.places), n.bias))
+		say(ui, "drawn", fmt.tprintf("%d now, %d since the start, %d of them again", n.baked, n.baked_all, n.again_all))
+		mu.layout_row(ui, {-1})
+		mu.checkbox(ui, "Hold the pages of the ground", &g.frozen)
+	}
+	if r.settings.scatter && r.settings.models != nil {
+		k := &r.settings.models.mips
+		say(ui, "trees and stones", fmt.tprintf("%d pictures, %s", k.layers, bytes_text(f64(render.mips_bytes(k)))))
+		say(ui, "256, 1024, 2048 pixels", fmt.tprintf("%d, %d, %d; all %.2f mips coarser to fit", k.numbers.fine[0], k.numbers.fine[1], k.numbers.fine[2], k.numbers.bias))
+		mu.layout_row(ui, {-1})
+		mu.checkbox(ui, "Hold the pictures of trees", &k.frozen)
+	}
+	mu.layout_row(ui, {-1})
+	for v in int(render.PICTURE_VIEWS[0]) ..= int(render.PICTURE_VIEWS[1]) {
+		view := render.Debug_View(v)
+		on := r.debug == view
+		if .CHANGE in mu.checkbox(ui, fmt.tprintf("%v", view), &on) do r.debug, r.debug_layer = on ? view : .None, 0
+	}
+	if r.debug == .Picture_Pool && len(all) > 0 {
+		k := f64(r.debug_layer)
+		if slide(ui, "Which layer", &k, 0, f64(max(all[0].layers[0] + all[0].layers[1] - 1, 1)), format = "%.0f") do r.debug_layer = int(k + 0.5)
+	}
 }
 
 // Mirrors come from the world; probes can be placed here.

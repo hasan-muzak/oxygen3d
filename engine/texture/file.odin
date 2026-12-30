@@ -9,7 +9,7 @@ import "core:fmt"
 // one lies follows from its number, and one read brings all planes of it.
 
 MAGIC   :: 0x4c54584f // "OXTL"
-VERSION :: 1
+VERSION :: 2
 ALIGN   :: 4096
 
 // Around every page lies a border of the pixels next to it, for filters that look over the edge. 4 pixels are enough for 8
@@ -34,6 +34,7 @@ Header :: struct {
 	page_bytes:     u32,
 	start:          u32, // of the pages in the file
 	mean:           [MAX_PLANES][4]f32, // of each plane, 0 to 1
+	light:          [3][256]u32, // of a folder: how many pixels have each value of the first plane, for red, green and blue
 	source:         u64, // hash of the files it was made from and of how
 	check:          u32, // of the header itself with this 0, and of the checksums
 }
@@ -139,6 +140,20 @@ open_file :: proc(path: string) -> (f: File, problem: string) {
 	if header_check(h^, f.checks) != h.check do return f, fmt.tprintf("the header of %s is damaged", path)
 	size, wrong := os.file_size(f.handle)
 	if wrong != nil || int(size) < int(h.start) + l.pages * bytes do return f, fmt.tprintf("%s is too short", path)
+	return
+}
+
+// Mean light of a folder's colours when each is multiplied by `tint` and none gets brighter than 1.
+mean_light :: proc(h: ^Header, tint: [3]f32) -> (mean: [3]f32) {
+	for k in 0 ..< 3 {
+		sum, count: f64
+		for n, v in h.light[k] {
+			c := f64(v) / 255
+			sum += min(c * c * f64(tint[k]), 1) * f64(n)
+			count += f64(n)
+		}
+		mean[k] = f32(sum / max(count, 1))
+	}
 	return
 }
 

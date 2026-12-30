@@ -28,6 +28,7 @@
 #endif
 #include "things_common.slang"
 #include "lighting_common.slang"
+#include "wind.slang"
 #if CROWD
 #include "crowd_common.slang"
 #endif
@@ -77,19 +78,6 @@ static const uint FIRST_REGISTERS = 16384;  // from here on: where the numbers o
 Texture2DArray<float4>         pictures;
 SamplerState                   tiling;
 #else
-// Must match Sheet in engine/render/textures.odin.
-struct Sheet {
-    uint shape;      // binary logarithms of width and height, 5 bits each, then the number of grids; highest bit: is there
-    uint mean[3];
-    uint first[12];  // page of each grid, then the one with the small mips. In the first sheet: frame, mips to be off by
-};
-StructuredBuffer<Sheet>          sheets;
-StructuredBuffer<uint>           page_table;
-RWStructuredBuffer<Atomic<uint>> page_wishes;
-Texture2DArray<float4>           page_colors;
-Texture2DArray<float2>           page_slopes;
-Texture2DArray<float2>           page_rest;
-SamplerState                     page_sampler;
 #include "pages.slang"
 #endif
 #if GLASS
@@ -185,6 +173,11 @@ Material_In material_point(Body b, float3 at, float3 normal, float3 rest, float3
     m.height = frame.view.x + dot(at, m.up);
     m.random = float(b.info.w >> 9 & 127u) / 128;
     m.time = now ? world.time.x : world.time.y;
+#if BENDS
+    m.gust = gust_at(m.place / 512, now ? frame.gusts.xyz : frame.gusts_before.xyz);
+#else
+    m.gust = 1;
+#endif
     m.noise = 0;
     m.sharper = 1;
     m.steady = 1;
@@ -637,6 +630,15 @@ Target fragment_main(Varyings i) {
         s.normal = normalize(lerp(s.normal, b.foot.xyz, bend) + b.foot.xyz * 1e-4);
         if (much > 0.5) s.kind = SOLID;
     }
+#endif
+#if MATERIAL && !WHOLE_PICTURES && !GLASS && !DECAL && !PREVIEW
+    [branch] if (frame.debug.x >= SHOW_PICTURES) {
+        page_watch = true;
+        material_surface(m);
+        s.albedo = page_view();
+    }
+#else
+    if (frame.debug.x >= SHOW_PICTURES) s.albedo = float3(0.05);
 #endif
     Target o;
     o.surface = pack_surface(s);

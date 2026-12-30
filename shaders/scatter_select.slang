@@ -18,6 +18,7 @@ RWStructuredBuffer<Atomic<uint>> state;
 RWStructuredBuffer<uint2>      found;      // instance, then bucket and fade
 RWStructuredBuffer<uint2>      list;       // the same sorted by bucket: instance and fade
 RWStructuredBuffer<uint>       arguments;  // five per draw
+RWStructuredBuffer<Atomic<uint>> near;     // scale over distance of the nearest one of each bucket
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -25,7 +26,8 @@ void start(uint3 id : SV_DispatchThreadID) {
     if (id.x < STATE) state[id.x].store(0);
 }
 
-void emit(uint instance, int bucket, uint fade) {
+void emit(uint instance, int bucket, uint fade, float close) {
+    near[uint(bucket)].max(uint(min(close, 1000) * NEAR_STEPS));
     uint at = state[TOTAL].add(1);
     if (at >= uint(look.most.x)) return;
     found[at] = uint2(instance, uint(bucket) | fade << 16);
@@ -53,23 +55,25 @@ void select_visible(uint3 id : SV_DispatchThreadID) {
     float d = max(length(middle) - radius * 0.5, 0.1);
     float2 reach = grids.reach[int(s.chance.y)].xy;
     float keep = min(1, pow(reach.y / d, 1.2)) * saturate((reach.x - d) / (0.2 * reach.x));
-    float shown = saturate((keep - random_of(o.info)) * 12);
-    if (shown <= 0) return;
+    // The last ones get smaller until they are gone. Whoever stands still would see through half transparent ones for ever.
+    float grown = saturate((keep * (1 + 1 / 12.0) - random_of(o.info)) * 12);
+    if (grown < 0.03) return;
 
+    float close = o.place.w / max(length(middle) - radius, 0.3);
     float screen = tall / d * look.info.x;
     int   level = 0, finest = min(int(look.info.z), s.levels.y - 1);
     while (level < s.levels.y - 1 && screen < s.steps[level]) level++;
     if (level <= finest) {
-        emit(at, s.levels.x + finest, pack_fade(shown, false));
+        emit(at, s.levels.x + finest, pack_fade(1, false, grown), close);
         return;
     }
     if (screen < s.steps[level - 1] && screen > s.steps[level - 1] * 0.88) {
         float finer = (screen / s.steps[level - 1] - 0.88) / 0.12;
-        emit(at, s.levels.x + level - 1, pack_fade(finer * shown, false));
-        emit(at, s.levels.x + level, pack_fade((1 - finer) * shown, true));
+        emit(at, s.levels.x + level - 1, pack_fade(finer, false, grown), close);
+        emit(at, s.levels.x + level, pack_fade(1 - finer, true, grown), close);
         return;
     }
-    emit(at, s.levels.x + level, pack_fade(shown, false));
+    emit(at, s.levels.x + level, pack_fade(1, false, grown), close);
 }
 
 [shader("compute")]
@@ -83,7 +87,7 @@ void arrange() {
     state[GROUPS].store((sum + 63) / 64);
     state[GROUPS + 1].store(1);
     state[GROUPS + 2].store(1);
-    uint count = draws[0].unused.x;
+    uint count = draws[0].count;
     for (uint i = 0; i < count; i++) {
         Draw d = draws[i];
         arguments[i * 5] = d.index_count;

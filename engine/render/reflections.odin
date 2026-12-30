@@ -527,7 +527,7 @@ draw_side :: proc(r: ^Renderer, v: ^Side_View, usual: Frame_Constants, camera: [
 	if crowd do crowd_draw(r, r.crowd.around, .Crowd_Side, need_side(&r.crowd.side, "crowd_side", {depth_write = true}), {}, frame)
 	if plants do scatter_draw(r, &rf.selection, need_side(&rf.holes, "scatter_holes_side", {depth_write = true}), frame)
 	if r.settings.terrain {
-		p := need_side(&rf.terrain, r.terrain.material != nil ? "terrain_layers_side" : "terrain_side", {depth_write = true, cull = r.terrain.pipeline.cull})
+		p := need_side(&rf.terrain, terrain_shader(r.terrain.material, side = true), {depth_write = true, cull = r.terrain.pipeline.cull})
 		quarter := r.terrain.index_count / 4
 		terrain_draw_patches(r, p, frame, v.ground.whole[:], 0, r.terrain.index_count)
 		for q, i in v.ground.quarters do terrain_draw_patches(r, p, frame, q[:], i * quarter, quarter)

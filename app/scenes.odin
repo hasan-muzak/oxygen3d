@@ -48,8 +48,8 @@ all_materials :: proc(folder: string, decals := true) -> []string {
 	return out[:]
 }
 
-scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^Fly_Camera, ground: ^planet.Ground, terrain: bool, whole_textures := false, picture_folders := "", pages := render.DEFAULT_TEXTURES) -> (problem: string) {
-	if problem = render.open_materials(&s.materials, "assets/materials", pages = pages, whole = whole_textures); problem != "" do return
+scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^Fly_Camera, ground: ^planet.Ground, terrain: bool, whole_textures := false, picture_folders := "", textures: ^render.Textures = nil) -> (problem: string) {
+	if problem = render.open_materials(&s.materials, "assets/materials", textures = textures, whole = whole_textures); problem != "" do return
 	s.materials.watching = true
 	view := camera_basis(camera)
 	level := linalg.normalize(camera.heading)
@@ -180,8 +180,8 @@ Texture_Record :: struct {
 	most:    f32,
 }
 
-texture_record :: proc(k: ^Texture_Record, m: ^render.Materials, begin := false) {
-	n := &m.pages.numbers
+texture_record :: proc(k: ^Texture_Record, t: ^render.Textures, begin := false) {
+	n := &t.numbers
 	if begin do k.first = n^
 	else {
 		append(&k.waiting, n.seen > 0 ? f32(n.missing) / f32(n.seen) * 100 : 0)
@@ -193,7 +193,7 @@ texture_record :: proc(k: ^Texture_Record, m: ^render.Materials, begin := false)
 	}
 }
 
-texture_report :: proc(k: ^Texture_Record, m: ^render.Materials) {
+texture_report :: proc(k: ^Texture_Record, t: ^render.Textures) {
 	line :: proc(name, unit: string, values: []f32) {
 		v := slice.clone(values, context.temp_allocator)
 		if len(v) == 0 do return
@@ -201,7 +201,7 @@ texture_report :: proc(k: ^Texture_Record, m: ^render.Materials) {
 		at :: proc(v: []f32, share: f64) -> f32 { return v[min(int(f64(len(v)) * share), len(v) - 1)] }
 		fmt.printfln("%-28s %8.2f %8.2f %8.2f %8.2f %s", name, at(v, 0.5), at(v, 0.95), at(v, 0.99), v[len(v) - 1], unit)
 	}
-	n := &m.pages.numbers
+	n := &t.numbers
 	fmt.printfln("%-28s %8s %8s %8s %8s", "pages of pictures", "median", "95%", "99%", "worst")
 	line("seen", "", k.seen[:])
 	line("seen but not there yet", "%", k.waiting[:])
@@ -210,7 +210,7 @@ texture_report :: proc(k: ^Texture_Record, m: ^render.Materials) {
 	line("copied in a frame", "MB", k.bytes[:])
 	line("from the wish to the copy", "ms (of the last 256)", n.latency[:min(n.latencies, len(n.latency))])
 	places, used := 0, 0
-	for c in m.pages.caches {
+	for c in t.caches {
 		places += len(c.slots)
 		for s in c.slots do if s.page >= 0 do used += 1
 	}

@@ -140,9 +140,11 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .RGBA16F: return .RGBA16Float
 	case .D32F:    return .Depth32Float
 	case .BC3:     return .BC3_RGBA
+	case .BC1:     return .BC1_RGBA
 	case .BC4:     return .BC4_RUnorm
 	case .BC5:     return .BC5_RGUnorm
 	case .BC7:     return .BC7_RGBAUnorm
+	case .BC6H:    return .BC6H_RGBUfloat
 	}
 	return .Invalid
 }
@@ -265,6 +267,8 @@ allocated :: proc() -> int {
 memory :: proc() -> []Memory {
 	return ctx.memory[:]
 }
+
+texture_bytes :: proc(t: Texture) -> int { return t.native == nil ? 0 : int((^MTL.Texture)(t.native)->allocatedSize()) }
 
 // Every texture there is now.
 textures :: proc() -> []Held_Texture {
@@ -895,11 +899,39 @@ copy_range :: proc(from: Buffer_Slice, to: Buffer, offset, bytes: int) {
 
 // Fills a square of a compressed texture. Its place and size are multiples of 4 pixels.
 copy_blocks :: proc(from: Buffer_Slice, to: Texture, place: [2]int, side, layer, level: int) {
-	row := side / 4 * (to.desc.format == .BC4 ? 8 : 16)
+	row := side / 4 * (to.desc.format == .BC4 || to.desc.format == .BC1 ? 8 : 16)
 	size := MTL.Size{NS.UInteger(side), NS.UInteger(side), 1}
 	origin := MTL.Origin{NS.UInteger(place.x), NS.UInteger(place.y), 0}
 	ctx.copies->copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin((^MTL.Buffer)(from.buffer.native), NS.UInteger(from.offset),
 		NS.UInteger(row), NS.UInteger(row * side / 4), size, (^MTL.Texture)(to.native), NS.UInteger(layer), NS.UInteger(level), origin)
+}
+
+// Moves a square to another texture of the same format, between begin_copies and end_copies.
+copy_square :: proc(from, to: Texture, from_place, to_place: [2]int, side, from_layer, to_layer, level: int) {
+	ctx.copies->copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+		(^MTL.Texture)(from.native), NS.UInteger(from_layer), NS.UInteger(level), MTL.Origin{NS.UInteger(from_place.x), NS.UInteger(from_place.y), 0}, MTL.Size{NS.UInteger(side), NS.UInteger(side), 1},
+		(^MTL.Texture)(to.native), NS.UInteger(to_layer), NS.UInteger(level), MTL.Origin{NS.UInteger(to_place.x), NS.UInteger(to_place.y), 0})
+}
+
+// `count` layers with all their mips, between begin_copies and end_copies.
+copy_some_layers :: proc(from, to: Texture, from_layer, to_layer, count: int) {
+	a, b := (^MTL.Texture)(from.native), (^MTL.Texture)(to.native)
+	ctx.copies->copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(a, NS.UInteger(from_layer), 0, b, NS.UInteger(to_layer), 0, NS.UInteger(count), a->mipmapLevelCount())
+}
+
+// One mip of a layer into one of the same size, between begin_copies and end_copies.
+copy_mip :: proc(from, to: Texture, from_layer, to_layer, from_mip, to_mip: int) {
+	size := MTL.Size{NS.UInteger(max(1, to.desc.width >> uint(to_mip))), NS.UInteger(max(1, to.desc.height >> uint(to_mip))), 1}
+	ctx.copies->copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+		(^MTL.Texture)(from.native), NS.UInteger(from_layer), NS.UInteger(from_mip), {}, size, (^MTL.Texture)(to.native), NS.UInteger(to_layer), NS.UInteger(to_mip), {})
+}
+
+// Fills one mip of a layer with blocks of 16 bytes, between begin_copies and end_copies.
+fill_mip :: proc(from: Buffer_Slice, to: Texture, layer, mip: int) {
+	w, h := max(1, to.desc.width >> uint(mip)), max(1, to.desc.height >> uint(mip))
+	row := (w + 3) / 4 * 16
+	ctx.copies->copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin((^MTL.Buffer)(from.buffer.native), NS.UInteger(from.offset),
+		NS.UInteger(row), NS.UInteger(row * ((h + 3) / 4)), {NS.UInteger(w), NS.UInteger(h), 1}, (^MTL.Texture)(to.native), NS.UInteger(layer), NS.UInteger(mip), {})
 }
 
 generate_mips :: proc(textures: ..Texture) {
@@ -953,6 +985,12 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 	}
 	ctx.render = frame().cmd->renderCommandEncoderWithDescriptor(d)
 	ctx.render->setFrontFacingWinding(.CounterClockwise)
+}
+
+// Draws from here on go into this part of the target only, as if it were all of it.
+set_area :: proc(x, y, width, height: int) {
+	ctx.render->setViewport({f64(x), f64(y), f64(width), f64(height), 0, 1})
+	ctx.render->setScissorRect({NS.UInteger(x), NS.UInteger(y), NS.UInteger(width), NS.UInteger(height)})
 }
 
 @(private)

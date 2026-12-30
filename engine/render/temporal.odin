@@ -27,6 +27,7 @@ Past :: struct {
 	eye:       [3]f64, // planet-centred, so there is no origin that could move
 	fov_y:     f64,
 	wind:      [4]f32,
+	gusts:     [4]f32,
 	known:     bool,
 }
 
@@ -42,7 +43,7 @@ view_is_cut :: proc "contextless" (p: Past, c: Camera, above: f64) -> bool {
 // Whether things that move by themselves write how.
 @(private)
 with_moving :: proc(s: Settings) -> bool {
-	return (s.scatter && s.weather || with_things(s) || with_crowd(s)) && with_history(s)
+	return ((s.scatter || with_grass(s)) && s.weather || with_things(s) || with_crowd(s)) && with_history(s)
 }
 
 // Whether pictures are put together from several frames, by whatever filter.

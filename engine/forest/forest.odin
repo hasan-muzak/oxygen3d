@@ -36,17 +36,11 @@ Layer :: enum i32 {
 }
 
 @(private)
-Vertex :: struct {
-	place:   [3]f32,
-	normal:  [2]i16,
-	uv, uv2: [2]f32,
-}
+Vertex :: render.Model_Vertex
 
 // `color` holds the square root of the colour and the outline, `detail` occlusion, normal y, roughness, normal x.
 @(private)
-Picture :: struct {
-	color, detail: [][4]u8,
-}
+Picture :: render.Impostor_Picture
 
 @(private)
 Builder :: struct {
@@ -225,50 +219,7 @@ paint :: proc(layer: Layer) -> (p: Picture) {
 				from = to
 			}
 		}
-	case .Far_Conifer, .Far_Broadleaf: // drawn from the tree itself, see portrait
-	}
-	return
-}
-
-// Draws a tree from its side: what the last level of detail shows on its boards.
-@(private)
-portrait :: proc(b: ^Builder, parts: []render.Model_Part, height, wide: f32, pictures: ^[Layer]Picture) -> (p: Picture) {
-	p = picture_start({0.05, 0.08, 0.03}, 0)
-	near := make([]f32, SIZE * SIZE)
-	defer delete(near)
-	slice.fill(near, -1e9)
-	for part in parts {
-		from := pictures[Layer(part.layer)]
-		for k := int(part.first); k < int(part.first + part.count); k += 3 {
-			v: [3]Vertex
-			q: [3][2]f32
-			for &one, i in v {
-				one = b.vertices[b.indices[k + i]]
-				q[i] = {(one.place.x / wide * 0.5 + 0.5) * SIZE, (0.995 - one.place.y / height * 0.99) * SIZE}
-			}
-			area := linalg.cross(q[1] - q[0], q[2] - q[0])
-			if abs(area) < 0.01 do continue
-			low, high := linalg.min(q[0], q[1], q[2]), linalg.max(q[0], q[1], q[2])
-			for y in max(int(low.y), 0) ..= min(int(high.y), SIZE - 1) do for x in max(int(low.x), 0) ..= min(int(high.x), SIZE - 1) {
-				at := [2]f32{f32(x), f32(y)} + 0.5
-				w1, w2 := linalg.cross(at - q[0], q[2] - q[0]) / area, linalg.cross(q[1] - q[0], at - q[0]) / area
-				w0 := 1 - w1 - w2
-				if min(w0, w1, w2) < 0 do continue
-				z := v[0].place.z * w0 + v[1].place.z * w1 + v[2].place.z * w2
-				i := y * SIZE + x
-				if z < near[i] do continue
-				uv := v[0].uv * w0 + v[1].uv * w1 + v[2].uv * w2
-				uv -= linalg.floor(uv)
-				source := min(int(uv.y * SIZE), SIZE - 1) * SIZE + min(int(uv.x * SIZE), SIZE - 1)
-				c := from.color[source]
-				if part.cutoff > 0 && c.a < 128 do continue
-				near[i] = z
-				// Farther inside it is darker.
-				deep := clamp(0.75 + 0.25 * z / wide, 0.4, 1)
-				p.color[i] = {u8(f32(c.r) * deep), u8(f32(c.g) * deep), u8(f32(c.b) * deep), 255}
-				p.detail[i] = {byte_of(deep), 128, 200, 128}
-			}
-		}
+	case .Far_Conifer, .Far_Broadleaf: // taken of the tree itself, see engine/render/impostor.odin
 	}
 	return
 }
@@ -458,7 +409,7 @@ boards :: proc(b: ^Builder, count: int, wide, height: f32, normal_up: f32) {
 }
 
 // Models and rules for `f`, around `place` on the planet.
-make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: string) {
+make_models :: proc(f: Forest, place: [3]f64, whole := false) -> (m: render.Models, problem: string) {
 	f := f
 	b: Builder
 	b.seed = 4711
@@ -469,7 +420,7 @@ make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: str
 	models := make([dynamic]render.Model, context.temp_allocator)
 	part :: proc(b: ^Builder, from: int, layer: Layer, second: Layer, two: bool) -> render.Model_Part {
 		cut := layer == .Bark || layer == .Rock ? f32(0) : 0.5
-		return {u32(from), u32(len(b.indices) - from), i32(layer), two ? i32(second) : -1, cut}
+		return {u32(from), u32(len(b.indices) - from), i32(layer), two ? i32(second) : -1, cut, 0}
 	}
 
 	f.triangles = clamp(f.triangles, 400, 200_000)
@@ -477,7 +428,7 @@ make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: str
 		name:                string,
 		height, wide, thick: f32,
 	}{{"conifer", 15, 3.2, 0.21}, {"broadleaf", 12, 4.4, 0.24}}
-	last: [2][]render.Model_Part // the level the boards are drawn from
+	last: [2][]render.Model_Part // the level that the pictures from all sides are taken of
 	for tree, kind in TREES {
 		// Every level has a quarter of the triangles of the one before, and leaves that are larger for it.
 		levels := make([]render.Model_Level, render.MAX_LEVELS, context.temp_allocator)
@@ -486,8 +437,12 @@ make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: str
 			level.height = steps[l]
 			if l == render.MAX_LEVELS - 1 {
 				from := len(b.indices)
-				boards(&b, 3, tree.wide, tree.height, 0.7)
-				level.parts = slice.clone([]render.Model_Part{part(&b, from, kind == 0 ? .Far_Conifer : .Far_Broadleaf, .Moss, false)}, context.temp_allocator)
+				first := u32(len(b.vertices))
+				for corner in render.impostor_corners(tree.height, tree.wide) do append(&b.vertices, corner)
+				append(&b.indices, first, first + 1, first + 2, first, first + 2, first + 3)
+				far := part(&b, from, kind == 0 ? .Far_Conifer : .Far_Broadleaf, .Moss, false)
+				far.tiles = render.IMPOSTOR_TILES
+				level.parts = slice.clone([]render.Model_Part{far}, context.temp_allocator)
 				continue
 			}
 			share := 1 / f32(int(1) << uint(l * 2))
@@ -558,7 +513,7 @@ make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: str
 		delete(p.detail)
 	}
 	for &p, layer in pictures do if layer < .Far_Conifer do p = paint(layer)
-	for tree, kind in TREES do pictures[kind == 0 ? .Far_Conifer : .Far_Broadleaf] = portrait(&b, last[kind], tree.height, tree.wide, &pictures)
+	for tree, kind in TREES do pictures[kind == 0 ? .Far_Conifer : .Far_Broadleaf] = render.bake_impostor(b.vertices[:], b.indices[:], last[kind], tree.height, tree.wide, slice.enumerated_array(&pictures), SIZE, SIZE)
 	colors, details: [dynamic]byte
 	defer delete(colors)
 	defer delete(details)
@@ -611,7 +566,7 @@ make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: str
 	defer delete(mesh)
 	copy(mesh, slice.to_bytes(b.vertices[:]))
 	copy(mesh[len(b.vertices) * size_of(Vertex):], slice.to_bytes(b.indices[:]))
-	m, problem = render.make_models("the made-up forest", set, rules, mesh, colors[:], details[:])
+	m, problem = render.make_models("the made-up forest", set, rules, mesh, colors[:], details[:], whole)
 	if problem != "" do return
 	m.grids, m.slots = grids, cells
 	// One view sees no more than what stands around, but shadow maps look at all of it, and levels that change over count twice.

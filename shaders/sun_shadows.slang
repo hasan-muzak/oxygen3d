@@ -154,7 +154,7 @@ void find_sun(uint3 id : SV_DispatchThreadID) {
     if (shadows.count.w == 0) { output[id.xy] = clear; return; }
 
     float4 packed = surface.Load(int3(p, 0));
-    bool   leaf = uint(packed.w * 3 + 0.5) == LEAF;
+    bool   leaf = leafy(uint(packed.w * 3 + 0.5));
     float3 bumpy = from_octahedron(packed.xy * 2 - 1);
     // Nothing to shade where the surface turns away; leaves let light through.
     if (!leaf && dot(bumpy, frame.sun.xyz) <= 0) { output[id.xy] = 0; return; }

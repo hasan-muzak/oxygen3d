@@ -86,10 +86,14 @@ Options :: struct {
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
 	no_soil:       bool   `usage:"With --scene in a --landscape, let bodies end at the ground in a hard line, to compare."`,
-	whole_textures: bool  `usage:"With --scene, keep the pictures of materials in memory with all their pixels instead of only the pages that are seen."`,
-	page_layers:   int    `usage:"With --scene, room for so many times 256 pages of folders of pictures, 20.6 MB each (default 4)."`,
-	page_copies:   int    `usage:"With --scene, pages copied to the GPU in a frame at most (default 48)."`,
-	page_cells:    int    `usage:"With --scene, pages that can be on their way at once, 70 KB each (default 192)."`,
+	whole_textures: bool  `usage:"Keep the pictures of materials, of the ground and of what grows on it in memory with all their pixels instead of only the pages that are seen."`,
+	page_layers:   int    `usage:"Room for at most so many times 256 pages of folders of pictures, 20.6 MB each (default 8)."`,
+	gpu_budget:    f64    `usage:"Megabytes the engine may hold on the GPU; pictures get coarser to stay below (default 80 % of what the system advises)."`,
+	page_copies:   int    `usage:"Pages copied to the GPU in a frame at most (default 48)."`,
+	page_cells:    int    `usage:"Pages that can be on their way at once, 70 KB each (default 192)."`,
+	ground_pages:  bool   `usage:"Mix the layers of the ground once, into pages that are kept, instead of for every pixel of every frame."`,
+	blades:        bool   `usage:"Blades of grass around the camera, where the material of the ground says so."`,
+	page_ahead:    f64    `usage:"Seconds that pages are fetched ahead of a moving camera; negative for not at all (default 0.12)."`,
 	picture_folders: string `usage:"With --scene Pictures, a folder of folders, each with color, normal, arm and height as .jpg or .png."`,
 	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
 	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
@@ -451,10 +455,16 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		gpu.begin_frame()
 		render.render(r, view, target)
 		gpu.end_frame()
+		if render.textures_cooking(r) {
+			settled = -1 // that is no matter of frames
+			time.sleep(5 * time.Millisecond)
+			continue
+		}
 		// Temporal filtering needs a while to converge on a still picture.
-		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 do continue
+		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 || render.pictures_pending(r) + render.mips_pending(r) > 0 do continue
 		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) && render.crowd_pending(r) == 0 do break
 	}
+	if n := render.pictures_pending(r); n > 0 do fmt.eprintfln("%d pictures and pages are still on their way", n)
 	if m := r.settings.materials; m != nil {
 		for g in m.groups do if g.problem != "" do fmt.eprintfln("%s: %s", m.set.materials[g.master].name, g.problem)
 		for problem in render.picture_problems(m) do fmt.eprintln(problem)
@@ -497,8 +507,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	panel.editor.visible = o.show_materials
 	panel.land.shown, panel.land.visible = land, o.show_landscape
 	record: Texture_Record
-	paged := o.bench > 0 && r.settings.materials != nil && !r.settings.materials.whole
-	if paged do texture_record(&record, r.settings.materials, begin = true)
+	pages: ^render.Textures
+	if all := render.textures_in_use(r); o.bench > 0 && len(all) > 0 do pages = all[0]
+	if pages != nil do texture_record(&record, pages, begin = true)
 	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture || o.show_materials || o.show_landscape ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
 		gpu.autorelease_scope()
 		profile.begin_frame()
@@ -525,7 +536,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
 		gpu.end_frame()
-		if paged do texture_record(&record, r.settings.materials)
+		if pages != nil do texture_record(&record, pages)
 		if i < o.frames && o.shot != "" {
 			gpu.wait_idle()
 			base, end := o.shot, ""
@@ -542,7 +553,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		fmt.printfln("%d pipelines: %.2f s to read the shaders, %.2f s to finish them for this GPU", cost.pipelines, cost.reading, cost.finishing)
 		report := profile.make_report()
 		profile.print_report(report)
-		if paged && len(r.settings.materials.pages.pictures) > 0 do texture_report(&record, r.settings.materials)
+		if pages != nil do texture_report(&record, pages)
+		if n := render.grass_count(r); n.cells > 0 do fmt.printfln("grass: %d blades (%v) in %d cells (%d more hidden) and %d batches, %d triangles, %d lost", n.blades[0] + n.blades[1] + n.blades[2], n.blades, n.cells, n.hidden, n.batches, n.triangles, n.lost)
+		if g := &r.terrain.pages; r.settings.ground_pages do fmt.printfln("ground pages: %v, room for %d", g.numbers, len(g.places))
 		total := 0
 		for m in gpu.memory() {
 			total += m.bytes
@@ -828,6 +841,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			action = overlay.draw(panel, r, output, {
 				{"terrain", &settings.terrain},
 				{"models", &settings.scatter},
+				{"grass", &settings.grass},
 				{"outdoors", &settings.outdoors},
 				{"shadows", &settings.shadows},
 				{"glare", &settings.glare},
@@ -904,6 +918,9 @@ main :: proc() {
 	settings.outdoors = !o.no_outdoors
 	settings.shadows = !o.no_shadows
 	settings.quality = o.quality
+	settings.memory_budget = int(o.gpu_budget * 1e6)
+	settings.ground_pages = o.ground_pages
+	settings.grass = o.blades
 	settings.frame_budget = o.budget
 	settings.lowest_scale = o.lowest_scale > 0 ? f32(clamp(o.lowest_scale, 0.35, 1)) : 0
 	if o.custom != "" {
@@ -987,11 +1004,22 @@ main :: proc() {
 		}
 		settings.maps = &maps
 	}
+	// The ground and the materials read their pictures from the same pages.
+	textures: ^render.Textures
+	if !o.whole_textures && (settings.terrain && !o.no_material || o.scene != .None) {
+		pages := render.DEFAULT_TEXTURES
+		if o.page_layers > 0 do pages.folder_layers = o.page_layers
+		if o.page_copies > 0 do pages.per_frame = o.page_copies
+		if o.page_cells > 0 do pages.cells = o.page_cells
+		if o.page_ahead != 0 do pages.ahead = max(o.page_ahead, 0)
+		textures = new(render.Textures)
+		render.open_textures(textures, pages)
+	}
 	material: render.Material
 	if settings.terrain && !o.no_material {
 		path := o.material != "" ? o.material : "assets/ground/material.json"
 		problem: string
-		material, problem = render.load_material(path)
+		material, problem = render.load_material(path, textures)
 		if problem == "" do settings.material = &material
 		else if o.material != "" {
 			fmt.eprintln(problem)
@@ -1003,7 +1031,7 @@ main :: proc() {
 		start := render.make_ground(settings)
 		camera := make_camera(o, &start)
 		problem: string
-		if models, problem = forest.make_models(forest_of(o), linalg.normalize(camera.position)); problem != "" {
+		if models, problem = forest.make_models(forest_of(o), linalg.normalize(camera.position), o.whole_textures); problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
 		}
@@ -1011,7 +1039,7 @@ main :: proc() {
 	} else if settings.terrain && !o.no_models {
 		path := o.models != "" ? o.models : "assets/models/forest.json"
 		problem: string
-		models, problem = render.load_models(path)
+		models, problem = render.load_models(path, o.whole_textures)
 		if problem == "" do settings.models = &models
 		else if o.models != "" {
 			fmt.eprintln(problem)
@@ -1036,11 +1064,7 @@ main :: proc() {
 	}
 	scenes: Scenes
 	if o.scene != .None {
-		pages := render.DEFAULT_TEXTURES
-		if o.page_layers > 0 do pages.folder_layers = o.page_layers
-		if o.page_copies > 0 do pages.per_frame = o.page_copies
-		if o.page_cells > 0 do pages.cells = o.page_cells
-		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain, o.whole_textures, o.picture_folders, pages); problem != "" {
+		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain, o.whole_textures, o.picture_folders, textures); problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
 		}

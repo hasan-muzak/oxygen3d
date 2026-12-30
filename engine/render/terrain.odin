@@ -30,6 +30,9 @@ Terrain :: struct {
 	gen_surface_height: gpu.Compute_Pipeline,
 	gen_surface:        gpu.Compute_Pipeline,
 	pipeline:           gpu.Render_Pipeline,
+	views:              gpu.Render_Pipeline, // for views of its pages, once one was asked for
+	wishes:             gpu.Render_Pipeline, // asks for pages of the material
+	pages:              Ground_Pages, // its layers, mixed; empty unless the settings want them
 }
 
 @(private)
@@ -103,17 +106,36 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	t.gen_height = gpu.create_compute_pipeline(generator, "gen_height", {11, 11, 1}) or_return
 	t.gen_surface_height = gpu.create_compute_pipeline(generator, "gen_surface_height", {8, 8, 1}) or_return
 	t.gen_surface = gpu.create_compute_pipeline(generator, "gen_surface", {8, 8, 1}) or_return
+	if settings.material != nil && settings.material.pages != nil {
+		t.wishes = gpu.create_render_pipeline({shader = "terrain_wish", vertex = "vertex_main", fragment = "fragment_main", depth = .D32F, depth_write = true, cull = .Back}) or_return
+	}
+	if settings.ground_pages && settings.material != nil && settings.material.pages != nil do ground_pages_open(&t.pages) or_return
 	return terrain_pipelines(t, settings)
+}
+
+@(private)
+terrain_shader :: proc(m: ^Material, side := false) -> string {
+	NAMES := [3][2]string{{"terrain", "terrain_side"}, {"terrain_layers", "terrain_layers_side"}, {"terrain_pages", "terrain_pages_side"}}
+	return NAMES[m == nil ? 0 : m.pages == nil ? 1 : 2][int(side)]
 }
 
 // What draws the ground. Depends on whether movement is recorded.
 @(private)
 terrain_pipelines :: proc(t: ^Terrain, settings: Settings) -> bool {
 	gpu.destroy_render_pipeline(&t.pipeline)
+	gpu.destroy_render_pipeline(&t.views) // made again when a view wants it
+	t.pipeline = terrain_pipeline(settings, terrain_shader(settings.material)) or_return
+	gpu.destroy_render_pipeline(&t.pages.draw)
+	if t.pages.table.native != nil do t.pages.draw = terrain_pipeline(settings, "terrain_ground") or_return
+	return true
+}
+
+@(private = "file")
+terrain_pipeline :: proc(settings: Settings, shader: string) -> (p: gpu.Render_Pipeline, ok: bool) {
 	targets := [2]gpu.Format{GBUFFER_NORMALS, MOVED}
 	moving := with_moving(settings)
-	t.pipeline = gpu.create_render_pipeline({
-		shader      = settings.material != nil ? "terrain_layers" : "terrain",
+	return gpu.create_render_pipeline({
+		shader      = shader,
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = GBUFFER_COLORS,
@@ -122,8 +144,17 @@ terrain_pipelines :: proc(t: ^Terrain, settings: Settings) -> bool {
 		depth       = .D32F,
 		depth_write = true,
 		cull        = .Back,
-	}) or_return
-	return true
+	})
+}
+
+// What draws the ground in this frame: views of its pages have a shader of their own.
+@(private)
+terrain_pipeline_now :: proc(r: ^Renderer) -> gpu.Render_Pipeline {
+	t := &r.terrain
+	if with_ground_pages(r) && (r.debug < GROUND_VIEWS[0] || r.debug >= PICTURE_VIEWS[1]) do return t.pages.draw
+	if r.debug < PICTURE_VIEWS[0] || r.debug >= PICTURE_VIEWS[1] || t.material == nil || t.material.pages == nil do return t.pipeline
+	if t.views.native == nil do t.views, _ = terrain_pipeline(r.settings, "terrain_views")
+	return t.views.native == nil ? t.pipeline : t.views
 }
 
 @(private)
@@ -140,6 +171,9 @@ terrain_destroy :: proc(t: ^Terrain) {
 	gpu.destroy_compute_pipeline(&t.gen_surface_height)
 	gpu.destroy_compute_pipeline(&t.gen_surface)
 	gpu.destroy_render_pipeline(&t.pipeline)
+	gpu.destroy_render_pipeline(&t.views)
+	gpu.destroy_render_pipeline(&t.wishes)
+	if t.pages.table.native != nil do ground_pages_close(&t.pages)
 	t^ = {}
 }
 
@@ -173,23 +207,47 @@ terrain_update :: proc(t: ^Terrain) {
 terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	profile.zone("terrain draw")
 	t := &r.terrain
-	terrain_draw_patches(r, t.pipeline, frame, t.planet.draws[:], 0, t.index_count)
+	p := terrain_pipeline_now(r)
+	terrain_draw_patches(r, p, frame, t.planet.draws[:], 0, t.index_count, p.native == t.pages.draw.native ? .Pages : .Layers)
+}
+
+// What the shader reads beside the layers themselves; see shaders/terrain.slang.
+@(private)
+Ground_Way :: enum {
+	Layers,
+	Pages,
+	Wish, // for them
+	Bake, // of them
 }
 
 @(private)
-terrain_draw_patches :: proc(r: ^Renderer, pipeline: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, patches: []planet.Patch, first, count: int) {
+terrain_draw_patches :: proc(r: ^Renderer, pipeline: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, patches: []planet.Patch, first, count: int, way := Ground_Way.Layers, numbers := gpu.Buffer_Slice{}) {
 	t := &r.terrain
 	if len(patches) == 0 do return
 	// Same order as the declarations in shaders/terrain.slang.
-	buffers: [dynamic; 3]gpu.Buffer_Slice
-	textures: [dynamic; 7]gpu.Texture
+	buffers: [dynamic; 9]gpu.Buffer_Slice
+	textures: [dynamic; 11]gpu.Texture
 	append(&buffers, frame, gpu.upload_slice(patches))
 	append(&textures, t.heights, t.albedos, t.normals)
-	if t.material != nil {
-		append(&buffers, t.layers)
-		append(&textures, t.weights[0], t.weights[1], t.material.colors, t.material.details)
-	}
 	samplers := [2]gpu.Sampler{r.sampler, t.sampler}
+	if m := t.material; m != nil {
+		append(&buffers, t.layers)
+		append(&textures, t.weights[0], t.weights[1])
+		if m.pages != nil {
+			bind_pages(m.pages, &buffers)
+			append(&textures, ..m.pages.pools[:3]) // no layer holds light
+			samplers[1] = m.pages.sampler
+			g := &t.pages
+			switch way {
+			case .Layers:
+			case .Pages:
+				append(&buffers, g.constants, gpu.Buffer_Slice{buffer = g.table})
+				append(&textures, ..g.pools[:])
+			case .Wish: append(&buffers, g.constants, gpu.Buffer_Slice{buffer = g.table}, gpu.Buffer_Slice{buffer = g.wishes[g.now]})
+			case .Bake: append(&buffers, numbers, gpu.Buffer_Slice{buffer = g.late[g.now]})
+			}
+		} else do append(&textures, m.colors, m.details)
+	}
 	gpu.draw_indexed_u16(pipeline, {
 		buffers  = buffers[:],
 		textures = textures[:],

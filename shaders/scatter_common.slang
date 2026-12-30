@@ -34,7 +34,8 @@ struct Draw {
     float cutoff;      // 0 for solid things
     uint  first_index;
     uint  index_count;
-    uint2 unused;
+    uint  count;       // of all draws, in the first
+    uint  tiles;       // of a picture from all sides, see impostor.slang; 0 for a mesh
 };
 
 struct Vertex {
@@ -50,6 +51,8 @@ static const uint FILLED  = 2 * MAX_BUCKETS;
 static const uint TOTAL   = 3 * MAX_BUCKETS;      // number found
 static const uint GROUPS  = 3 * MAX_BUCKETS + 1;  // for the indirect dispatch
 static const uint STATE   = 3 * MAX_BUCKETS + 4;
+
+static const float NEAR_STEPS = 65536;  // of the numbers that say how near things come; see mips.odin
 
 float4 unpack_turn(uint2 v) {
     int4 i = int4(int(v.x << 16) >> 16, int(v.x) >> 16, int(v.y << 16) >> 16, int(v.y) >> 16);
@@ -74,9 +77,11 @@ float random_of(uint info) {
     return float(info >> 8) / 16777216.0;
 }
 
-// An instance chosen for a view: its number and how much of it shows. Two levels
+// An instance chosen for a view: its number, how much of it shows, and how much of its size it has. Two levels
 // of detail that change over cover each other's holes.
-uint pack_fade(float fade, bool holes) {
-    return uint(saturate(fade) * 255 + 0.5) | (holes ? 256u : 0u);
+uint pack_fade(float fade, bool holes, float grown) {
+    return uint(saturate(fade) * 255 + 0.5) | (holes ? 256u : 0u) | uint(saturate(grown) * 127 + 0.5) << 9;
 }
+
+float grown_of(uint fade) { return float(fade >> 9 & 127u) / 127; }
 #endif

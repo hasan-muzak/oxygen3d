@@ -38,6 +38,7 @@ GRIDS := [Grid]Grid_Info {
 	.Trees  = {17, 1500, 420},
 	.Shrubs = {18, 320, 120},
 	.Herbs  = {19, 100, 60},
+	.Grass  = {21, 45, 12},
 }
 
 @(private)
@@ -171,6 +172,7 @@ scatter_update :: proc(s: ^Scatter, t: ^Terrain, camera: [3]f64, ground_height: 
 		s.searched = camera
 		s.missing = false
 		for grid in Grid {
+			if s.models.tallest[grid] <= 0 do continue // no rule plants anything there
 			if linalg.length(camera) - ground.radius - ground_height > s.models.grids[grid].reach do continue
 			for face in 0 ..< i32(6) do search(s, ground, {face = face}, grid, camera, ground_height)
 		}
@@ -294,7 +296,7 @@ scatter_look_from :: proc(s: ^Scatter, v: ^Selection, planes: [6][4]f64, eye, ca
 		for p in planes do if linalg.dot(p.xyz, d) + p.w < -c.radius do continue next
 		append(&slots, u32(i))
 	}
-	choose(s, v, look, slots, "scatter look", early)
+	choose(s, v, look, slots, "scatter look", early, picture = v == s.view)
 }
 
 // The same for a shadow map. Nothing finer than level `finest` is used, and
@@ -320,7 +322,7 @@ scatter_look_from_sun :: proc(s: ^Scatter, v: ^Selection, c: ^Cascade, camera: [
 }
 
 @(private)
-choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name: string, early := false) {
+choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name: string, early := false, picture := false) {
 	look, slots := look, slots
 	if len(slots) == 0 do append(&slots, 0)
 	look.info.y, look.most.x = f32(len(slots)), f32(s.models.most)
@@ -330,6 +332,7 @@ choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name
 		buffers = {
 			gpu.upload(&look), s.grids, gpu.upload_slice(slots[:]), s.centers, whole(s.instances), whole(s.models.spreads),
 			whole(s.models.draws), whole(v.state), whole(found^), whole(v.list), whole(v.arguments),
+			whole(picture ? s.models.mips.seen[s.models.mips.now] : s.models.mips.ignored),
 		},
 	}
 	if early do gpu.begin_early()
@@ -347,17 +350,25 @@ scatter_draw :: proc(r: ^Renderer, v: ^Selection, pipeline: gpu.Render_Pipeline,
 	profile.zone("scatter draw")
 	s := &r.scatter
 	gpu.draw_indirect(pipeline, {
-		buffers = {frame, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.spreads), whole(s.models.draws)},
-		textures = {s.models.colors, s.models.details},
+		buffers = {frame, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.spreads), s.models.mips.table, whole(s.models.draws)},
+		textures = model_pictures(s.models),
 		samplers = {s.sampler},
 	}, s.models.indices, v.arguments, 0, s.models.draw_count, size_of(Model_Draw))
+}
+
+// In the order of shaders/scatter.slang. In the temporary allocator.
+@(private)
+model_pictures :: proc(m: ^Models) -> []gpu.Texture {
+	all := make([]gpu.Texture, 2 * len(MIP_SIZES), context.temp_allocator)
+	for a, i in m.mips.arrays do all[i * 2], all[i * 2 + 1] = a[0], a[1]
+	return all
 }
 
 @(private)
 scatter_draw_shadow :: proc(s: ^Scatter, v: ^Selection, pipeline: gpu.Render_Pipeline, frame, view: gpu.Buffer_Slice) {
 	gpu.draw_indirect(pipeline, {
-		buffers = {frame, view, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.spreads), whole(s.models.draws)},
-		textures = {s.models.colors, s.models.details},
+		buffers = {frame, view, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.spreads), s.models.mips.table, whole(s.models.draws)},
+		textures = model_pictures(s.models),
 		samplers = {s.sampler},
 	}, s.models.indices, v.arguments, 0, s.models.draw_count, size_of(Model_Draw))
 }

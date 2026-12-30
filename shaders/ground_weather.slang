@@ -52,10 +52,10 @@ Ground_Weather weather_surface(inout Surface s, Weather w, Texture2DArray<float4
     if (s.kind != METAL) {
         // Water fills the pores: light gets in and finds its way out less often. Bright and dark, or already
         // smooth, surfaces change less (Lagarde 2013).
-        float porous = saturate((s.roughness - 0.25) * 1.6) * (s.kind == LEAF ? 0.35 : 1);
+        float porous = saturate((s.roughness - 0.25) * 1.6) * (leafy(s.kind) ? 0.35 : 1);
         s.albedo *= lerp(1, lerp(float3(0.42), float3(0.8), sqrt(saturate(s.albedo))), o.wet * porous);
     }
-    s.roughness = lerp(s.roughness, s.kind == LEAF ? 0.42 : 0.30 + 0.25 * fine, o.wet * 0.9);
+    s.roughness = lerp(s.roughness, leafy(s.kind) ? 0.42 : 0.30 + 0.25 * fine, o.wet * 0.9);
     // Puddles stand in hollows of flat ground.
     if (s.kind == SOLID && wet > 0.55) {
         float level_ground = smoothstep(0.965, 0.993, flat_);
@@ -75,7 +75,7 @@ Ground_Weather weather_surface(inout Surface s, Weather w, Texture2DArray<float4
     // Snow lies where it is flat enough and open to the sky, and comes and goes in patches.
     if (depth > 0.002) {
         float hold = smoothstep(0.45, 0.80, flat_ + (wide - 0.5) * 0.25);
-        if (s.kind == LEAF) hold = 0.6 * smoothstep(0.1, 0.9, flat_);
+        if (leafy(s.kind)) hold = 0.6 * smoothstep(0.1, 0.9, flat_);
         float reach = depth * 14 * lerp(0.35, 1, open);  // 7 cm cover even ground
         o.snow = hold * smoothstep(0.0, 0.35, reach - (0.6 - 0.6 * wide * 0.6 - 0.4 * fine) * 0.9);
         s.albedo = lerp(s.albedo, float3(0.86, 0.88, 0.90), o.snow);

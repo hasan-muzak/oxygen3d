@@ -309,6 +309,9 @@ in_light :: proc "contextless" (c: ^Caster_View, radius: f64, dir: [3]f64, bound
 	       along < c.towards_sun + bound_radius && along > -c.behind - bound_radius
 }
 
+// Changes whenever a tile is made anew.
+tile_version :: proc(p: ^Planet, slot: int) -> int { return int(p.tiles[slot].version) }
+
 // Finds the patches that can cast shadows into a box of light, at the level of detail the camera
 // would see them in. Call between `select` and `load`: ground outside the view is not
 // there yet and is asked for, half as fine as if it were in view.
@@ -403,6 +406,12 @@ load :: proc(p: ^Planet) {
 	profile.counter("terrain tiles waiting", f64(p.pending))
 	profile.counter("terrain tiles generated", f64(len(p.new_tiles)))
 }
+
+// Where the tile in a slot lies in the quadtree.
+tile_node :: proc(p: ^Planet, slot: int) -> Node { return p.tiles[slot].node }
+
+// Metres that the middle of its ground lies above the sphere.
+tile_middle :: proc(p: ^Planet, slot: int) -> f64 { return p.tiles[slot].bound_height }
 
 // The ground has changed around a place: tiles that touch it are made again, those that are in use first.
 // `differs` may leave out some of them, and so does `finest`: samples that are not finer than those of a tile change nothing in it.

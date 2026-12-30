@@ -25,6 +25,8 @@ struct Frame {
     float4   wind_before;   // `wind` of the last frame
     float4   eye;           // xyz: where the rays of this picture begin, relative to the camera; not 0 for mirrors and probes
     float4   clip;          // for those: only where dot(xyz, p) + w > 0 is anything drawn
+    float4   gusts;         // xyz: how far they have come with the wind, in tiles of 512 m; see wind.slang
+    float4   gusts_before;  // `gusts` of the last frame
 };
 
 // What the exposure pass leaves behind. Colours in the scene are luminance times `now`.

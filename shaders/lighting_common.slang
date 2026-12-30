@@ -11,6 +11,11 @@
 static const uint SOLID = 0;
 static const uint LEAF  = 1;  // lets light through
 static const uint METAL = 2;
+static const uint CROWN = 3;  // many leaves together, seen from too far away to tell them apart
+
+// Leaves shade each other. These shares of the light of the sun and of the sky reach those that are seen, measured against a crown whose
+// leaves are all drawn: pictures_stand_for_far_trees in tests/forest_test.odin.
+static const float CROWN_SUN = 0.30, CROWN_SKY = 0.5;
 
 struct Surface {
     float3 albedo;
@@ -25,6 +30,8 @@ struct Surface {
     float3 glow;       // light of its own (cd/m2)
 #endif
 };
+
+bool leafy(uint kind) { return kind == LEAF || kind == CROWN; }
 
 // Share of the sky that gets through a forest to something at a height in it, from 0 at the
 // ground to 1 at the tree tops. `cover` is how closed the forest is.
@@ -142,6 +149,10 @@ float3 reflect_light(Surface s, float3 v, float3 l, float size) {
         float ahead = pow(saturate(-dot(v, l)), 4);
         sum = sum * 0.75 + across / PI * (0.55 * saturate(-nl) + 0.25 * saturate(0.5 - 0.5 * nl) + 0.9 * ahead * saturate(0.6 - 0.4 * nl));
     }
+    if (s.kind == CROWN) {
+        // Some light finds its way between the leaves to the far side.
+        sum = sum * CROWN_SUN + body / PI * (0.05 * saturate(0.5 - 0.5 * nl));
+    }
     return sum;
 }
 
@@ -206,8 +217,27 @@ float3 reflect_sky(Surface s, float3 v, float3 plane, float3 back, float3 mirror
     float3 f0 = reflectance(s), shiny = (f0 * share.x + share.y) * bounced_mirror(f0, s.roughness, nv);
     float3 body = body_color(s);
     if (s.kind == LEAF) plane = lerp(plane, back * float3(1.05, 1.0, 0.6), 0.45);
+    if (s.kind == CROWN) plane *= CROWN_SKY;
     float hidden = saturate(pow(nv + s.occlusion, exp2(-16 * s.roughness - 1)) - 1 + s.occlusion);
     return body / PI * (1 - shiny) * plane * bounced_occlusion(s.occlusion, body) + mirror * shiny * hidden;
+}
+
+// Views of streamed pictures, from 45 on; see Debug_View in lighting.odin. `asked` and `got` are mips, `place` is a number
+// for what is read, and `edge` says that the pixel lies at its border.
+static const uint SHOW_PICTURES = 45;
+float3 picture_view(uint show, float asked, float got, bool there, uint place, bool edge) {
+    if (!there) return float3(0.8, 0.05, 0.7);
+    if (show == SHOW_PICTURES) {
+        float late = got - asked;
+        return late < 0.5 ? float3(0.08, 0.45, 0.12) : late < 1.5 ? float3(0.75, 0.65, 0.08) : late < 2.5 ? float3(0.85, 0.3, 0.05) : float3(0.7, 0.03, 0.03);
+    }
+    if (show == SHOW_PICTURES + 3) {
+        uint h = (place + 1) * 2654435761u;
+        return edge ? float3(0.01) : 0.1 + 0.8 * float3(h >> 24, (h >> 16) & 255u, (h >> 8) & 255u) / 255;
+    }
+    // Red for all pixels of the picture, then a colour for each mip.
+    float mip = floor((show == SHOW_PICTURES + 1 ? asked : got) + 0.5);
+    return (0.5 + 0.45 * cos(mip * 0.8 + float3(0, -2.094, 2.094))) * (mip > 7 ? 0.4 : 1);
 }
 #if MODELS
 #include "material_models.slang"

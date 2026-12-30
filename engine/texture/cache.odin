@@ -6,6 +6,8 @@
 // all of its small mips and never leaves, so there is always something to show.
 package texture
 
+import "core:slice"
+
 // What the table holds for a page: the slot, and by how many mips that slot is coarser than what was asked for.
 Entry :: bit_field u32 {
 	slot:    u32 | 24,
@@ -41,12 +43,14 @@ Cache :: struct {
 	dirty:    [dynamic][2]int, // ranges of the table that changed
 	frame:    int,
 	in_flight: int, // frames the GPU may be behind
+	patience: int, // frames for which a page that was seen is safe
 	hand:     int,
 	evicted, filled, refused: int, // since the start
 }
 
 init_cache :: proc(c: ^Cache, slots, in_flight: int) {
 	c.slots, c.in_flight = make([]Slot, slots), in_flight
+	c.patience = in_flight + 1
 	for &s in c.slots do s.page = NO_PAGE
 }
 
@@ -132,17 +136,27 @@ keep_free :: proc(c: ^Cache, wanted: int) {
 			if s.page == NO_PAGE || s.pinned do continue
 			// Seen in the last frames, or only just come: throwing it out would mean to fetch it again at once.
 			age := c.frame - s.used
-			if age <= c.in_flight + 1 || c.frame - s.came <= 2 * c.in_flight do continue
+			if age <= c.patience || c.frame - s.came <= 2 * c.in_flight do continue
 			// Something that is seen again and again may be gone for longer.
 			if score := age - min(s.uses, 32) * 8; score > best_score do best, best_score = k, score
 		}
 		if best == NO_PAGE do return
-		old := c.slots[best].page
-		c.slots[best] = {page = NO_PAGE, free_at = c.frame + c.in_flight}
-		c.in_slot[old] = NO_PAGE
-		refill(c, old)
-		c.evicted += 1
+		throw_out(c, best)
 	}
+}
+
+@(private)
+throw_out :: proc(c: ^Cache, slot: int) {
+	old := c.slots[slot].page
+	c.slots[slot] = {page = NO_PAGE, free_at = c.frame + c.in_flight}
+	c.in_slot[old] = NO_PAGE
+	refill(c, old)
+	c.evicted += 1
+}
+
+// Throws out everything but the pages that never leave.
+clear_cache :: proc(c: ^Cache) {
+	for s, k in c.slots do if s.page != NO_PAGE && !s.pinned do throw_out(c, k)
 }
 
 // A slot for a page that has arrived. The caller copies the page there, then calls `place_page`. When there is none the
@@ -168,6 +182,73 @@ place_page :: proc(c: ^Cache, page, slot: int) {
 	c.filled += 1
 	refill(c, page)
 }
+
+Move :: struct { from, to: int } // slots
+
+// How many slots there must be at least: for the pages that never leave, and a few for all others.
+least_slots :: proc(c: ^Cache) -> (n: int) {
+	for s in c.slots do if s.pinned do n += 1
+	return n + 16
+}
+
+// Another number of slots. With fewer of them the pages that were seen last stay. The caller has to copy the pages in
+// `moves` (in the temporary allocator) to other memory than where they lie now, together with all that did not move, before
+// the table is used again: until frames on their way are done, they read the old one.
+resize_cache :: proc(c: ^Cache, slots: int) -> (moves: []Move) {
+	out := make([dynamic]Move, context.temp_allocator)
+	old := c.slots
+	count := max(slots, least_slots(c))
+	c.slots, c.hand = make([]Slot, count), 0
+	for &s in c.slots do s.page = NO_PAGE // nothing reads the new memory yet, so all of it is free
+	copy(c.slots, old)
+	for &s in c.slots do if s.page == NO_PAGE do s = {page = NO_PAGE}
+	if count < len(old) {
+		// From what lies beyond, the best go where there is room, or something worse.
+		value :: proc(c: ^Cache, s: Slot) -> int { return s.page == NO_PAGE ? min(int) : s.pinned ? max(int) : min(s.uses, 32) * 8 - (c.frame - s.used) }
+		order := make([]int, count, context.temp_allocator)
+		for &o, i in order do o = i
+		beyond := make([dynamic]int, context.temp_allocator)
+		for i in count ..< len(old) do if old[i].page != NO_PAGE do append(&beyond, i)
+		context.user_ptr = c
+		slice.sort_by(order, proc(a, b: int) -> bool {
+			c := (^Cache)(context.user_ptr)
+			return value(c, c.slots[a]) < value(c, c.slots[b])
+		})
+		Seen :: struct { cache: ^Cache, old: []Slot }
+		seen := Seen{c, old}
+		context.user_ptr = &seen
+		slice.sort_by(beyond[:], proc(a, b: int) -> bool {
+			s := (^Seen)(context.user_ptr)
+			return value(s.cache, s.old[a]) > value(s.cache, s.old[b])
+		})
+		for from, i in beyond {
+			to := i < count ? order[i] : -1
+			gone := old[from].page
+			if to >= 0 && value(c, old[from]) > value(c, c.slots[to]) {
+				gone = c.slots[to].page
+				c.slots[to] = old[from]
+				c.in_slot[old[from].page] = i32(to)
+				append(&out, Move{from, to})
+			}
+			if gone != NO_PAGE {
+				c.in_slot[gone] = NO_PAGE
+				c.evicted += 1
+			}
+		}
+	}
+	delete(old)
+	// All of the table again, the coarsest first.
+	for space in c.spaces do if !space.free do refill(c, space.first + space.count - 1)
+	for space in c.spaces do if !space.free do #reverse for grid, mip in space.layout.grids {
+		first := space.first + space.layout.first[mip]
+		for p in first ..< first + grid.x * grid.y do if c.in_slot[p] != NO_PAGE do refill(c, p)
+	}
+	clear(&c.dirty)
+	mark_all(c)
+	return out[:]
+}
+
+mark_all :: proc(c: ^Cache) { if len(c.table) > 0 do mark_dirty(c, 0, len(c.table)) }
 
 tail_of :: proc(c: ^Cache, page: int) -> int {
 	s := c.spaces[c.owner[page]]

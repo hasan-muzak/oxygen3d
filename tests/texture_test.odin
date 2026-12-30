@@ -1,5 +1,6 @@
 package tests
 
+import "../engine/render"
 import "../engine/texture"
 import "core:fmt"
 import "core:log"
@@ -41,7 +42,8 @@ blocks_keep_the_picture :: proc(t: ^testing.T) {
 	defer delete(back)
 	defer delete(data)
 	// Four channels that hardly follow each other are the worst there is for BC7.
-	for least, f in ([texture.Block_Format]f64{.BC4 = 45, .BC5 = 45, .BC7 = 37}) {
+	for least, f in (#partial [texture.Block_Format]f64{.BC4 = 45, .BC5 = 45, .BC7 = 37}) {
+		if f == .BC6H do continue // see light_keeps_its_strength
 		channels := f == .BC4 ? 1 : f == .BC5 ? 2 : 4
 		texture.compress(f, p, N, N, data)
 		texture.decompress(f, data, N, N, back)
@@ -116,6 +118,21 @@ the_table_never_lies :: proc(t: ^testing.T) {
 	defer for h in history do delete(h)
 	for frame in 0 ..< 1500 {
 		texture.next_frame(&c)
+		if frame % 97 == 96 {
+			// Another number of places, in other memory: older frames go on reading the old one.
+			was := make([]texture.Slot, len(c.slots), context.temp_allocator)
+			copy(was, c.slots)
+			moves := texture.resize_cache(&c, 20 + rand.int_max(60))
+			for s, k in c.slots do if s.page != texture.NO_PAGE {
+				from := k
+				for m in moves do if m.to == k do from = m.from
+				testing.expectf(t, was[from].page == s.page && int(c.in_slot[s.page]) == k, "page %d is not where it was brought", s.page)
+			}
+			for &h in history {
+				delete(h)
+				h = nil
+			}
+		}
 		texture.keep_free(&c, 6)
 		around := rand.int_max(len(c.table))
 		for _ in 0 ..< 12 {
@@ -271,4 +288,85 @@ cooked_pictures_can_be_trusted :: proc(t: ^testing.T) {
 	try(t, broken, whole[:20], 2, "a very short file")
 	_, problem = texture.cook(fmt.tprintf("%s/nothing", folder), .Folder, broken, how)
 	testing.expect(t, problem != "")
+}
+
+// Nobody gets less than the least, all together stay below the limit, and what is short is short for all.
+@(test)
+memory_is_shared_fairly :: proc(t: ^testing.T) {
+	wants := []render.Memory_Want{{now = 100, least = 20, wanted = 160}, {now = 50, least = 10, wanted = 80}}
+	sum :: proc(v: []int) -> (n: int) { for x in v do n += x; return }
+	plenty := render.share_memory(1000, 400, wants)
+	testing.expect_value(t, plenty[0], 160)
+	testing.expect_value(t, plenty[1], 80)
+	short := render.share_memory(400, 400, wants)
+	testing.expect(t, sum(short) <= 150 && sum(short) > 145 && short[0] > short[1] && short[1] > 10)
+	none := render.share_memory(200, 400, wants) // more than all of the limit is taken by others
+	testing.expect_value(t, none[0], 20)
+	testing.expect_value(t, none[1], 10)
+}
+
+// Light comes back nearly as it was, from the dark to far brighter than paper.
+@(test)
+light_keeps_its_strength :: proc(t: ^testing.T) {
+	N :: 128
+	p, back, data := make([][4]f32, N * N), make([][4]f32, N * N), make([]byte, N * N)
+	defer { delete(p); delete(back); delete(data) }
+	for y in 0 ..< N do for x in 0 ..< N {
+		u, v := f64(x) / N, f64(y) / N
+		light := math.pow(2, -6 + 18 * u) * (1 + 0.3 * math.sin(v * 40))
+		p[y * N + x] = {f32(light), f32(light * (0.5 + 0.3 * v)), f32(light * 0.2), 1}
+	}
+	texture.compress_light(p, N, N, data)
+	texture.decompress_light(data, N, N, back)
+	worst, sum := 0.0, 0.0
+	for q, i in p do for k in 0 ..< 3 {
+		off := abs(f64(back[i][k]) / f64(q[k]) - 1)
+		worst, sum = max(worst, off), sum + off / (N * N * 3)
+	}
+	log.infof("BC6H: %.2f %% off on average, %.1f %% at worst", sum * 100, worst * 100)
+	// Four pixels here span more than half a stop, which 16 steps cannot follow any closer.
+	testing.expectf(t, sum < 0.015 && worst < 0.08, "%.2f %% off on average, %.1f %% at worst", sum * 100, worst * 100)
+
+	// One colour everywhere, nothing at all, and what no float of 16 bits can hold.
+	flat: [16][4]f32
+	for c in ([][4]f32{{0, 0, 0, 1}, {1, 1, 1, 1}, {0.18, 3, 900, 1}, {1e9, 65504, -4, 1}}) {
+		for &q in flat do q = c
+		texture.compress_light(flat[:], 4, 4, data)
+		texture.decompress_light(data, 4, 4, back[:16])
+		for q in back[:16] do for k in 0 ..< 3 {
+			want := clamp(c[k], 0, 65504)
+			testing.expectf(t, abs(q[k] - want) <= want * 0.002, "%v became %v", c, q)
+		}
+	}
+}
+
+// Radiance files in each of their three ways of writing rows, and broken ones, which must do no harm.
+@(test)
+radiance_files_are_read :: proc(t: ^testing.T) {
+	HEAD :: "#?RADIANCE\n# made by hand\nFORMAT=32-bit_rle_rgbe\nEXPOSURE=2\n\n"
+	plain := HEAD + "-Y 1 +X 2\n" + "\x80\x40\x20\x82" + "\x00\x00\x00\x00"
+	old := HEAD + "-Y 1 +X 5\n" + "\x80\x40\x20\x82" + "\x01\x01\x01\x04"
+	runs := HEAD + "-Y 1 +X 8\n" + "\x02\x02\x00\x08" + "\x88\x80" + "\x88\x40" + "\x84\x20\x04\x20\x20\x20\x20" + "\x88\x82"
+	for text, i in ([]string{plain, old, runs}) {
+		p, size, problem := texture.parse_radiance(transmute([]byte)text)
+		defer delete(p)
+		if !testing.expectf(t, problem == "", "%d: %s", i, problem) do continue
+		testing.expect_value(t, size, [2]int{i == 0 ? 2 : i == 1 ? 5 : 8, 1})
+		// 128 / 256 times 2 to the 2nd, halved by the exposure.
+		for q, x in p do testing.expect_value(t, q, i == 0 && x == 1 ? [4]f32{0, 0, 0, 1} : [4]f32{1, 0.5, 0.25, 1})
+		for n in 0 ..< len(text) {
+			_, _, wrong := texture.parse_radiance(transmute([]byte)text[:n])
+			testing.expectf(t, wrong != "", "%d: the first %d bytes were taken for a picture", i, n)
+		}
+	}
+	for text in ([]string{
+		HEAD + "-Y 1 +X 8\n" + "\x02\x02\x00\x08" + "\x89\x80" + "\x88\x40\x88\x20\x88\x82", // a run past the end
+		HEAD + "-Y 1 +X 2\n" + "\x01\x01\x01\x01\x80\x40\x20\x82", // repeats what is not there
+		HEAD + "-Y 99999 +X 99999\n" + "\x80\x40\x20\x82",
+		HEAD + "+Y 1 +X 1\n" + "\x80\x40\x20\x82",
+		"#?RADIANCE\nFORMAT=32-bit_rle_xyze\n\n-Y 1 +X 1\n" + "\x80\x40\x20\x82",
+	}) {
+		_, _, problem := texture.parse_radiance(transmute([]byte)text)
+		testing.expect(t, problem != "", "a broken file was taken for a picture")
+	}
 }

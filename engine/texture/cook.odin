@@ -16,6 +16,8 @@ import "core:strings"
 // as directions. What normals lose in length while they are averaged is roughness that was in the bumps, and is added to
 // it (Toksvig 2005).
 //
+// A single picture may be one of light (.hdr), which stays linear and is kept as BC6H.
+//
 // Planes of a folder: colour with height (BC7; square roots of light), slope (BC5), roughness and occlusion (BC5).
 
 Cook :: struct {
@@ -37,6 +39,7 @@ Plane :: struct {
 // Files that a picture is made from. Empty when one is missing.
 sources_of :: proc(path: string, kind: Kind) -> (files: [4]string, problem: string) {
 	if kind != .Folder {
+		if kind == .Data && is_light(path) do return files, fmt.tprintf("%s holds light, not numbers", path)
 		if !os.exists(path) do return files, fmt.tprintf("cannot find %s", path)
 		files[0] = path
 		return
@@ -112,9 +115,8 @@ import_planes :: proc(files: [4]string, kind: Kind, how: Cook) -> (planes: [MAX_
 	width, height = round(width, most), round(height, most)
 	// The longer side fills a page, or the picture would be repeated in it.
 	for max(width, height) < how.page do width, height = width * 2, height * 2
-	n := width * height
-	for i in 0 ..< len(files) do if pictures[i] != nil {
-		if i == 0 && kind != .Data do for &p in pictures[i] do p.rgb = {light_of(p.r), light_of(p.g), light_of(p.b)}
+	for f, i in files do if pictures[i] != nil {
+		if i == 0 && kind != .Data && !is_light(f) do for &p in pictures[i] do p.rgb = {light_of(p.r), light_of(p.g), light_of(p.b)}
 		if i == 1 do for &p in pictures[i] {
 			// The third part is worked out, since files round it.
 			x, y := p.r * 2 - 1, p.g * 2 - 1
@@ -128,23 +130,23 @@ import_planes :: proc(files: [4]string, kind: Kind, how: Cook) -> (planes: [MAX_
 		}
 	}
 	if kind != .Folder {
-		planes[0] = {.BC7, pictures[0]}
+		planes[0] = {is_light(files[0]) ? .BC6H : .BC7, pictures[0]}
 		pictures[0] = nil
 		return planes, 1, width, height, ""
 	}
-	for &p in planes[:3] do p.pixels = make([][4]f32, n)
-	planes[0].format, planes[1].format, planes[2].format = .BC7, .BC5, .BC5
-	for i in 0 ..< n {
-		c := pictures[0][i]
-		planes[0].pixels[i] = {c.r, c.g, c.b, pictures[3][i].r}
-		planes[1].pixels[i] = pictures[1][i]
-		planes[2].pixels[i] = {pictures[2][i].g, pictures[2][i].r, 0, 0}
+	// In the memory of the pictures themselves: at 8192 x 8192 each of them takes a gigabyte.
+	for &c, i in pictures[0] do c.a = pictures[3][i].r
+	for &c in pictures[2] do c = {c.g, c.r, 0, 0}
+	for format, i in ([3]Block_Format{.BC7, .BC5, .BC5}) {
+		planes[i] = {format, pictures[i]}
+		pictures[i] = nil
 	}
 	return planes, 3, width, height, ""
 }
 
 @(private)
 read_pixels :: proc(path: string) -> (out: [][4]f32, size: [2]int, problem: string) {
+	if is_light(path) do return read_radiance(path)
 	picture, err := image.load_from_file(path)
 	if err != nil do return nil, {}, fmt.tprintf("cannot read %s (%v)", path, err)
 	defer image.destroy(picture)
@@ -232,11 +234,12 @@ keep_coverage :: proc(pixels: [][4]f32, wanted: f32) -> (scale: f32) {
 
 // ---------------------------------------------------------------- writing
 
-// As they are stored, from 0 to 1.
+// As they are stored: from 0 to 1, or light.
 @(private)
 stored :: proc(planes: []Plane, kind: Kind, plane, i: int, alpha: f32) -> (v: [4]f32) {
 	p := planes[plane].pixels[i]
 	switch {
+	case planes[plane].format == .BC6H: return {clamp(p.r, 0, BRIGHTEST), clamp(p.g, 0, BRIGHTEST), clamp(p.b, 0, BRIGHTEST), 1}
 	case plane == 1:
 		n := linalg.normalize0(p.xyz)
 		return {n.x * 0.5 + 0.5, n.y * 0.5 + 0.5, 0, 1}
@@ -264,12 +267,18 @@ write_file :: proc(path: string, kind: Kind, planes: []Plane, width, height, pag
 	}
 	h.start = u32(mem.align_forward_int(size_of(Header) + l.pages * 4, ALIGN))
 
+	if kind == .Folder do for i in 0 ..< width * height {
+		v := stored(planes, kind, 0, i, 1)
+		for k in 0 ..< 3 do h.light[k][int(v[k] * 255 + 0.5)] += 1
+	}
+
 	side := page_side(page)
 	half_side := side / 2
-	checks, pixels := make([]u32, l.pages), make([][4]u8, side * side)
+	checks, pixels := make([]u32, l.pages), make([][4]f32, side * side)
 	data := make([]byte, h.page_bytes)
-	last, last_half := make([][4]u8, side * side * len(planes)), make([][4]u8, half_side * half_side * len(planes))
-	defer { delete(checks); delete(pixels); delete(data); delete(last); delete(last_half) }
+	bytes := make([][4]u8, side * side)
+	last, last_half := make([][4]f32, side * side * len(planes)), make([][4]f32, half_side * half_side * len(planes))
+	defer { delete(checks); delete(pixels); delete(data); delete(bytes); delete(last); delete(last_half) }
 
 	// Under another name until it is whole, so that nobody ever finds half a file.
 	os.make_directory_all(filepath.dir(path))
@@ -284,13 +293,21 @@ write_file :: proc(path: string, kind: Kind, planes: []Plane, width, height, pag
 		n, err := os.write_at(f, data, i64(h.start) + i64(page) * i64(h.page_bytes))
 		return err == nil && n == len(data)
 	}
-	byte_of :: proc(v: [4]f32) -> [4]u8 { return {u8(v.r * 255 + 0.5), u8(v.g * 255 + 0.5), u8(v.b * 255 + 0.5), u8(v.a * 255 + 0.5)} }
+	// `bytes` has room for the pixels of a page.
+	press :: proc(f: Block_Format, pixels: [][4]f32, side: int, bytes: [][4]u8, out: []byte) {
+		if f == .BC6H {
+			compress_light(pixels, side, side, out)
+			return
+		}
+		for v, i in pixels[:side * side] do bytes[i] = {u8(v.r * 255 + 0.5), u8(v.g * 255 + 0.5), u8(v.b * 255 + 0.5), u8(v.a * 255 + 0.5)}
+		compress(f, bytes, side, side, out)
+	}
 	// A square out of one plane of a mip. What lies outside goes on at the other end, since pictures repeat.
-	cut_out :: proc(planes: []Plane, kind: Kind, plane: int, size: [2]int, from, to: [2]int, side, row: int, alpha: f32, out: [][4]u8) {
+	cut_out :: proc(planes: []Plane, kind: Kind, plane: int, size: [2]int, from, to: [2]int, side, row: int, alpha: f32, out: [][4]f32) {
 		wrap :: proc(v, n: int) -> int { return (v % n + n) % n }
 		for y in 0 ..< side do for x in 0 ..< side {
 			sx, sy := wrap(from.x + x, size.x), wrap(from.y + y, size.y)
-			out[(to.y + y) * row + to.x + x] = byte_of(stored(planes, kind, plane, sy * size.x + sx, alpha))
+			out[(to.y + y) * row + to.x + x] = stored(planes, kind, plane, sy * size.x + sx, alpha)
 		}
 	}
 
@@ -313,10 +330,10 @@ write_file :: proc(path: string, kind: Kind, planes: []Plane, width, height, pag
 				at := 0
 				for p, k in planes {
 					cut_out(planes, kind, k, size, {gx * page - BORDER, gy * page - BORDER}, {}, side, side, alpha, pixels)
-					compress(p.format, pixels, side, side, data[at:])
+					press(p.format, pixels, side, bytes, data[at:])
 					at += level_bytes(p.format, page, 0)
 					cut_out(below, kind, k, smaller, {gx * page / 2 - BORDER / 2, gy * page / 2 - BORDER / 2}, {}, half_side, half_side, alpha_below, pixels)
-					compress(p.format, pixels, half_side, half_side, data[at:])
+					press(p.format, pixels, half_side, bytes, data[at:])
 					at += level_bytes(p.format, page, 1)
 				}
 				if !put_page(f, &h, checks, data, page_number(l, mip, gx, gy)) do return fmt.tprintf("cannot write %s", half)
@@ -341,9 +358,9 @@ write_file :: proc(path: string, kind: Kind, planes: []Plane, width, height, pag
 	for k in 0 ..< len(planes) do h.mean[k] = stored(planes, kind, k, 0, 1)
 	at := 0
 	for p, k in planes {
-		compress(p.format, last[k * side * side:], side, side, data[at:])
+		press(p.format, last[k * side * side:], side, bytes, data[at:])
 		at += level_bytes(p.format, page, 0)
-		compress(p.format, last_half[k * half_side * half_side:], half_side, half_side, data[at:])
+		press(p.format, last_half[k * half_side * half_side:], half_side, bytes, data[at:])
 		at += level_bytes(p.format, page, 1)
 	}
 	if !put_page(f, &h, checks, data, l.pages - 1) do return fmt.tprintf("cannot write %s", half)

@@ -27,6 +27,7 @@ struct Material_In {
     float4 own;
     float3 color, wind;
     float  distance, height, random, time;
+    float  gust;         // how strong the wind blows here against its mean; 1 in materials that do not bend
     float  noise;        // another for each pixel and frame
     float  sharper;      // pictures are read finer by this factor
     uint   first;        // register of the material
@@ -280,6 +281,19 @@ Look look_grow(Material_In m, Look o, float from) {
     return o;
 }
 
+Look look_coarser(Look o, float mips) {
+    float size = exp2(clamp(mips, -4, 12));
+    for (int i = 0; i < 3; i++) o.change[i] *= size;
+    return o;
+}
+
+// The two axes across which the planet's surface runs flattest here, so that a whole region has the same ones.
+float2 world_uv(Material_In m, float size) {
+    float3 a = abs(m.up);
+    float2 p = a.z >= a.x && a.z >= a.y ? m.place.xy : a.x >= a.y ? m.place.yz : m.place.zx;
+    return p / max(size, 0.01);
+}
+
 // ---------------------------------------------------------------- reading
 //
 // Layers hold the square root of colours. A folder of pictures takes two: colour with height, and slope with roughness
@@ -291,6 +305,7 @@ float4 read_tap(Look l, int i, float layer, bool slope = false) {
     return pictures.SampleGrad(tiling, float3(l.uv[i], slope ? layer + 1 : layer), l.change[i].xy, l.change[i].zw);
 }
 float4 read_mean(float layer) { return pictures.SampleLevel(tiling, float3(0.5, 0.5, layer), 16); }
+float2 picture_state(Look l, float layer) { return float2(0, 1); }  // all of it is always there
 float  read_height(float layer, float2 uv, float2 gx, float2 gy, bool first) {
     return pictures.SampleGrad(tiling, float3(uv, layer), gx, gy).a;
 }
@@ -301,6 +316,14 @@ float4 read_tap(Look l, int i, float layer, bool slope = false) {
     return read_color_page(s);
 }
 float4 read_mean(float layer) { return page_mean(uint(layer), 0); }
+float2 picture_state(Look l, float layer) {
+    float2 o = 0;
+    for (int i = 0; i < 3; i++) if (l.weight[i] > 0) {
+        Page_Spot s = find_page(uint(layer), l.uv[i], l.change[i].xy, l.change[i].zw, page_asks);
+        o += float2(s.late, s.there ? 1 : 0) * l.weight[i];
+    }
+    return o;
+}
 float  read_height(float layer, float2 uv, float2 gx, float2 gy, bool first) {
     return read_color_page(find_page(uint(layer), uv, gx, gy, page_asks && first)).a;
 }
@@ -422,7 +445,7 @@ float curvature(Material_In m, float strength) {
 float3 wind_bend(Material_In m, float amount, float stiffness, float flutter) {
     float  speed = length(m.wind), y = max(m.rest.y, 0);
     if (speed < 0.01) return 0;
-    float  gust = 0.6 + 0.4 * sin(2 * PI * (dot(m.place, float3(3, 5, 2)) / 512 * 4 - 0.27 * m.time) + m.random * 6);
+    float  gust = m.gust;
     float  lean = min(speed * speed, 400) * gust * 0.002 * pow(y, max(stiffness, 0.5));
     float  a = 2 * PI * (1.3 * m.time + m.random + dot(m.rest, float3(0.9, 0.7, 1.1)));
     float3 shake = float3(sin(a), cos(a * 2 + 1), sin(a + 2)) * 0.012 * min(speed * gust * 0.2, 2) * y * flutter;
