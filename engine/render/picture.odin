@@ -198,6 +198,7 @@ Picture_File :: struct {
 	tone:    Tone,
 	picture: Picture,
 	volumes: [dynamic]Volume,
+	probes:  [dynamic]Reflection_Probe, // for reflections
 }
 
 // Reads a file over `out`; what the file leaves out keeps its value. Volumes replace the ones there were. `problem` is
@@ -276,9 +277,41 @@ load_picture_file :: proc(path: string, out: ^Picture_File) -> (problem: string)
 			append(&volumes, one)
 		}
 	}
+	probes := make([dynamic]Reflection_Probe, context.temp_allocator)
+	if v, given := root["probes"]; given {
+		list, ok := v.(json.Array)
+		if !ok do return fmt.tprintf("%s: \"probes\" has to be a list", path)
+		for item, i in list {
+			object, is := item.(json.Object)
+			if !is do return fmt.tprintf("%s: probe %d has to be an object", path, i)
+			one := Reflection_Probe{turn = 1}
+			for name, x in object {
+				ok = true
+				switch name {
+				case "place":    ok = numbers(x, one.place[:])
+				case "turn":
+					q: [4]f64
+					ok = numbers(x, q[:])
+					one.turn = quaternion(x = q.x, y = q.y, z = q.z, w = q.w)
+					ok &&= abs(linalg.quaternion_length(one.turn) - 1) < 0.01
+				case "size":     ok = numbers(x, one.size[:])
+				case "eye":      ok = numbers(x, one.eye[:])
+				case "fade":     one.fade, ok = number(x)
+				case "priority": one.priority, ok = number(x)
+				case "ball":     one.ball, ok = x.(json.Boolean)
+				case "moving":   one.moving, ok = x.(json.Boolean)
+				case: ok = false
+				}
+				if !ok || one.size.x < 0 || one.fade < 0 do return fmt.tprintf("%s: probe %d: \"%s\" is wrong", path, i, name)
+			}
+			append(&probes, one)
+		}
+	}
 	out.tone, out.picture = tone, picture
 	clear(&out.volumes)
 	append(&out.volumes, ..volumes[:])
+	clear(&out.probes)
+	append(&out.probes, ..probes[:])
 	return ""
 }
 
@@ -288,8 +321,20 @@ save_picture_file :: proc(path: string, f: Picture_File) -> (problem: string) {
 		tone:    Tone,
 		picture: Picture,
 		volumes: [dynamic]json.Value,
+		probes:  [dynamic]json.Value,
 	}
 	out.tone, out.picture = f.tone, f.picture
+	for p in f.probes {
+		list :: proc(values: ..f64) -> (a: json.Array) {
+			for x in values do append(&a, json.Float(x))
+			return
+		}
+		one: json.Object
+		one["place"], one["size"], one["eye"] = list(p.place.x, p.place.y, p.place.z), list(p.size.x, p.size.y, p.size.z), list(p.eye.x, p.eye.y, p.eye.z)
+		one["turn"] = p.turn == {} ? list(0, 0, 0, 1) : list(p.turn.x, p.turn.y, p.turn.z, p.turn.w)
+		one["fade"], one["priority"], one["ball"], one["moving"] = json.Float(p.fade), json.Float(p.priority), json.Boolean(p.ball), json.Boolean(p.moving)
+		append(&out.probes, one)
+	}
 	for v in f.volumes {
 		values := v.values
 		set: json.Object

@@ -52,6 +52,10 @@ Options :: struct {
 	models:        string `usage:"What stands on the ground (default assets/models/forest.json)."`,
 	no_models:     bool   `usage:"Nothing on the ground: no trees, no stones."`,
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
+	mirrors:       int    `usage:"Put this many mirrors in front of the camera, the first of them lying like a pond."`,
+	probes:        int    `usage:"Put this many probes for reflections in front of the camera, with a shiny ball in each."`,
+	mirror_scale:  f64    `usage:"Resolution of what is seen in mirrors, relative to the picture inside (default 0.5)."`,
+	mirror_every:  int    `usage:"Draw what is seen in mirrors only in every so many frames (default 1)."`,
 	environment:   string `usage:"File with date, place, sun, air, exposure and shadows, as saved in the F5 panel."`,
 	date:          string `usage:"Date as year-month-day, such as 2026-06-21."`,
 	time:          string `usage:"Local time, such as 18:45."`,
@@ -651,12 +655,15 @@ main :: proc() {
 	start := render.make_ground(settings)
 	first := make_camera(o, &start)
 	movers: Movers
-	if o.things > 0 {
+	if o.things > 0 || o.mirrors > 0 || o.probes > 0 {
 		movers_start(&movers, o.things, &first, &start, settings.terrain)
 		settings.things = &movers.things
 	}
 	env, anchor := make_environment(o, first.position)
 	if !render.init(r, settings, env, anchor) do os.exit(1)
+	place_reflections(r, &movers.things, o.mirrors, o.probes, &first, &start, settings.terrain)
+	if o.mirror_scale > 0 do r.reflections.look.mirror_scale = o.mirror_scale
+	if o.mirror_every > 0 do r.reflections.look.mirror_every = o.mirror_every
 	if o.picture != "" && os.exists(o.picture) {
 		file := render.Picture_File{tone = r.tone, picture = r.picture}
 		if problem := render.load_picture_file(o.picture, &file); problem != "" {
@@ -664,6 +671,8 @@ main :: proc() {
 			os.exit(1)
 		}
 		r.tone, r.picture, r.volumes = file.tone, file.picture, file.volumes
+		if len(file.probes) > 0 do render.replace_probes(r, file.probes[:])
+		delete(file.probes)
 	}
 	if o.tone != "" {
 		known: bool

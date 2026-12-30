@@ -22,6 +22,9 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | GTAO, bent normals                     | yes | yes | yes | yes | yes | |
 | Specular occlusion                     | yes | yes | no  | no  | with lighting | |
 | Reflections in the picture             | yes | yes | yes | yes | no  | Only wet ground is smooth enough |
+| Planar reflections (mirrors, still water) | yes | yes | yes | yes | yes | 35 dB against a camera behind the mirror; the engine has no water of its own, so a pond is a flat thing |
+| Local reflection probes, boxes and balls | yes | yes | yes | yes | yes | 97 % of a ball's pixels show the right wall of a room; no fog in the pictures; no blending from an old picture to a new one |
+| Editor for probes (F6), kept in the picture file | yes | yes | file | no | - | |
 | Exposure from a camera's settings      | yes | yes | formula | no | - | |
 | Tone curves, grading, table            | yes | yes | yes | yes | yes | ACES is a fit, AgX a polynomial fit, not the full transforms |
 | Looks from .cube files                 | yes | yes | no  | yes | with post | |
@@ -40,7 +43,6 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 
 | Part                          | Why |
 |-------------------------------|-----|
-| Local and planar reflection probes | Nothing in the engine would use them: no interiors, mirrors or water |
 | Masks for transparent things | The engine has none besides rain and clouds |
 | Local exposure and lens effects on rain | Rain is drawn after them |
 

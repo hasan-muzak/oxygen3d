@@ -56,6 +56,7 @@ Body :: struct {
 	metal:     bool,
 	hidden:    bool,
 	no_shadow: bool,
+	no_probe:  bool, // left out of the pictures of probes, such as something shiny that would mirror itself
 	pose:      []Bone, // owned by the app; empty for a stiff thing
 	wave:      Wave,
 	// Set this when it is somewhere else or in another pose without having moved there. The renderer clears it.
@@ -100,13 +101,13 @@ THING_SHADOWS :: 60.0
 Thing_List :: struct {
 	bodies: gpu.Buffer_Slice,
 	runs:   [dynamic; 256][3]int, // mesh, first body, number of them
+	bones:  gpu.Buffer_Slice,
 }
 
 @(private)
 Things_Draw :: struct {
 	solid, shadow: gpu.Render_Pipeline,
 	view, sun:     Thing_List, // of this frame
-	bones:         gpu.Buffer_Slice,
 	cascade:       Cascade, // the shadow map of the things
 	shown, casting: int,
 }
@@ -271,9 +272,11 @@ wave_at :: proc(w: Wave, seconds: f64) -> f64 {
 things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f64, sun: [3]f64, with_shadows: bool) {
 	d, t := &r.things, r.settings.things
 	profile.zone("things")
-	Seen :: struct { mesh, body: int }
-	seen := make([dynamic]Seen, context.temp_allocator)
-	casting := make([dynamic]Seen, context.temp_allocator)
+	seen := make([dynamic]Seen_Body, context.temp_allocator)
+	casting := make([dynamic]Seen_Body, context.temp_allocator)
+	rf := &r.reflections
+	beside: [len(rf.views)][dynamic]Seen_Body
+	for &b in beside do b.allocator = context.temp_allocator
 	d.cascade = place_cascade(camera, sun, THING_SHADOWS)
 	towards, behind := cascade_depth(d.cascade.radius)
 	for &b, i in t.bodies {
@@ -282,58 +285,69 @@ things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f
 		at := center - camera
 		inside := true
 		for plane in planes do if linalg.dot(plane, at) < -radius do inside = false
-		if inside do append(&seen, Seen{b.mesh, i})
+		if inside do append(&seen, Seen_Body{b.mesh, i})
+		views: for &v, k in rf.views[:rf.view_count] {
+			if v.probe && b.no_probe do continue
+			from := center - v.eye
+			for plane in v.planes do if linalg.dot(plane.xyz, from) + plane.w < -radius do continue views
+			append(&beside[k], Seen_Body{b.mesh, i})
+		}
 		if with_shadows && !b.no_shadow {
 			q := center - d.cascade.center
 			x, y, z := linalg.dot(q, d.cascade.right), linalg.dot(q, d.cascade.up), linalg.dot(q, sun)
-			if abs(x) < d.cascade.radius + radius && abs(y) < d.cascade.radius + radius && z < towards && z > -behind do append(&casting, Seen{b.mesh, i})
+			if abs(x) < d.cascade.radius + radius && abs(y) < d.cascade.radius + radius && z < towards && z > -behind do append(&casting, Seen_Body{b.mesh, i})
 		}
 	}
-	if len(seen) > MAX_DRAWN do resize(&seen, MAX_DRAWN)
-	if len(casting) > MAX_DRAWN do resize(&casting, MAX_DRAWN)
-	d.shown, d.casting = len(seen), len(casting)
+	d.shown, d.casting = min(len(seen), MAX_DRAWN), min(len(casting), MAX_DRAWN)
 	profile.counter("things", f64(d.shown))
+	fill_list(r, &d.view, seen[:d.shown], camera, eye_before)
+	fill_list(r, &d.sun, casting[:d.casting], camera, eye_before)
+	for &v, k in rf.views[:rf.view_count] do fill_list(r, &v.things, beside[k][:min(len(beside[k]), MAX_DRAWN)], camera, eye_before)
+}
+
+@(private)
+Seen_Body :: struct {
+	mesh, body: int,
+}
+
+@(private)
+fill_list :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen_Body, camera, eye_before: [3]f64) {
+	clear(&list.runs)
+	if len(chosen) == 0 do return
+	t := r.settings.things
 	bones := make([dynamic]Bone, context.temp_allocator)
 	append(&bones, Bone{})
-
-	fill :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen, bones: ^[dynamic]Bone, camera, eye_before: [3]f64) {
-		clear(&list.runs)
-		if len(chosen) == 0 do return
-		t := r.settings.things
-		slice.sort_by(chosen, proc(a, b: Seen) -> bool { return a.mesh != b.mesh ? a.mesh < b.mesh : a.body < b.body })
-		out := make([]Body_Constants, len(chosen), context.temp_allocator)
-		for c, i in chosen {
-			b, m := &t.bodies[c.body], &t.meshes[c.mesh]
-			if n := len(list.runs); n > 0 && list.runs[n - 1][0] == c.mesh do list.runs[n - 1][2] += 1
-			else if n < cap(list.runs) do append(&list.runs, [3]int{c.mesh, i, 1})
-			else do break
-			p := &b.past
-			d := b.place - p.place
-			// Nothing that shows how it moved goes this far in one frame.
-			fresh := !p.known || b.jumped || m.replaced || p.mesh != b.mesh || len(p.pose) != len(b.pose) || linalg.dot(d, d) > 100 * 100
-			k := &out[i]
-			k.now = to_world(b.turn, b.size, b.place - camera)
-			k.before = fresh ? to_world(b.turn, b.size, b.place - eye_before) : to_world(p.turn, p.size, p.place - eye_before)
-			k.color = {b.color.r, b.color.g, b.color.b, b.roughness}
-			wave := wave_at(b.wave, r.seconds)
-			k.wave = vec4(b.wave.along, wave)
-			k.push = vec4(b.wave.push, fresh ? wave : p.wave)
-			k.info.w = (b.metal ? 2 : 0) | (fresh ? 256 : 0)
-			if len(b.pose) > 0 && len(b.pose) >= len(m.joints) {
-				k.info.x, k.info.z = u32(len(bones)), 1
-				append(bones, ..b.pose)
-				k.info.y = k.info.x
-				if !fresh {
-					k.info.y = u32(len(bones))
-					append(bones, ..p.pose[:])
-				}
+	slice.sort_by(chosen, proc(a, b: Seen_Body) -> bool { return a.mesh != b.mesh ? a.mesh < b.mesh : a.body < b.body })
+	out := make([]Body_Constants, len(chosen), context.temp_allocator)
+	for c, i in chosen {
+		b, m := &t.bodies[c.body], &t.meshes[c.mesh]
+		if n := len(list.runs); n > 0 && list.runs[n - 1][0] == c.mesh do list.runs[n - 1][2] += 1
+		else if n < cap(list.runs) do append(&list.runs, [3]int{c.mesh, i, 1})
+		else do break
+		p := &b.past
+		d := b.place - p.place
+		// Nothing that shows how it moved goes this far in one frame.
+		fresh := !p.known || b.jumped || m.replaced || p.mesh != b.mesh || len(p.pose) != len(b.pose) || linalg.dot(d, d) > 100 * 100
+		k := &out[i]
+		k.now = to_world(b.turn, b.size, b.place - camera)
+		k.before = fresh ? to_world(b.turn, b.size, b.place - eye_before) : to_world(p.turn, p.size, p.place - eye_before)
+		k.color = {b.color.r, b.color.g, b.color.b, b.roughness}
+		wave := wave_at(b.wave, r.seconds)
+		k.wave = vec4(b.wave.along, wave)
+		k.push = vec4(b.wave.push, fresh ? wave : p.wave)
+		k.info.w = (b.metal ? 2 : 0) | (fresh ? 256 : 0)
+		if len(b.pose) > 0 && len(b.pose) >= len(m.joints) {
+			k.info.x, k.info.z = u32(len(bones)), 1
+			append(&bones, ..b.pose)
+			k.info.y = k.info.x
+			if !fresh {
+				k.info.y = u32(len(bones))
+				append(&bones, ..p.pose[:])
 			}
 		}
-		list.bodies = gpu.upload_slice(out)
 	}
-	fill(r, &d.view, seen[:], &bones, camera, eye_before)
-	fill(r, &d.sun, casting[:], &bones, camera, eye_before)
-	d.bones = gpu.upload_slice(bones[:])
+	list.bodies = gpu.upload_slice(out)
+	list.bones = gpu.upload_slice(bones[:])
 }
 
 // What they look like now is what they will have looked like in the next frame.
@@ -364,7 +378,7 @@ things_draw :: proc(r: ^Renderer, list: ^Thing_List, p: gpu.Render_Pipeline, fra
 		if moving do append(&buffers, gpu.Buffer_Slice{buffer = m.vertices[m.before]})
 		bodies := list.bodies
 		bodies.offset += run[1] * size_of(Body_Constants)
-		append(&buffers, r.things.bones, bodies)
+		append(&buffers, list.bones, bodies)
 		gpu.draw_indexed_u32(p, {buffers = buffers[:]}, m.indices, m.count, run[2])
 	}
 }

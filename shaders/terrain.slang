@@ -25,6 +25,9 @@ struct Varyings {
     nointerpolation uint slot : TEXCOORD2;
     nointerpolation int  parent : TEXCOORD3;
     float  morph    : TEXCOORD4;
+#if SIDE
+    float  clip     : SV_ClipDistance;
+#endif
 };
 
 [shader("vertex")]
@@ -38,6 +41,9 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     o.slot = uint(q.info.y);
     o.parent = q.info.w;
     o.morph = g.morph;
+#if SIDE
+    o.clip = dot(frame.clip.xyz, g.world) + frame.clip.w;
+#endif
     return o;
 }
 

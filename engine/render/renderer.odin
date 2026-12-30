@@ -78,6 +78,8 @@ Frame_Constants :: struct {
 	wind:          [4]f32,
 	place:         [4]f32,
 	wind_before:   [4]f32,
+	eye:           [4]f32,
+	clip:          [4]f32,
 }
 
 Renderer :: struct {
@@ -90,6 +92,7 @@ Renderer :: struct {
 	tone:        Tone,
 	volumes:     [dynamic]Volume, // places that change the picture
 	near:        Near_Look,
+	reflections: Local_Reflections, // mirrors and probes, placed by the app
 	smaa:        Smaa_Look, // with Anti_Aliasing.SMAA
 	debug:       Debug_View,
 	debug_layer: int,
@@ -161,6 +164,7 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	develop_init(&r.develop) or_return
 	r.near = {1.5, 1}
 	r.smaa = {.High, true}
+	r.reflections.look = DEFAULT_REFLECTIONS
 	r.picture, r.shown = NEUTRAL_PICTURE, NEUTRAL_PICTURE
 	return true
 }
@@ -174,6 +178,7 @@ destroy :: proc(r: ^Renderer) {
 	things_destroy(&r.things)
 	temporal_destroy(&r.temporal)
 	upscaling_destroy(&r.upscaling)
+	reflections_destroy(&r.reflections)
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
 	develop_destroy(&r.develop)
@@ -385,6 +390,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	frame := gpu.upload(&constants)
 
 	view := planet.View{position = camera.position, ground_height = ground, planes = view_planes(camera, tx, ty)}
+	if !r.settings.terrain do reflections_plan(r, &view, camera, {tx, ty})
 	if r.settings.terrain {
 		if m := r.settings.material; m != nil {
 			if m.fresh do gpu.generate_mips(m.colors, m.details)
@@ -394,6 +400,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		planet.select(&r.terrain.planet, &view)
 		if with_shadows do shadows_plan(&r.shadows, &r.terrain, &view, sun.direction, altitude - ground, r.env.shadow_distance)
 		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_plan(&r.indirect, &r.terrain, &view, dt)
+		reflections_plan(r, &view, camera, {tx, ty})
 		planet.load(&r.terrain.planet)
 		terrain_update(&r.terrain)
 		if r.settings.scatter {
@@ -428,6 +435,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		else do r.indirect.constants = relief_constants(&r.indirect, camera.position, 0)
 		if r.settings.weather do fog_update(&r.fog, r, frame, air, shadows)
 		air_update(&r.atmosphere, r, frame, air, shadows, with_shadows ? r.shadows.maps : {})
+		reflections_draw(r, constants, camera.position, air, shadows)
 		exposure_start(&r.exposure, &r.env.exposure, r.shown.f_stop, elevation, r.weather.white, r.scene)
 	}
 
@@ -435,9 +443,9 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = targets[:t.moving ? 2 : 1])
 	// What the models hide of the ground need not be drawn.
 	if with_things(r.settings) do things_draw(r, &r.things.view, r.things.solid, frame, {}, t.moving)
-	if r.settings.scatter do scatter_draw(r, frame, holes = true)
+	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.holes, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
-	if r.settings.scatter do scatter_draw(r, frame, holes = false)
+	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.solid, frame)
 	gpu.end_render()
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
 	if with_pyramid(r.settings) do occlusion_draw(r, frame)
@@ -457,7 +465,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		gpu.dispatch(t.build_motion, {buffers[:], inputs[:], {}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
 		gpu.end_compute()
 	}
-	lighting_draw(r, frame, air, shadows)
+	lighting_draw(r, frame, air, shadows, camera.position)
 	if r.settings.weather && r.debug == .None do lightning_draw(&r.lightning, r, frame, camera.position)
 
 	picture := r.scene

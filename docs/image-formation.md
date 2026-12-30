@@ -90,18 +90,45 @@ They would go behind the interface in `engine/gpu/upscale.odin`. The renderer as
 computer, and gives every upscaler the same inputs: colour, depth, motion, jitter, how much the past is in doubt, and restart. A temporal
 one takes the place of our filter; a spatial one takes the finished picture. The list only holds what the backend can do.
 
+## Reflections
+
+A shiny pixel asks five sources in turn. Each takes the share it is sure of and leaves the rest, so nothing counts twice:
+
+1. **Mirrors** (`Renderer.reflections.mirrors`): a second camera behind the plane, cut to what can be seen in it, with clip distances at
+   its surface. The two largest in view get one. What lies on the plane and faces along it uses the picture; its own small waves shift
+   and blur it. `mirror_every` spares frames.
+2. **The picture itself**, for smooth surfaces, as before.
+3. **Probes** (`Renderer.reflections.probes`), at every roughness: boxes or balls whose walls bring each reflection to its place.
+   One side of a cube is drawn per frame, then six blurred layers in three more frames, in a spare slot, so nobody sees half a probe.
+   They are taken again when the sun, the ground or plants around them have changed, or all the time if they are `moving`.
+   The most important ones get the memory.
+4. **The maps of the ground** from above.
+5. **The sky**. Mirrors and probes only store what stands before the sky, so clouds in them are never old.
+
+Pictures for mirrors and probes are lit without mirrors and probes: a mirror in a mirror shows the sky. Without any in the world there
+are no passes and no memory, and the lighting shader is the one without them.
+
+Cost at 1920 x 1080, High, 67 percent inside, no models, medians of 100 frames: 6.05 ms without, 7.66 with two mirrors in view, 7.57 with
+them in every second frame, 6.67 with eight probes that are up to date. Side of a probe: up to 1.6 ms in the frames that draw one.
+
+## Edges without a history
+
+SMAA 1x after Jimenez et al. 2012: edges, weights, mixing. In a test with boxes at 40 angles, against 16 samples per pixel: nothing
+37.1 dB, FXAA 40.7, SMAA Low 42.5, High 43.3. It took 0.33 ms at 1080p, FXAA 0.48.
+
 ## Order of the passes
 
 | Pass            | Reads                                             | Writes                               | When                         |
 |-----------------|---------------------------------------------------|--------------------------------------|------------------------------|
+| mirror, probe   | world, shadow maps, sky, light of the probes      | pictures of the surroundings         | a mirror in view; a probe that is out of date |
 | scene           | world                                             | G-buffer, depth, own movement        | always; movement with weather, models and a history |
 | clouds          | depth, weather, own history                       | clouds, half size                    | weather                      |
 | depth pyramid   | depth                                             | nearest depth, 1/2 to 1/128          | occlusion or weather         |
 | occlusion       | depth, pyramid, normals                           | bent normal and open share, half size | occlusion                   |
+| motion          | depth now and before, own movement, clouds        | motion, doubt                        | a history                    |
 | sun shadows     | depth, shadow maps                                | what the sun reaches                 | outdoors                     |
 | lighting        | all above, sky, probes, last picture              | scene, exposed                       | always                       |
-| motion          | depth now and before, own movement, clouds        | motion, trust                        | a history                    |
-| resolve/upscale | scene, motion, trust, depth, last picture         | picture, output size                 | a history                    |
+| resolve/upscale | scene, motion, doubt, depth, last picture         | picture, output size                 | a history                    |
 | exposure        | scene                                             | exposure of the next frame           | outdoors                     |
 | color table     | numbers of the picture                            | table                                | only when a number changes   |
 | lens            | depth, scene                                      | distance of the focus, light of the sun | depth of field or flare   |
@@ -110,13 +137,13 @@ one takes the place of our filter; a spatial one takes the finished picture. The
 | areas           | picture                                           | brightness of areas                  | local exposure               |
 | glare           | picture                                           | glare                                | `glare` > 0                  |
 | post            | picture, glare, areas, lens, table                | output                               | always                       |
-| fxaa            | output                                            | output                               | `--aa=FXAA`                  |
+| fxaa or smaa    | output                                            | output                               | `--aa=FXAA`, `--aa=SMAA`     |
 | rain, interface | table, depth                                      | output, at its full size             | when there are any           |
 
 ## Memory
 
 At 2560 x 1440 with 67 percent inside, the engine holds 843.5 MB, 15.4 more than before: occlusion 3.7, depth pyramid 2.5, the rest
-is the second depth and the trust of the history. At 1920 x 1080 it is 777.8 MB, 9.3 more. All effects together add another 46 MB at
+is the second depth and the doubt about the history. At 1920 x 1080 it is 777.8 MB, 9.3 more. All effects together add another 46 MB at
 1080p, nearly all of it for two pictures of the output's size. Textures of an effect are made when it is first used and given back
 in the first frame without it. Changing the resolution inside makes the targets anew; the history stays, as it has the output's size.
 
@@ -172,10 +199,6 @@ is not known yet, so High stays at 0.5.
 
 ## Where missing things would go
 
-* **Moving objects** write their own movement to the third target of the scene pass, as plants do. Skinned ones need the
-  bones of the last frame. The filter, trust and motion blur then work as they are.
 * **Transparent surfaces** need a mask for the filter, drawn after lighting, that raises the weight of the new frame.
-* **Local reflection probes** belong in `mirrored` in `lighting.slang`, after the ray through the picture and before the ground maps.
-  **Planar reflections** come before that ray and need a second camera.
 * **Another vendor's upscaler** needs another backend of `engine/gpu` first.
 * **Several views** take one `Renderer` each; nothing is shared between them but the world's files.

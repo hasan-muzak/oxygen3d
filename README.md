@@ -61,7 +61,8 @@ so the same moment always has the same weather. It can also be chosen; it then c
     ./build/oxygen --budget=8 --lowest-scale=0.5   # lower the resolution first, down to half
     ./build/oxygen --picture=captures/picture.json --tone=Neutral   # camera, lens, grading and film
     ./build/oxygen --look=film.cube            # a table of colours over the graded picture
-    ./build/oxygen --aa=FXAA                   # smooth edges without a history
+    ./build/oxygen --aa=SMAA                   # smooth edges without a history; FXAA is simpler
+    ./build/oxygen --altitude=3 --mirrors=3 --probes=4   # mirrors, a pond, and probes for reflections
 
 F6 has the picture: tone curve, grading, local exposure, lens, depth of field and motion blur, with undo
 and a switch to compare. All effects are off until a number asks for them.

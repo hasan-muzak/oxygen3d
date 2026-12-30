@@ -48,6 +48,9 @@ float3 sway(Spread s, Instance o, float3 foot, float height, float3 v, bool leaf
 
 struct Varyings {
     float4 position : SV_Position;
+#if SIDE
+    float  clip     : SV_ClipDistance;
+#endif
     float2 uv       : TEXCOORD0;
     nointerpolation uint fade : TEXCOORD1;
 #if !HOLES
@@ -81,6 +84,9 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     r.position = mul(view.view_proj, float4(world, 1));
 #else
     r.position = mul(frame.view_proj, float4(world, 1));
+#endif
+#if SIDE
+    r.clip = dot(frame.clip.xyz, world) + frame.clip.w;
 #endif
     r.uv = v.uv;
     r.fade = chosen.y;
@@ -161,7 +167,7 @@ Target fragment_main(Varyings i) {
     if (s.kind == LEAF) {
         // Both sides of a leaf are drawn; the normal is for the one that is seen.
         float3 facing = cross(dx, dy);
-        if (dot(facing, i.world) > 0) facing = -facing;
+        if (dot(facing, i.world - frame.eye.xyz) > 0) facing = -facing;
         if (dot(n, facing) < 0) n = -n;
     }
     float2 bump = detail.wy * 2 - 1;

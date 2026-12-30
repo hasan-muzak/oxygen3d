@@ -117,6 +117,7 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .BGRA8:   return .BGRA8Unorm
 	case .RGB10A2: return .RGB10A2Unorm
 	case .RG16F:   return .RG16Float
+	case .R16F:   return .R16Float
 	case .R32F:   return .R32Float
 	case .RG32F:   return .RG32Float
 	case .RGBA16F: return .RGBA16Float

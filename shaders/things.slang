@@ -20,6 +20,9 @@ StructuredBuffer<Body>         bodies;
 
 struct Varyings {
     float4 position : SV_Position;
+#if SIDE
+    float  clip     : SV_ClipDistance;
+#endif
 #if !SHADOW
     float3 world    : TEXCOORD0;
     float3 normal   : TEXCOORD1;
@@ -41,6 +44,9 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     o.position = mul(view.view_proj, float4(world, 1));
 #else
     o.position = mul(frame.view_proj, float4(world, 1));
+#if SIDE
+    o.clip = dot(frame.clip.xyz, world) + frame.clip.w;
+#endif
     o.world = world;
     o.normal = turn_by(b.now, float4(n, 0));  // things grow the same in all directions, so this is enough
     o.body = instance;
@@ -71,7 +77,7 @@ Target fragment_main(Varyings i) {
     s.kind = b.info.w & 255u;
     // Both sides are drawn; the normal is for the one that is seen.
     float3 facing = cross(ddx(i.world), ddy(i.world)), n = normalize(i.normal);
-    if (dot(facing, i.world) > 0) facing = -facing;
+    if (dot(facing, i.world - frame.eye.xyz) > 0) facing = -facing;
     s.normal = dot(n, facing) < 0 ? -n : n;
     Target o;
     o.surface = pack_surface(s);

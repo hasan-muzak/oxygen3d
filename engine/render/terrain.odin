@@ -173,20 +173,26 @@ terrain_update :: proc(t: ^Terrain) {
 terrain_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	profile.zone("terrain draw")
 	t := &r.terrain
-	if len(t.planet.draws) == 0 do return
+	terrain_draw_patches(r, t.pipeline, frame, t.planet.draws[:], 0, t.index_count)
+}
+
+@(private)
+terrain_draw_patches :: proc(r: ^Renderer, pipeline: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, patches: []planet.Patch, first, count: int) {
+	t := &r.terrain
+	if len(patches) == 0 do return
 	// Same order as the declarations in shaders/terrain.slang.
 	buffers: [dynamic; 3]gpu.Buffer_Slice
 	textures: [dynamic; 7]gpu.Texture
-	append(&buffers, frame, gpu.upload_slice(t.planet.draws[:]))
+	append(&buffers, frame, gpu.upload_slice(patches))
 	append(&textures, t.heights, t.albedos, t.normals)
 	if t.material != nil {
 		append(&buffers, t.layers)
 		append(&textures, t.weights[0], t.weights[1], t.material.colors, t.material.details)
 	}
 	samplers := [2]gpu.Sampler{r.sampler, t.sampler}
-	gpu.draw_indexed_u16(t.pipeline, {
+	gpu.draw_indexed_u16(pipeline, {
 		buffers  = buffers[:],
 		textures = textures[:],
 		samplers = samplers[:t.material != nil ? 2 : 1],
-	}, t.indices, t.index_count, len(t.planet.draws))
+	}, t.indices, count, len(patches), first)
 }

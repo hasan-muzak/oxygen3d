@@ -20,21 +20,24 @@ for ground in "" "_maps -DMAPS=1" "_flat -DFLAT=1"; do for layers in "" "_layers
 	compile terrain_gen "$name" $defines
 done; done
 compile overlay overlay
-compile terrain terrain -DLAYERS=0
-compile terrain terrain_layers -DLAYERS=1
+for side in "" _side; do
+	x=$([ -n "$side" ] && echo 1 || echo 0)
+	compile terrain "terrain$side" -DLAYERS=0 -DSIDE="$x"
+	compile terrain "terrain_layers$side" -DLAYERS=1 -DSIDE="$x"
+	# Models on the ground, and things that move by themselves.
+	compile scatter "scatter_holes$side" -DHOLES=1 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
+	compile scatter "scatter$side" -DHOLES=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
+	compile things "things$side" -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
+done
 compile terrain_shadow terrain_shadow
 # Models on the ground: where they stand, what is in view, and the drawing.
 compile scatter_plant scatter_plant
 compile scatter_plant scatter_plant_maps -DMAPS=1
 compile scatter_select scatter_select
-compile scatter scatter_holes -DHOLES=1 -DSHADOW=0 -DMOVING=0
-compile scatter scatter_shadow -DHOLES=1 -DSHADOW=1 -DMOVING=0
-compile scatter scatter -DHOLES=0 -DSHADOW=0 -DMOVING=0
-compile scatter scatter_moving -DHOLES=0 -DSHADOW=0 -DMOVING=1
-# Things that move by themselves.
-compile things things -DSHADOW=0 -DMOVING=0
-compile things things_moving -DSHADOW=0 -DMOVING=1
-compile things things_shadow -DSHADOW=1 -DMOVING=0
+compile scatter scatter_shadow -DHOLES=1 -DSHADOW=1 -DMOVING=0 -DSIDE=0
+compile scatter scatter_moving -DHOLES=0 -DSHADOW=0 -DMOVING=1 -DSIDE=0
+compile things things_moving -DSHADOW=0 -DMOVING=1 -DSIDE=0
+compile things things_shadow -DSHADOW=1 -DMOVING=0 -DSIDE=0
 # Air, sky and light.
 compile atmosphere_tables atmosphere_tables
 for weather in "" _weather; do
@@ -47,15 +50,21 @@ for weather in "" _weather; do
 		i=$([ -n "$indirect" ] && echo 1 || echo 0)
 		for occlusion in "" _occlusion; do
 			o=$([ -n "$occlusion" ] && echo 1 || echo 0)
-			compile lighting "lighting$weather$indirect$occlusion" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o"
-			compile lighting "lighting_debug$weather$indirect$occlusion" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o"
+			for local in "" _local; do
+				l=$([ -n "$local" ] && echo 1 || echo 0)
+				compile lighting "lighting$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l"
+				compile lighting "lighting_debug$weather$indirect$occlusion$local" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o" -DLOCAL="$l"
+			done
 		done
+		compile side_light "side_light_planar$weather$indirect" -DPLANAR=1 -DWEATHER="$w" -DINDIRECT="$i"
+		compile side_light "side_light$weather$indirect" -DPLANAR=0 -DWEATHER="$w" -DINDIRECT="$i"
 	done
 	compile indirect "indirect_light$weather" -DPROBES=0 -DWEATHER="$w"
 	compile motion "motion$weather" -DWEATHER="$w" -DMOVING=0
 	compile motion "motion_moving$weather" -DWEATHER="$w" -DMOVING=1
 done
-compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0 -DWEATHER=0 -DINDIRECT=0 -DOCCLUSION=0
+compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0 -DWEATHER=0 -DINDIRECT=0 -DOCCLUSION=0 -DLOCAL=0
+compile probe_blur probe_blur
 compile occlusion occlusion
 compile inspect inspect
 compile relief relief
@@ -91,8 +100,14 @@ for extra in "" _extra; do for glare in "" _glare; do
 done; done
 for p in $pids; do wait "$p"; done
 # Both passes over the models must find the same depth to the last bit. Slang has no word for that.
-for out in scatter scatter_moving scatter_holes; do
+for out in scatter scatter_moving scatter_holes scatter_side scatter_holes_side; do
 	sed '/^    float4 position_[0-9]* \[\[position\]\];/s/\[\[position\]\]/[[position, invariant]]/' "build/shaders/$out.metal" > "build/shaders/$out.tmp"
 	grep -q "position, invariant" "build/shaders/$out.tmp"
+	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"
+done
+# Slang (2026) knows clip distances but writes them without their name, and hands them to the fragments, where Metal has none.
+for out in terrain_side terrain_layers_side things_side scatter_side scatter_holes_side; do
+	sed -e 's/^\(    float clip_[0-9]*\) \[\[\]\];/\1 [[clip_distance]];/' -e '/^\[\[fragment\]\]/s/ float clip_[0-9]*,//' "build/shaders/$out.metal" > "build/shaders/$out.tmp"
+	grep -q "clip_distance" "build/shaders/$out.tmp"
 	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"
 done

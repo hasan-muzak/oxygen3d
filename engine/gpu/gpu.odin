@@ -5,7 +5,7 @@
 package gpu
 
 FRAMES_IN_FLIGHT :: 3
-MAX_PASSES       :: 48
+MAX_PASSES       :: 64
 
 Format :: enum {
 	None,
@@ -14,6 +14,7 @@ Format :: enum {
 	RGBA8,
 	BGRA8,
 	RGB10A2,
+	R16F,
 	RG16F,
 	R32F,
 	RG32F,

@@ -13,6 +13,7 @@
 #if DEBUG
 #include "shadow_common.slang"
 #endif
+#include "reflections_common.slang"
 
 ConstantBuffer<Frame>      frame;
 #if !UNLIT
@@ -24,6 +25,9 @@ ConstantBuffer<Weather>    weather;
 #endif
 #if INDIRECT
 ConstantBuffer<Relief>     relief;
+#endif
+#if LOCAL
+ConstantBuffer<Reflections> reflections;
 #endif
 #if DEBUG
 ConstantBuffer<Shadows>    shadows;
@@ -64,12 +68,17 @@ Texture2DArray<float>   relief_heights;
 Texture3D<float4>       probes[3];
 Texture2DArray<float4>  relief_light;
 #endif
+#if LOCAL
+Texture2DArray<float4>  planar;
+Texture2DArray<float>   planar_far;
+Texture2DArray<float4>  local_probes;
+#endif
 #if DEBUG
 Texture2DArray<float>   shadow_maps;
 #endif
 #endif
 SamplerState            linear_clamp;
-#if INDIRECT || WEATHER
+#if INDIRECT || WEATHER || LOCAL
 SamplerState            tiling;
 #endif
 
@@ -186,9 +195,8 @@ float3 walk_picture(float3 from, float3 r, int steps) {
     return 0;
 }
 
-// What a smooth surface mirrors: what stands in the picture, else the ground in the maps from above; the sky is left
-// to the caller. Each only gets what the one before is not sure about. a: how much of the sky is hidden. For a sun of 1 lux.
-float4 mirrored(float3 world, float distance, float3 n, float3 r) {
+// What stands in the picture along a mirrored ray. a: how sure that is. For a sun of 1 lux.
+float4 mirrored_picture(float3 world, float distance, float3 n, float3 r) {
     float4 sum = 0;
     if (weather.fog.w > 0 && frame.debug.w > 0) {
         float3 hit = walk_picture(world + n * (0.01 + 0.002 * distance), r, int(frame.debug.w));
@@ -208,17 +216,18 @@ float4 mirrored(float3 world, float distance, float3 n, float3 r) {
             }
         }
     }
-#if INDIRECT
-    if (sum.a < 0.99) {
-        Ground_Hit hit = find_ground(relief, relief_heights, linear_clamp, to_relief(relief, world), to_relief(relief, r), max(distance * 0.02, 1), 1.4, 18);
-        if (hit.map >= 0) {
-            float3 c = relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, hit.map, hit.at), hit.map), 0).rgb;
-            sum += float4(c * c, 1) * (1 - sum.a);
-        }
-    }
-#endif
     return sum;
 }
+
+#if INDIRECT
+// The ground in the maps from above.
+float4 mirrored_ground(float3 world, float distance, float3 r) {
+    Ground_Hit hit = find_ground(relief, relief_heights, linear_clamp, to_relief(relief, world), to_relief(relief, r), max(distance * 0.02, 1), 1.4, 18);
+    if (hit.map < 0) return 0;
+    float3 c = relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, hit.map, hit.at), hit.map), 0).rgb;
+    return float4(c * c, 1);
+}
+#endif
 
 // A direction out of the lobe of a rough mirror. The filter over time averages them.
 float3 rough_mirror(float3 d, float3 n, float roughness, float2 pixel) {
@@ -261,6 +270,7 @@ struct Lit {
     float3 color;  // luminance that leaves the surface
     float3 bounced; // what the surroundings add to `sky`, or take away (lux)
     float  height;
+    float4 source;  // where the reflection comes from: mirror, picture, probes, ground
 };
 
 Lit light_surface(Surface s, float3 world, float distance, float visible, float2 pixel) {
@@ -271,6 +281,7 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
     float there = clamp(((R + h) * mu_s + distance * dot(d, l)) / (R + at), -1, 1);
     Lit o;
     o.bounced = 0;
+    o.source = 0;
     o.height = at;
     o.sun = frame.sun_color.rgb * transmittance_to_sun(air, transmittance, linear_clamp, at, there) * visible;
 
@@ -296,6 +307,7 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
         plane = sky_on_plane(harmonics, open) * scale;
         back = sky_on_plane(harmonics, -s.normal) * scale;
         seen = sky_in_mirror(mirror, linear_clamp, r, s.roughness) * scale;
+        float3 open_sky = seen;
 #if INDIRECT
         Bounced around = bounced_at(relief, relief_heights, probes, linear_clamp, tiling, world, s.normal);
         float3 more = bounced_on_plane(relief, around, open);
@@ -307,11 +319,41 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
         if (smooth < 1) seen = max(seen + bounced_on_plane(relief, around, r) / PI * (1 - smooth), 0);
 #endif
         seen *= mirror_open;
+#if WEATHER || LOCAL
+        // Flat mirrors know best, then the picture, then the probes, then the maps of the ground; what is left shows the sky.
+        // Rays only make sense for smooth surfaces, so the rest of a rough one is for the probes and the sky.
+        Found f = {float3(0), 0, 1};
+        float sharp = s.kind != LEAF ? smoothstep(0.38, 0.2, s.roughness) : 0;
+#if LOCAL
+        if (sharp > 0) look_planar(reflections, planar, planar_far, tiling, world, distance, s.normal, r, s.roughness, frame.view.w, sharp, f);
+        o.source.x = 1 - f.left;
+        sharp -= 1 - f.left;
+#endif
 #if WEATHER
-        if (s.roughness < 0.38 && s.kind != LEAF) {
-            float4 m = mirrored(world, distance, s.normal, rough_mirror(d, s.normal, s.roughness, pixel));
-            seen = seen * (1 - m.a * smoothstep(0.38, 0.2, s.roughness)) + m.rgb * smoothstep(0.38, 0.2, s.roughness);
+        float3 way = sharp > 0.001 ? rough_mirror(d, s.normal, s.roughness, pixel) : r;
+        if (sharp > 0.001) {
+            float4 m = mirrored_picture(world, distance, s.normal, way);
+            f.light += m.rgb * sharp;
+            o.source.y = m.a * sharp;
+            f.left -= o.source.y;
+            sharp -= o.source.y;
         }
+#endif
+#if LOCAL
+        float before = f.left;
+        look_probes(reflections, local_probes, linear_clamp, world, r, s.roughness, mirror_open, f);
+        o.source.z = before - f.left;
+        sharp *= f.left / max(before, 1e-4);
+#endif
+#if WEATHER && INDIRECT
+        if (sharp > 0.001) {
+            float4 m = mirrored_ground(world, distance, way);
+            f.light += m.rgb * sharp;
+            o.source.w = m.a * sharp;
+            f.left -= o.source.w;
+        }
+#endif
+        seen = f.light + open_sky * f.sky + seen * max(f.left, 0);
 #endif
     }
 #if WEATHER
@@ -331,7 +373,7 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
 // Must match Debug_View in engine/render/lighting.odin.
 static const uint SHOW_SUN = 1, SHOW_SKY = 2, SHOW_TRANSMITTANCE = 3, SHOW_AIR = 7, SHOW_CASCADES = 8, SHOW_MAP = 9,
                   SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16, SHOW_BOUNCED = 17,
-                  SHOW_WEATHER = 18, SHOW_CLOUDS = 19, SHOW_FOG = 20, SHOW_PROBES = 21, SHOW_RELIEF = 22;
+                  SHOW_WEATHER = 18, SHOW_CLOUDS = 19, SHOW_FOG = 20, SHOW_PROBES = 21, SHOW_RELIEF = 22, SHOW_SOURCES = 29, SHOW_LOCAL = 30;
 
 // Black, blue, green, yellow, red, white.
 float3 heat(float x) {
@@ -479,6 +521,36 @@ float3 debug_color(uint2 id, float3 usual, Surface s, Lit lit, float3 world, flo
     }
 #endif
     case SHOW_VISIBLE:   return solid ? float3(sun_visible.Load(int3(int2(id), 0))) : float3(0);
+    case SHOW_SOURCES: {
+        if (!solid) return float3(0);
+        float4 f = lit.source;
+        return float3(0.9, 0.15, 0.1) * f.x + float3(0.1, 0.8, 0.2) * f.y + float3(0.15, 0.3, 1) * f.z + float3(0.9, 0.7, 0.1) * f.w
+             + 0.15 * saturate(1 - dot(f, float4(1)));
+    }
+    case SHOW_LOCAL: {
+        float3 sum = usual;
+#if LOCAL
+        // Volumes tint what lies in them. Balls stand where the pictures were taken; the layer says how rough they are.
+        float3 d = normalize(view_ray(frame, uv));
+        float  best = solid ? distance : 1e30;
+        for (int i = 0; i < reflections.count.y; i++) {
+            Probe_View v = reflections.probes[i];
+            if (solid) sum = lerp(sum, frac(float3(0.2, 0.5, 0.8) + 0.618 * float(i)) * e * 0.05 * frame.sun_color.rgb, 0.35 * probe_share(v, world));
+        }
+        for (int j = 0; j < reflections.count.y; j++) {
+            Probe_View v = reflections.probes[j];
+            float radius = clamp(0.08 * min(v.x.w, min(v.y.w, v.z.w)), 0.1, 1);
+            float b = dot(v.eye.xyz, d), h = radius * radius - dot(v.eye.xyz, v.eye.xyz) + b * b;
+            if (h < 0 || b < sqrt(h) || b - sqrt(h) > best) continue;
+            best = b - sqrt(h);
+            float3 r = reflect(d, (d * best - v.eye.xyz) / radius);
+            float  rough = saturate(float(frame.debug.y) / float(MIRROR_LAYERS - 1));
+            float4 c = probe_light(local_probes, linear_clamp, int(v.eye.w), r, rough);
+            sum = (c.rgb + (1 - c.a) * sky_in_mirror(mirror, linear_clamp, r, rough)) * frame.sun_color.rgb * e;
+        }
+#endif
+        return sum;
+    }
     }
     return usual;
 }
@@ -496,7 +568,7 @@ void light(uint3 id : SV_DispatchThreadID) {
 #else
     float3 ray = view_ray(frame, uv), color;
     Surface s = unpack_surface(colors.Load(p), normals.Load(p));
-    Lit lit = {float3(0), float3(0), float3(0), float3(0), 0};
+    Lit lit = {float3(0), float3(0), float3(0), float3(0), 0, float4(0)};
     float3 world = ray * (frame.view.y / max(z, 1e-12));
     float distance = length(world);
     if (z > 0) {

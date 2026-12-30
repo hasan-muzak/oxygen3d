@@ -38,11 +38,14 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	Bent_Normals,  // where most of the open part is
 	Depth_Pyramid, // `debug_layer` says which level
 	Focus,         // red what is blurred in front of the focus, blue-green behind it
+	// These are in lighting.slang again.
+	Reflection_Source, // of what shines: red a mirror, green the picture, blue a probe, yellow the maps of the ground, dark the sky
+	Reflection_Probes, // their volumes, and a ball at each; `debug_layer` says how rough
 }
 
 // These are shown as they are, without exposure and tone mapping.
 @(private)
-RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus}
+RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source}
 
 @(private)
 Lighting :: struct {
@@ -52,6 +55,8 @@ Lighting :: struct {
 	find_sun:    gpu.Compute_Pipeline, // only with outdoor light
 	light:       gpu.Compute_Pipeline,
 	debug:       gpu.Compute_Pipeline, // made when first needed
+	local:       gpu.Compute_Pipeline, // the same with mirrors and probes in the world
+	debug_local: gpu.Compute_Pipeline,
 }
 
 @(private)
@@ -61,16 +66,16 @@ GBUFFER_NORMALS :: gpu.Format.RGB10A2
 
 @(private)
 lighting_init :: proc(l: ^Lighting, s: Settings) -> bool {
-	l.light = gpu.create_compute_pipeline(lighting_shader(s, false), "light", {8, 8, 1}) or_return
+	l.light = gpu.create_compute_pipeline(lighting_shader(s, false, false), "light", {8, 8, 1}) or_return
 	if s.outdoors do l.find_sun = gpu.create_compute_pipeline(s.weather ? "sun_shadows_weather" : "sun_shadows", "find_sun", {8, 8, 1}) or_return
 	return true
 }
 
 // The variant that knows of the features that are on.
 @(private)
-lighting_shader :: proc(s: Settings, debug: bool) -> string {
+lighting_shader :: proc(s: Settings, debug, local: bool) -> string {
 	if !s.outdoors do return "lighting_unlit"
-	return fmt.tprintf("lighting%s%s%s%s", debug ? "_debug" : "", s.weather ? "_weather" : "", s.indirect ? "_indirect" : "", s.occlusion ? "_occlusion" : "")
+	return fmt.tprintf("lighting%s%s%s%s%s", debug ? "_debug" : "", s.weather ? "_weather" : "", s.indirect ? "_indirect" : "", s.occlusion ? "_occlusion" : "", local ? "_local" : "")
 }
 
 @(private)
@@ -94,11 +99,13 @@ lighting_destroy :: proc(l: ^Lighting) {
 	gpu.destroy_compute_pipeline(&l.find_sun)
 	gpu.destroy_compute_pipeline(&l.light)
 	gpu.destroy_compute_pipeline(&l.debug)
+	gpu.destroy_compute_pipeline(&l.local)
+	gpu.destroy_compute_pipeline(&l.debug_local)
 	l^ = {}
 }
 
 @(private)
-lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
+lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice, camera: [3]f64) {
 	l := &r.lighting
 	size := [3]int{groups(r.scene.desc.width), groups(r.scene.desc.height), 1}
 	if !r.settings.outdoors {
@@ -117,11 +124,9 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 	gpu.dispatch(l.find_sun, {find_buffers[:weather ? 3 : 2], find_textures[:weather ? 6 : 4], samplers[:weather ? 2 : 1]}, size)
 	gpu.end_compute()
 
+	local, debug := with_local(r), r.debug != .None
 	p := l.light
-	if r.debug != .None {
-		if l.debug.native == nil do l.debug, _ = gpu.create_compute_pipeline(lighting_shader(r.settings, true), "light", {8, 8, 1})
-		if l.debug.native != nil do p = l.debug
-	}
+	if local || debug do p = need(debug ? (local ? &l.debug_local : &l.debug) : &l.local, lighting_shader(r.settings, debug, local), "light")
 	a, s := &r.atmosphere, &r.sky_light
 	// Same order as the declarations in shaders/lighting.slang; the last ones are for debug views.
 	samplers_of_light := samplers[:1]
@@ -148,7 +153,13 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 		append(&textures, n.heights, n.probes[0], n.probes[1], n.probes[2], n.light)
 		samplers_of_light = samplers[:2]
 	}
-	if p.native != l.light.native {
+	if local {
+		rf, any := &r.reflections, s.mirror // any array will do for what is not there
+		append(&buffers, reflections_constants(r, camera))
+		append(&textures, rf.planar.native != nil ? rf.planar : any, rf.planar_far.native != nil ? rf.planar_far : any, rf.light.native != nil ? rf.light : any)
+		samplers_of_light = samplers[:2]
+	}
+	if debug {
 		append(&buffers, shadows, gpu.Buffer_Slice{buffer = r.exposure.histogram})
 		append(&textures, maps)
 	}

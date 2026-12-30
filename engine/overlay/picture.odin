@@ -3,6 +3,8 @@ package overlay
 import "../gpu"
 import "../render"
 import "core:fmt"
+import "core:math"
+import "core:math/linalg"
 import "core:os"
 import mu "vendor:microui"
 
@@ -21,6 +23,7 @@ Picture_Panel :: struct {
 	kept:    Look, // while it does
 	pulled:  f64, // resolution on its slider, which only counts once it is let go
 	pulling: bool,
+	probe:   int, // that the panel shows
 }
 
 Look :: struct {
@@ -62,12 +65,14 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	mu.layout_row(ui, {70, 70, 70, 70, 70, -1})
 	if .SUBMIT in mu.button(ui, "Save") && !p.apart {
 		if dir := os.dir(p.path); dir != "" do _ = os.make_directory(dir)
-		p.message = render.save_picture_file(p.path, {now.tone, now.picture, r.volumes}) == "" ? "saved" : "could not save"
+		p.message = render.save_picture_file(p.path, {now.tone, now.picture, r.volumes, r.reflections.probes}) == "" ? "saved" : "could not save"
 	}
 	if .SUBMIT in mu.button(ui, "Load") && !p.apart {
-		file := render.Picture_File{now.tone, now.picture, r.volumes}
+		file := render.Picture_File{now.tone, now.picture, r.volumes, {}}
 		problem := render.load_picture_file(p.path, &file)
 		now, r.volumes = {file.picture, file.tone}, file.volumes
+		if problem == "" do render.replace_probes(r, file.probes[:])
+		delete(file.probes)
 		p.message = problem == "" ? "loaded" : "could not load"
 	}
 	if .SUBMIT in mu.button(ui, "Neutral") && !p.apart do now = {picture = neutral}
@@ -104,6 +109,7 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	}
 
 	if section(o, "Resolution and edges", true, "resolve", "upscale", "fxaa", "smaa edges", "smaa weights", "smaa mix", "show") do sharpness_panel(ui, p, r)
+	if r.settings.outdoors && section(o, "Reflections", false, "mirror", "mirror light", "probe", "probe light", "probe blur") do reflections_panel(ui, p, r)
 	if section(o, "Grading and film", true, "color table", "post") {
 		choose_one(ui, "Tone", &now.tone)
 		if now.tone == .Filmic {
@@ -184,6 +190,62 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	if !stepped do p.holding = .LEFT in ui.mouse_down_bits && (p.holding || now != p.last)
 	p.last = now
 	r.picture, r.tone = now.picture, now.tone
+}
+
+// Mirrors come from the world; probes can be placed here.
+@(private)
+reflections_panel :: proc(ui: ^mu.Context, p: ^Picture_Panel, r: ^render.Renderer) {
+	rf := &r.reflections
+	whole :: proc(ui: ^mu.Context, label: string, v: ^int, low, high: f64, unit := "") {
+		x := f64(v^)
+		if slide(ui, label, &x, low, high, unit, format = "%.0f") do v^ = int(x + 0.5)
+	}
+	steps := f64(r.quality.mirror_steps)
+	mu.layout_row(ui, {-1})
+	mu.label(ui, steps > 0 ? fmt.tprintf("rays through the picture: %.0f steps (quality, F5)", steps) : "rays through the picture: off (quality, F5)")
+	mu.label(ui, fmt.tprintf("%d mirrors, %d seen now", len(rf.mirrors), r.reflections.view_count - int(rf.job > 0 && rf.step <= 6 && rf.view_count > 0)))
+	slide(ui, "Resolution in mirrors", &rf.look.mirror_scale, 0.1, 1, "%", factor = 100, format = "%.0f")
+	whole(ui, "Mirrors every", &rf.look.mirror_every, 1, 8, "frames")
+	size := math.log2(f64(rf.look.probe_size))
+	if slide(ui, "Probe size", &size, 5, 9, "", format = "2^%.0f") do rf.look.probe_size = 1 << uint(size + 0.5)
+	slide(ui, "Memory of probes", &rf.look.probe_memory, 1, 64, "MB", format = "%.0f")
+
+	mu.layout_row(ui, {24, 100, 24, 80, 80, -1})
+	if .SUBMIT in mu.button(ui, "<") do p.probe -= 1
+	mu.label(ui, len(rf.probes) > 0 ? fmt.tprintf("probe %d of %d", clamp(p.probe, 0, len(rf.probes) - 1) + 1, len(rf.probes)) : "no probes")
+	if .SUBMIT in mu.button(ui, ">") do p.probe += 1
+	if .SUBMIT in mu.button(ui, "Add here") {
+		append(&rf.probes, render.Reflection_Probe{place = r.camera.position, turn = linalg.quaternion_between_two_vector3_f64({0, 1, 0}, linalg.normalize(r.camera.position)), size = 5, fade = 1})
+		p.probe = len(rf.probes) - 1
+	}
+	p.probe = clamp(p.probe, 0, max(len(rf.probes) - 1, 0))
+	if .SUBMIT in mu.button(ui, "Remove") && len(rf.probes) > 0 {
+		render.remove_probe(r, p.probe)
+		p.probe = clamp(p.probe, 0, max(len(rf.probes) - 1, 0))
+	}
+	mu.layout_row(ui, {-1})
+	balls := r.debug == .Reflection_Probes
+	if .CHANGE in mu.checkbox(ui, "Show probes and their volumes", &balls) do r.debug = balls ? .Reflection_Probes : .None
+	if len(rf.probes) == 0 do return
+	q := &rf.probes[p.probe]
+	mu.label(ui, q.off ? "off" : q.state.slot > 0 ? fmt.tprintf("picture taken %.0f s ago", r.seconds - q.state.seconds) : "waits for its turn, or for memory")
+	mu.layout_row(ui, {100, 100, 100, -1})
+	on := !q.off
+	mu.checkbox(ui, "On", &on)
+	q.off = !on
+	mu.checkbox(ui, "Ball", &q.ball)
+	mu.checkbox(ui, "Moving", &q.moving)
+	if .SUBMIT in mu.button(ui, "Bring here") do q.place = r.camera.position
+	slide(ui, q.ball ? "Radius" : "Half width", &q.size.x, 0.5, 200, "m", .Powers, format = "%.1f")
+	if !q.ball {
+		slide(ui, "Half height", &q.size.y, 0.5, 200, "m", .Powers, format = "%.1f")
+		slide(ui, "Half depth", &q.size.z, 0.5, 200, "m", .Powers, format = "%.1f")
+	}
+	slide(ui, "Fade", &q.fade, 0, 20, "m")
+	slide(ui, "Priority", &q.priority, 0, 10, format = "%.0f")
+	slide(ui, "Eye sideways", &q.eye.x, -20, 20, "m")
+	slide(ui, "Eye up", &q.eye.y, -20, 20, "m")
+	slide(ui, "Eye along", &q.eye.z, -20, 20, "m")
 }
 
 // The ways from the resolution inside to that of the display. Only those that work here are in the list.

@@ -74,6 +74,9 @@ Caster_View :: struct {
 	right, up, sun:      [3]f64, // orthonormal; `sun` points towards it
 	radius:              f64,    // half the width of the square
 	towards_sun, behind: f64,    // how far the box reaches along `sun`
+	// Or, for a mirror, what lies between planes, up to a distance from the centre.
+	planes:              [][4]f64, // inward normals and distances, relative to the centre
+	reach:               f64,
 }
 
 // Patches to draw into a shadow map.
@@ -274,6 +277,10 @@ visit :: proc(p: ^Planet, view: ^View, slot: int, parent: i32) {
 @(private)
 in_light :: proc "contextless" (c: ^Caster_View, radius: f64, dir: [3]f64, bound_height, bound_radius: f64) -> bool {
 	d := dir * (radius + bound_height) - c.center
+	if len(c.planes) > 0 {
+		for p in c.planes do if p.x * d.x + p.y * d.y + p.z * d.z + p.w < -bound_radius do return false
+		return linalg.length(d) < c.reach + bound_radius
+	}
 	along := linalg.dot(d, c.sun)
 	return abs(linalg.dot(d, c.right)) < c.radius + bound_radius && abs(linalg.dot(d, c.up)) < c.radius + bound_radius &&
 	       along < c.towards_sun + bound_radius && along > -c.behind - bound_radius
@@ -287,15 +294,16 @@ collect_casters :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters)
 	for &q in out.quarters do clear(&q)
 	out.signature = 14695981039346656037
 
-	add :: proc(p: ^Planet, view: ^View, out: ^Casters, t: ^Tile, quarter: int) {
+	add :: proc(p: ^Planet, view: ^View, out: ^Casters, t: ^Tile, quarter: int, parent: i32) {
 		patch := t.patch
+		patch.info.w = parent
 		d := t.dir * p.radius - view.position
 		patch.center.xyz = {f32(d.x), f32(d.y), f32(d.z)}
 		append(quarter < 0 ? &out.whole : &out.quarters[quarter], patch)
 		n := t.node
 		for v in ([5]i32{n.face, n.level, n.x, n.y, i32(quarter)}) do out.signature = (out.signature ~ u64(u32(v))) * 1099511628211
 	}
-	walk :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters, slot: int) {
+	walk :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters, slot: int, parent: i32) {
 		t := &p.tiles[slot]
 		if !in_light(c, p.radius, t.dir, t.bound_height, t.bound_radius) do return
 		t.used = p.frame
@@ -303,7 +311,7 @@ collect_casters :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters)
 		width := patch_width(p.radius, level)
 		distance := linalg.length(t.dir * (p.radius + view.ground_height) - view.position) - t.half_diag
 		if distance >= SPLIT * width || level >= MAX_LEVEL {
-			add(p, view, out, t, -1)
+			add(p, view, out, t, -1, parent)
 			return
 		}
 		missing: [4]bool
@@ -323,16 +331,16 @@ collect_casters :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters)
 			append(&p.requests, Request{child, 8 + distance / width + f64(level) * 0.01})
 		}
 		if count == 4 {
-			add(p, view, out, t, -1)
+			add(p, view, out, t, -1, parent)
 			return
 		}
 		for i in 0 ..< 4 {
-			if missing[i] do add(p, view, out, t, i)
-			else do walk(p, view, c, out, slots[i])
+			if missing[i] do add(p, view, out, t, i, parent)
+			else do walk(p, view, c, out, slots[i], i32(slot) << 2 | i32(i))
 		}
 	}
 	for face in i32(0) ..< 6 {
-		if root, found := p.lookup[Node{face = face}]; found do walk(p, view, c, out, root)
+		if root, found := p.lookup[Node{face = face}]; found do walk(p, view, c, out, root, -1)
 	}
 }
 

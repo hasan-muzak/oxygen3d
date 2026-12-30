@@ -23,6 +23,8 @@ struct Frame {
     float4   wind;          // xyz: near the ground (m/s), w: seconds, starting again every hour
     float4   place;         // xyz: camera in tiles of 512 m that lie still in the world
     float4   wind_before;   // `wind` of the last frame
+    float4   eye;           // xyz: where the rays of this picture begin, relative to the camera; not 0 for mirrors and probes
+    float4   clip;          // for those: only where dot(xyz, p) + w > 0 is anything drawn
 };
 
 // What the exposure pass leaves behind. Colours in the scene are luminance times `now`.

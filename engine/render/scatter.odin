@@ -261,16 +261,29 @@ whole :: proc(b: gpu.Buffer) -> gpu.Buffer_Slice {
 @(private)
 scatter_look :: proc(s: ^Scatter, planes: [5][3]f64, camera: [3]f64, scale: f64) {
 	profile.zone("scatter look")
-	look := Look{info = {f32(scale), 0, 0, 0}}
-	for p, i in planes do look.planes[i] = vec4(p, 0)
+	through: [6][4]f64
+	for p, i in planes do through[i] = {p.x, p.y, p.z, 0}
+	through[5].w = 1
+	scatter_look_from(s, &s.view, through, camera, camera, scale, 0, 0)
+}
+
+// From another place than that of the camera, which still says how fine things have to be. The planes lie around `eye`.
+@(private)
+scatter_look_from :: proc(s: ^Scatter, v: ^Selection, planes: [6][4]f64, eye, camera: [3]f64, scale: f64, finest: int, smallest: f64) {
+	look := Look{info = {f32(scale), 0, f32(finest), f32(smallest)}}
+	// The GPU looks at five; the one that is left out only spares work.
+	for i in 0 ..< 5 {
+		p := planes[i == 4 && planes[5].xyz != {} ? 5 : i]
+		look.planes[i] = vec4(p.xyz, p.w + linalg.dot(p.xyz, camera - eye))
+	}
 	slots := make([dynamic]u32, 0, CELL_SLOTS, context.temp_allocator)
 	next: for c, i in s.cells {
-		if !c.ready do continue
-		d := c.middle - camera
-		for p in planes do if linalg.dot(p, d) < -c.radius do continue next
+		if !c.ready || s.models.tallest[c.key.grid] < smallest do continue
+		d := c.middle - eye
+		for p in planes do if linalg.dot(p.xyz, d) + p.w < -c.radius do continue next
 		append(&slots, u32(i))
 	}
-	choose(s, &s.view, look, slots, "scatter look")
+	choose(s, v, look, slots, "scatter look")
 }
 
 // The same for a shadow map. Nothing finer than level `finest` is used, and
@@ -315,11 +328,10 @@ choose :: proc(s: ^Scatter, v: ^Selection, look: Look, slots: [dynamic]u32, name
 }
 
 @(private)
-scatter_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, holes: bool) {
+scatter_draw :: proc(r: ^Renderer, v: ^Selection, pipeline: gpu.Render_Pipeline, frame: gpu.Buffer_Slice) {
 	profile.zone("scatter draw")
 	s := &r.scatter
-	v := &s.view
-	gpu.draw_indirect(holes ? s.holes : s.solid, {
+	gpu.draw_indirect(pipeline, {
 		buffers = {frame, s.centers, whole(s.instances), whole(v.state), whole(v.list), whole(s.models.vertices), whole(s.models.spreads), whole(s.models.draws)},
 		textures = {s.models.colors, s.models.details},
 		samplers = {s.sampler},

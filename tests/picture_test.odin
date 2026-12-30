@@ -50,16 +50,21 @@ picture_files_survive_the_way_there_and_back :: proc(t: ^testing.T) {
 	v.values.stops, v.set = -1.5, {}
 	set_volume(&v, &v.values.stops)
 	append(&f.volumes, v)
+	defer delete(f.probes)
+	probe := render.Reflection_Probe{place = {6e6, 2, 3}, turn = quaternion(x = 0, y = 0.6, z = 0, w = 0.8), size = {4, 3, 2}, eye = {0, 1, 0}, fade = 0.5, priority = 2, moving = true}
+	append(&f.probes, probe)
 	testing.expect_value(t, render.save_picture_file("build/picture.json", f), "")
 	back := render.Picture_File{picture = render.NEUTRAL_PICTURE}
 	defer delete(back.volumes)
 	testing.expect_value(t, render.load_picture_file("build/picture.json", &back), "")
 	testing.expect(t, back.tone == f.tone && back.picture == f.picture)
 	if testing.expect_value(t, len(back.volumes), 1) do testing.expect(t, back.volumes[0] == v)
+	defer delete(back.probes)
+	if testing.expect_value(t, len(back.probes), 1) do testing.expect(t, back.probes[0] == probe)
 	// A file with a mistake says which, and changes nothing.
 	for bad in ([?][2]string {
 		{`{"picture": {"contrats": 1}}`, "contrats"}, {`{"picture": {"contrast": 99}}`, "contrast"}, {`{"tone": "Kodak"}`, "Kodak"},
-		{`{"picture": {"gain": [1, 2]}}`, "gain"}, {`{"volumes": [{"radius": -1}]}`, "radius"}, {`[1]`, "object"},
+		{`{"picture": {"gain": [1, 2]}}`, "gain"}, {`{"volumes": [{"radius": -1}]}`, "radius"}, {`[1]`, "object"}, {`{"probes": [{"turn": [1, 1, 0, 0]}]}`, "turn"},
 	}) {
 		_ = os.write_entire_file("build/wrong.json", transmute([]byte)bad[0])
 		before := back.picture
