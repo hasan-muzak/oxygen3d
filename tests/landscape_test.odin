@@ -1,5 +1,6 @@
 package tests
 
+import "../engine/gpu"
 import "../engine/landscape"
 import "../engine/planet"
 import "../engine/render"
@@ -503,4 +504,149 @@ made_ground_is_always_the_same :: proc(t: ^testing.T) {
 		if i == 0 do first = slice.clone(l.height)
 		else do testing.expect(t, slice.equal(first, l.height), "the same recipe gave another land")
 	}
+}
+
+// Fine samples around an eye that walks and jumps over a land that is not in memory with all of them.
+@(test)
+squares_follow_the_eye :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	l := landscape.make_landscape(1024, 16)
+	defer landscape.destroy(l)
+	recipe := landscape.DEFAULT_RECIPE
+	recipe.low = 200
+	landscape.generate(l, recipe)
+	source := landscape.Source{coarse = l, levels = 3, seed = 4}
+	maps: render.Maps
+	defer render.destroy_maps(&maps)
+	land, problem := render.show_landscape(&maps, l, dry_place(9), source = &source)
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.hide_landscape(land)
+	source.signs = &land.signs
+	settings := render.DEFAULT_SETTINGS
+	settings.quality, settings.weather, settings.maps, settings.anti_aliasing, settings.render_scale = .Low, false, &maps, .Off, 1
+	s: Stage
+	if !testing.expect(t, stage_start(&s, settings, 320, 180, .Clear)) do return
+	defer stage_end(&s)
+	ground := render.make_ground(settings)
+	bytes := maps.values.size
+	// What the ground is and what the samples say, near a place.
+	check :: proc(t: ^testing.T, land: ^render.Shown_Landscape, ground: ^planet.Ground, source: ^landscape.Source, at: [2]f64, level: int) -> (worst: f64) {
+		spacing := landscape.level_spacing(source, level)
+		low := [2]int{int(at.x / spacing) / 2 * 2, int(at.y / spacing) / 2 * 2}
+		heights: [32 * 32]f32
+		cover, marks: [16 * 16][4]u8
+		landscape.fill_square(source, level, low, 32, heights[:], cover[:], marks[:])
+		detail := ground.maps[0].detail.x
+		for &m in ground.maps do m.detail.x = 0
+		for y in 0 ..< 32 do for x in 0 ..< 32 {
+			h := planet.ground_height(ground, render.landscape_position(land, (linalg.to_f64(low) + {f64(x), f64(y)}) * spacing), planet.MAX_OCTAVES)
+			worst = max(worst, abs(h - f64(heights[y * 32 + x])))
+		}
+		for &m in ground.maps do m.detail.x = detail
+		return
+	}
+	for place in ([?][2]f64{{8000, 8000}, {8300, 8100}, {3200, 12000}}) {
+		foot := render.landscape_position(land, place)
+		// Right after a jump there may be coarse ground, but never none.
+		h := planet.ground_height(&ground, foot)
+		coarse := f64(landscape.height_at(l, place))
+		testing.expectf(t, abs(h - coarse) < 25, "at %v the ground is at %.1f m, the coarse land at %.1f m", place, h, coarse)
+		render.finish_windows(s.r, land, foot)
+		ground = render.make_ground(settings)
+		worst := check(t, land, &ground, &source, place, 3)
+		testing.expectf(t, worst < 0.05, "at %v, samples and ground differ by %.3f m", place, worst)
+	}
+	testing.expect(t, maps.values.size == bytes)
+	log.infof("%d squares, the longest took %.0f ms; %.0f MB for %.0f million samples", land.windows.filled, land.windows.longest, f64(bytes) / 1e6, math.pow(f64(landscape.level_size(&source, 3)), 2) / 1e6)
+	// A walk, during which the picture goes on: no frame may wait for a square.
+	longest := 0.0
+	for i in 0 ..< 240 {
+		at := [2]f64{3200 + f64(i) * 8, 12000}
+		start := time.tick_now()
+		render.update_landscape(s.r, land, false, render.landscape_position(land, at))
+		longest = max(longest, time.duration_milliseconds(time.tick_since(start)))
+		if i % 8 == 0 do stage_draw(&s, 1, 0)
+	}
+	testing.expectf(t, longest < 8, "a frame waited %.1f ms", longest)
+	render.finish_windows(s.r, land, render.landscape_position(land, {3200 + 1920, 12000}))
+	ground = render.make_ground(settings)
+	testing.expect(t, check(t, land, &ground, &source, {3200 + 1920, 12000}, 3) < 0.05)
+	log.infof("the longest frame worked %.2f ms on squares", longest)
+
+	// The GPU must find the same heights, where squares meet and fade as well.
+	pipeline, ok := gpu.create_compute_pipeline("terrain_gen_maps", "gen_surface_height", {8, 8, 1})
+	if !testing.expect(t, ok) do return
+	defer gpu.destroy_compute_pipeline(&pipeline)
+	nodes: [dynamic]planet.Node
+	defer delete(nodes)
+	for offset in ([?]f64{0, 900, 1010, 2000, 3500}) {
+		dir := linalg.normalize(render.landscape_position(land, {5120 + offset, 12000}))
+		for level in i32(12) ..= planet.MAX_LEVEL {
+			best := -1.0
+			node := planet.Node{}
+			for face in i32(0) ..< 6 do if d := linalg.dot(planet.face_direction(face, 0, 0), dir); d > best do best, node.face = d, face
+			for node.level < level {
+				near := math.INF_F64
+				up := node
+				for i in i32(0) ..< 4 {
+					child := planet.Node{up.face, up.level + 1, up.x * 2 + (i & 1), up.y * 2 + (i >> 1)}
+					_, d, _ := planet.make_patch(render.EARTH_RADIUS, child, 0)
+					if away := linalg.length(d - dir); away < near do near, node = away, child
+				}
+			}
+			append(&nodes, node)
+		}
+	}
+	patches := make([]planet.Patch, len(nodes))
+	defer delete(patches)
+	for node, i in nodes do patches[i], _, _ = planet.make_patch(render.EARTH_RADIUS, node, i)
+	compare_heights(t, pipeline, &ground, &maps, nodes[:], patches)
+}
+
+@(test)
+large_landscapes_come_from_files :: proc(t: ^testing.T) {
+	l := hilly(300)
+	defer landscape.destroy(l)
+	signs := landscape.make_signs(l)
+	defer landscape.destroy_signs(&signs)
+	landscape.find_water(&signs, l)
+	landscape.find_signs(&signs, l, landscape.whole(l))
+	made := landscape.Source{coarse = l, signs = &signs, levels = 2, seed = 3}
+	path := fmt.tprintf("build/store_test_%d.store", os.get_pid())
+	defer os.remove(path)
+	problem := landscape.store(&made, path)
+	if !testing.expect(t, problem == "", problem) do return
+	read, wrong := landscape.open_source(path)
+	if !testing.expect(t, wrong == "", wrong) do return
+	N :: 200
+	a, b := make([]f32, N * N), make([]f32, N * N)
+	ca, cb, ma, mb := make([][4]u8, N * N / 4), make([][4]u8, N * N / 4), make([][4]u8, N * N / 4), make([][4]u8, N * N / 4)
+	defer {
+		delete(a); delete(b); delete(ca); delete(cb); delete(ma); delete(mb)
+	}
+	// Across tiles, over the edges, and at every level.
+	for q in ([?][3]int{{0, 0, 0}, {0, 200, 180}, {1, 150, 156}, {2, 200, 400}, {2, 1100, -60}, {2, -40, 1120}}) {
+		testing.expect(t, landscape.fill_square(&made, q.x, q.yz, N, a, ca, ma) && landscape.fill_square(read, q.x, q.yz, N, b, cb, mb))
+		worst: f32
+		for h, i in a do worst = max(worst, abs(h - b[i]))
+		testing.expectf(t, worst < 0.02, "level %d at %v differs by %.3f m", q.x, q.yz, worst)
+		testing.expectf(t, slice.equal(ca, cb) && slice.equal(ma, mb), "signs of level %d at %v differ", q.x, q.yz)
+	}
+	coarse := read.coarse
+	landscape.close_source(read)
+	landscape.destroy(coarse)
+	data, _ := os.read_entire_file(path, context.temp_allocator)
+	_ = os.write_entire_file(path, data[:len(data) - 5])
+	_, wrong = landscape.open_source(path)
+	testing.expect(t, wrong != "", "a file that was cut off was read")
+	// One wrong byte in a fine tile: the coarse land opens, that square is refused.
+	data[len(data) - 5] ~= 1
+	_ = os.write_entire_file(path, data)
+	read, wrong = landscape.open_source(path)
+	if !testing.expect(t, wrong == "", wrong) do return
+	testing.expect(t, !landscape.fill_square(read, 2, {1000, 1000}, N, b, cb, mb), "a damaged tile was believed")
+	coarse = read.coarse
+	landscape.close_source(read)
+	landscape.destroy(coarse)
 }

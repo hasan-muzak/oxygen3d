@@ -23,6 +23,7 @@ Shown_Landscape :: struct {
 	job:     ^Water_Job, // looks for its new way
 	blocks:  [dynamic][2]int, // where signs have to be found again
 	shown:   int, // so many of them are done
+	windows: ^Windows, // nil when all samples are in memory
 }
 
 // Water needs up to a second on large landscapes, so another thread looks for its way, in a copy of the heights.
@@ -44,7 +45,7 @@ SIGN_BLOCK :: 64
 SIGN_TIME :: 1.0
 
 // Adds a landscape to maps that hold nothing else. `maps` must stay where it is.
-show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, center: [3]f64, fade := 0.1, detail := 1.0) -> (s: ^Shown_Landscape, problem: string) {
+show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, center: [3]f64, fade := 0.1, detail := 1.0, source: ^landscape.Source = nil) -> (s: ^Shown_Landscape, problem: string) {
 	n := ground.size
 	place := planet.Placement{center = center, size = f64(n) * ground.spacing, low = 0, high = 1, fade = fade, detail = detail}
 	m: planet.Height_Map
@@ -53,10 +54,17 @@ show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, center: [3]f64
 	heights, _ := planet.map_words(n, n, 32)
 	half, _ := planet.map_words(n / 2, n / 2, 8)
 	m.cover = {i32(heights), i32(heights + half), 0, 0}
-	maps.values = gpu.create_buffer("landscape", (heights + 2 * half) * 4, true)
+	first := heights + 2 * half
+	_, _, words := window_words()
+	levels := source == nil ? 0 : window_levels(source)
+	if first + levels * 2 * words > int(max(i32)) do return nil, "the landscape has too many samples"
+	maps.values = gpu.create_buffer("landscape", (first + levels * 2 * words) * 4, true)
 	append(&maps.list, m)
+	// Squares lie far below the ground until they are filled.
+	for _ in 0 ..< levels do append(&maps.list, planet.Height_Map{origin = {0, 0, max(i32), 0}, scale = {0, 1, 1, 1}, pixels = {1, 1, 1, 32}})
 	s = new(Shown_Landscape)
-	s^ = {ground = ground, signs = landscape.make_signs(ground), maps = maps, number = len(maps.list) - 1}
+	s^ = {ground = ground, signs = landscape.make_signs(ground), maps = maps, number = len(maps.list) - 1 - levels}
+	if levels > 0 do s.windows = new_clone(Windows{source = source, first = first, words = words, when_ = time.tick_now()})
 	landscape.find_water(&s.signs, ground)
 	landscape.take_changed(ground)
 	copy_landscape(s, landscape.whole(ground))
@@ -65,6 +73,10 @@ show_landscape :: proc(maps: ^Maps, ground: ^landscape.Landscape, center: [3]f64
 
 hide_landscape :: proc(s: ^Shown_Landscape) {
 	if s == nil do return
+	if s.windows != nil {
+		free_window_job(s.windows)
+		free(s.windows)
+	}
 	free_water(s)
 	delete(s.blocks)
 	landscape.destroy_signs(&s.signs)
@@ -94,7 +106,8 @@ copy_landscape :: proc(s: ^Shown_Landscape, area: landscape.Region, heights := t
 
 // Shows what has changed. Call once per frame, before `render`. `done` when a stroke has ended: then water looks for its new way,
 // which is seen some frames later.
-update_landscape :: proc(r: ^Renderer, s: ^Shown_Landscape, done: bool) {
+update_landscape :: proc(r: ^Renderer, s: ^Shown_Landscape, done: bool, position := [3]f64{}) {
+	if position != {} do update_windows(r, s, position)
 	area := landscape.take_changed(s.ground)
 	if !landscape.is_empty(area) {
 		profile.zone("landscape change")
@@ -189,6 +202,7 @@ take_water :: proc(s: ^Shown_Landscape) {
 
 @(private)
 refresh_ground :: proc(r: ^Renderer, s: ^Shown_Landscape, area: landscape.Region) {
+	if s.windows != nil do for &v in s.windows.levels do v.stale = true // they are made from this
 	middle := (linalg.to_f64(area.low) + linalg.to_f64(area.high)) / 2 * s.ground.spacing
 	radius := linalg.length(linalg.to_f64(area.high - area.low)) / 2 * s.ground.spacing + 3 * s.ground.spacing
 	at := linalg.normalize(landscape_position(s, middle))

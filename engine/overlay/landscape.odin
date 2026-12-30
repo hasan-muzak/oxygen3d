@@ -116,7 +116,7 @@ landscape_hand :: proc(o: ^Overlay, r: ^render.Renderer, camera: render.Camera, 
 	start_landscape(p)
 	defer {
 		looking := p.shown.job != nil || len(p.shown.blocks) > 0
-		render.update_landscape(r, p.shown, p.done)
+		render.update_landscape(r, p.shown, p.done, camera.position)
 		if p.done || looking && p.shown.job == nil && len(p.shown.blocks) == 0 do p.fresh = false
 		p.done = false
 	}

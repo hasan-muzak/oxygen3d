@@ -226,6 +226,10 @@ float2 marks_at(int3 origin, float3 local, int octaves, out float4 low, out floa
         Height_Map m = map_set[0].maps[k];
         Map_Point p = map_point(k, origin, local);
         if (p.weight <= 0 || m.cover.y <= 0) continue;
+        // This one lies over those before it.
+        marks *= 1 - p.weight;
+        low *= 1 - p.weight;
+        high *= 1 - p.weight;
         int  mip = clamp(int(m.detail.y) - 1 - octaves, 0, m.pixels.z - 2);
         int  at = m.cover.y;
         int2 size = m.pixels.xy / 2;
@@ -317,15 +321,16 @@ float2 procedural_height(int3 origin, float3 local, int octaves) {
 float2 height_at(int3 origin, float3 local, int octaves) {
 #ifdef MAPS
     Map_Point points[MAX_MAPS];
-    int   count = map_set[0].info.x;
+    int   count = map_set[0].info.x, first = 0;
     float bare = 1;
     for (int i = 0; i < count; i++) {
         points[i] = map_point(i, origin, local);
         bare *= 1 - points[i].weight;
+        if (points[i].weight >= 1) first = i; // hides those below
     }
     float2 height = -60;
     if (map_set[0].info.y != 0 && bare > 0) height = procedural_height(origin, local, octaves);
-    for (int k = 0; k < count; k++) {
+    for (int k = first; k < count; k++) {
         if (points[k].weight <= 0) continue;
         float2 over = float2(map_height(k, points[k], octaves), map_height(k, points[k], octaves - 1));
         height = lerp(height, over + map_detail(k, origin, local, octaves), points[k].weight);

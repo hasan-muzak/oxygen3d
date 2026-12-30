@@ -403,9 +403,12 @@ load :: proc(p: ^Planet) {
 }
 
 // The ground has changed around a place: tiles that touch it are made again, those that are in use first.
-refresh :: proc(p: ^Planet, dir: [3]f64, radius: f64) {
+// `differs` may leave out some of them, and so does `finest`: samples that are not finer than those of a tile change nothing in it.
+refresh :: proc(p: ^Planet, dir: [3]f64, radius: f64, data: rawptr = nil, differs: proc(data: rawptr, dir: [3]f64, half_diag: f64) -> bool = nil, finest := math.INF_F64) {
 	for &t, i in p.tiles {
 		if t.used == 0 || t.stale || linalg.length(t.dir - dir) * p.radius > t.half_diag + radius do continue
+		if t.half_diag * 1.4143 / 126 > finest do continue
+		if differs != nil && !differs(data, t.dir, t.half_diag) do continue
 		t.stale = true
 		append(&p.stale, i)
 	}

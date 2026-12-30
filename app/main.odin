@@ -70,6 +70,8 @@ Options :: struct {
 	landscape_file: string `usage:"Landscape to go on with, as saved in the F9 panel."`,
 	show_landscape: bool `usage:"Start with the tools for the landscape (F9); in a picture, they are drawn as well."`,
 	landscape_size: f64   `usage:"With --landscape, its width in km (default 8)."`,
+	landscape_levels: int `usage:"With --landscape, how often samples around the eye are halved beyond those in memory, 0 to 6."`,
+	landscape_store: string `usage:"With --landscape, write all levels to this file and stop. --landscape-file reads it again piece by piece."`,
 	landscape_samples: int `usage:"With --landscape, heights along a side, an even number (default 1024)."`,
 	grass_reach:   f64    `usage:"With --forest, metres up to which grass stands (default from its number)."`,
 	tree_triangles: int   `usage:"With --forest, triangles of a tree near the camera (default 6000)."`,
@@ -413,6 +415,12 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		label = "output", width = o.width, height = o.height,
 		format = .BGRA8, usage = {.Target}, cpu_read = true,
 	})
+	if land != nil && land.windows != nil {
+		// Finer samples lie a little higher or lower than the coarse ones the camera was put on.
+		render.finish_windows(r, land, camera.position)
+		ground = render.make_ground(r.settings)
+		camera = make_camera(o, &ground)
+	}
 	view := camera_basis(&camera)
 
 	// Let streaming settle first. Debug views come after that, because they keep the exposure as it was.
@@ -483,6 +491,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		if o.things > 0 do movers_step(movers, f64(i) / 60)
 		crowds_step(crowds, i)
 		if o.strike > 0 && i == 10 do render.strike_lightning(r, camera.position + camera.heading * o.strike)
+		if land != nil && !panel.land.visible do render.update_landscape(r, land, false, view.position)
 		if panel.land.visible do overlay.landscape_hand(panel, r, view, {f32(o.width), f32(o.height)}, {f32(o.width) * 0.6, f32(o.height) * 0.6}, false)
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})

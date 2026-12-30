@@ -62,14 +62,16 @@ smoothstep :: #force_inline proc "contextless" (a, b, x: f32) -> f32 {
 height_at :: proc "contextless" (g: ^Ground, origin: [3]i32, local: [3]f32, octaves: int) -> f32 {
 	points: [MAX_MAPS]Map_Point
 	bare: f32 = 1 // share of the ground no map covers
+	first := 0 // the last one that hides those below
 	for &m, i in g.maps {
 		points[i] = map_point(&m, origin, local)
 		bare *= 1 - points[i].weight
+		if points[i].weight >= 1 do first = i
 	}
 	height: f32 = EMPTY_GROUND
 	if g.procedural && bare > 0 do height = procedural_height(origin, local, octaves)
 	for &m, i in g.maps {
-		if points[i].weight <= 0 do continue
+		if i < first || points[i].weight <= 0 do continue
 		over := map_height(g, &m, points[i], octaves) + map_detail(&m, origin, local, octaves)
 		height = math.lerp(height, over, points[i].weight)
 	}
