@@ -1,6 +1,7 @@
 package material
 
 import "base:intrinsics"
+import "base:runtime"
 import "core:fmt"
 import "core:hash/xxhash"
 import "core:os"
@@ -46,6 +47,7 @@ Job :: struct {
 	finishing:  f64, // seconds that `finish` took
 	result:     rawptr, // of `finish`
 	stop:       bool,
+	allocator:  runtime.Allocator, // of all of this
 }
 
 Compiler :: struct {
@@ -64,6 +66,7 @@ Compiler :: struct {
 	hits:           int, // times it did not have to
 	files:          map[string]File, // of includes
 	files_guard:    sync.Mutex,
+	allocator:      runtime.Allocator, // of the one who started it; others may ask from threads with their own
 }
 
 @(private)
@@ -76,6 +79,7 @@ File :: struct {
 
 // `problem` is empty on success and lives in the temporary allocator.
 start_compiler :: proc(c: ^Compiler, shaders, cache: string, workers := 2) -> (problem: string) {
+	c.allocator = context.allocator
 	c.shaders, c.cache = strings.clone(shaders), strings.clone(cache)
 	if err := os.make_directory_all(cache); err != nil && !os.is_dir(cache) do return fmt.tprintf("cannot make %s (%v)", cache, err)
 	state, out, said, err := os.process_exec({command = {SLANGC, "-v"}}, context.temp_allocator)
@@ -95,6 +99,7 @@ start_compiler :: proc(c: ^Compiler, shaders, cache: string, workers := 2) -> (p
 
 // Stops what is running. Results that nobody took are lost to the caller, who should take them first.
 stop_compiler :: proc(c: ^Compiler) {
+	context.allocator = c.allocator
 	{
 		sync.guard(&c.guard)
 		c.quit = true
@@ -121,6 +126,7 @@ stop_compiler :: proc(c: ^Compiler) {
 }
 
 destroy_job :: proc(j: ^Job) {
+	context.allocator = j.allocator
 	delete(j.text)
 	delete(j.log)
 	delete(j.path)
@@ -149,6 +155,7 @@ cache_path :: proc(c: ^Compiler, key: Key, allocator := context.temp_allocator) 
 // Adds a file and all it includes. One that did not change on disk is not read again.
 @(private)
 gather :: proc(c: ^Compiler, name: string, names: ^[dynamic]string) {
+	context.allocator = c.allocator
 	if slice.contains(names[:], name) do return
 	append(names, name)
 	path := fmt.tprintf("%s/%s", c.shaders, name)
@@ -195,12 +202,13 @@ includes_of :: proc(text: string) -> []string {
 // Asks for a shader. The same one asked for twice is compiled once.
 submit :: proc(c: ^Compiler, text: string, urgent := false, first_line := 0) -> Key {
 	key := key_of(c, text)
+	context.allocator = c.allocator
 	sync.guard(&c.guard)
 	for j in c.jobs do if j.key == key && !intrinsics.atomic_load(&j.stop) {
 		j.urgent ||= urgent
 		return key
 	}
-	append(&c.jobs, new_clone(Job{key = key, text = strings.clone(text), urgent = urgent, first_line = first_line}))
+	append(&c.jobs, new_clone(Job{key = key, text = strings.clone(text), urgent = urgent, first_line = first_line, allocator = c.allocator}))
 	sync.cond_signal(&c.wake)
 	return key
 }

@@ -651,7 +651,8 @@ end_frame :: proc() {
 
 wait_idle :: proc() {
 	for &f in ctx.frames {
-		if f.cmd != nil do f.cmd->waitUntilCompleted()
+		// The frame that is being put together is not on its way yet, and would never be over.
+		if f.cmd != nil && f.cmd->status() >= .Committed do f.cmd->waitUntilCompleted()
 	}
 }
 

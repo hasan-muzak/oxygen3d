@@ -110,6 +110,7 @@ Materials :: struct {
 	textures:   gpu.Texture,
 	pictures:   [dynamic]Material_Picture,
 	layers:     int, // in use
+	plain_ready: bool,
 	loader:     ^thread.Thread,
 	guard:      sync.Mutex, // for the state and pixels of pictures
 	wake:       sync.Cond,
@@ -475,7 +476,6 @@ grow_pictures :: proc(m: ^Materials, layers: int) {
 		gpu.copy_layers(m.textures, bigger, m.layers)
 		gpu.destroy_texture(&m.textures)
 	} else {
-		// Every size of them is the same, so they need no pass for the smaller ones.
 		plain := make([]byte, PICTURE_SIZE * PICTURE_SIZE * 4)
 		defer delete(plain)
 		for color, layer in ([FALLBACK_LAYERS][4]u8{{181, 181, 181, 128}, {128, 128, 180, 255}}) {
@@ -582,6 +582,10 @@ picture_time :: proc(path: string, kind: material.Parameter_Kind) -> (newest: ti
 // Brings one picture per frame to the GPU. Their smaller copies are made for all at once when no more are waiting.
 @(private)
 place_pictures :: proc(m: ^Materials) {
+	if !m.plain_ready { // the smaller copies of the layers for what is not there
+		gpu.generate_mips(m.textures)
+		m.plain_ready = true
+	}
 	sync.guard(&m.guard)
 	copied, more := false, false
 	for &p in m.pictures {
@@ -629,7 +633,10 @@ place_pictures :: proc(m: ^Materials) {
 look_at_files :: proc(m: ^Materials) {
 	changed :: proc(m: ^Materials, path: string) -> bool {
 		at, err := os.last_write_time_by_name(path)
-		if err != nil do return false // perhaps just being written
+		if err != nil { // perhaps just being written; noted, so that it counts as a change when it comes
+			if path not_in m.files do m.files[strings.clone(path)] = {}
+			return false
+		}
 		old, known := m.files[path]
 		if known && old == at do return false
 		if known do m.files[path] = at
@@ -637,7 +644,11 @@ look_at_files :: proc(m: ^Materials) {
 		return known
 	}
 	functions := false
-	for name in m.set.library.functions do functions |= changed(m, fmt.tprintf("%s/functions/%s.json", m.set.folder, name))
+	for path, g in m.set.library.functions {
+		// One that was missing when it was asked for may have come before it was looked at.
+		come := g == nil && path not_in m.files && os.exists(path)
+		functions |= changed(m, path) || come
+	}
 	if functions do material.forget_functions(&m.set.library)
 	for i in 0 ..< len(m.set.materials) {
 		if !changed(m, material.material_path(&m.set, m.set.materials[i].name)) && !(functions && m.set.materials[i].graph != nil) do continue
@@ -646,7 +657,7 @@ look_at_files :: proc(m: ^Materials) {
 			continue
 		}
 		for &s, k in m.states do if material.inherits(&m.set, k, i) do s.version = -1
-		if m.set.materials[i].graph != nil do graph_changed(m, i)
+		graph_changed(m, i) // of an instance, too: this takes back what was told about its file
 	}
 	shaders := false
 	for name in material.LIBRARY_FILES do shaders |= changed(m, fmt.tprintf("%s/%s", m.compiler.shaders, name))

@@ -255,15 +255,21 @@ parse_graph :: proc(l: ^Library, text, path: string) -> (g: ^Graph, problem: str
 }
 
 @(private)
-read_graph :: proc(l: ^Library, top: json.Object, path: string) -> (g: ^Graph, problem: string) {
+read_graph :: proc(l: ^Library, top: json.Object, path: string) -> (^Graph, string) {
+	g, problem := read_nodes(l, top, path)
+	if problem == "" do return g, ""
+	// Not in a defer of read_nodes: what is returned is taken before that runs, and would be freed twice.
+	destroy_graph(g)
+	return nil, problem
+}
+
+// Gives back what it has so far when there is a problem.
+@(private)
+read_nodes :: proc(l: ^Library, top: json.Object, path: string) -> (g: ^Graph, problem: string) {
 	if problem = check_version(top, path); problem != "" do return
 	nodes, there := top["nodes"].(json.Array)
 	if !there do return nil, fmt.tprintf("%s has no \"nodes\"", path)
 	g = make_graph(path)
-	defer if problem != "" {
-		destroy_graph(g)
-		g = nil
-	}
 	own := graph_allocator(g)
 	for entry in nodes {
 		o, ok := entry.(json.Object)

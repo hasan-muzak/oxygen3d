@@ -6,8 +6,10 @@ import "../engine/render"
 import "base:runtime"
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "core:time"
+import stbi "vendor:stb/image"
 
 @(private = "file")
 Bench :: struct {
@@ -18,9 +20,9 @@ Bench :: struct {
 
 // Balls with materials side by side in front of the camera.
 @(private = "file")
-bench_start :: proc(t: ^testing.T, b: ^Bench, folder: string, names: []string) -> bool {
+bench_start :: proc(t: ^testing.T, b: ^Bench, folder: string, names: []string, shaders := "shaders", cache := "build/materials") -> bool {
 	if !testing.expect(t, start_gpu()) do return false
-	if problem := render.open_materials(&b.materials, folder); problem != "" {
+	if problem := render.open_materials(&b.materials, folder, shaders, cache); problem != "" {
 		testing.expectf(t, false, "%s", problem)
 		return false
 	}
@@ -151,4 +153,146 @@ glass_turns_the_world_over :: proc(t: ^testing.T) {
 	expect_fine(t, &b.materials)
 	upper, lower := halves(&b)
 	testing.expectf(t, lower.b > lower.r && lower.b - lower.r > upper.b - upper.r + 20, "above %v, below %v", upper, lower)
+}
+
+// Files are looked at every half second.
+@(private = "file")
+let_files_be_seen :: proc(t: ^testing.T, b: ^Bench) {
+	stage_draw(&b.stage, 2, 0.6)
+	settle(t, b)
+}
+
+@(private = "file")
+write_text :: proc(t: ^testing.T, path, text: string) {
+	testing.expectf(t, os.write_entire_file(path, transmute([]byte)text) == nil, "cannot write %s", path)
+}
+
+@(private = "file")
+expect_color :: proc(t: ^testing.T, b: ^Bench, ball: int, red: f32, what: string, at := #caller_location) {
+	color, _ := seen(b, ball, len(b.things.bodies))
+	testing.expectf(t, abs(color.r - red) < 0.02, "%s: red is %v, not %v", what, color.r, red, loc = at)
+}
+
+// Files that change while the program runs reach the picture. Whatever is wrong in them is told, the last shader that
+// worked stays until then, and the complaint goes away with the mistake.
+@(test)
+files_can_change_while_running :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	folder := fmt.tprintf("build/test_reload_%d", os.get_pid())
+	os.remove_all(folder)
+	defer os.remove_all(folder)
+	shaders := fmt.tprintf("%s/shaders", folder)
+	testing.expect(t, os.make_directory_all(shaders) == nil)
+	files, err := os.read_all_directory_by_path("shaders", context.temp_allocator)
+	testing.expect(t, err == nil)
+	for f in files do if strings.has_suffix(f.name, ".slang") {
+		text, wrong := os.read_entire_file(fmt.tprintf("shaders/%s", f.name), context.temp_allocator)
+		testing.expect(t, wrong == nil)
+		write_text(t, fmt.tprintf("%s/%s", shaders, f.name), string(text))
+	}
+	MASTER :: `{{version: 1, nodes: [
+		{{name: "red", kind: "Number_Parameter", at: [0, 0], in: {{Value: %v}}}},
+		{{name: "color", kind: "Join", at: [0, 0], in: {{X: "red.Out", Y: 0.1, Z: 0.1}}}},
+		{{name: "out", kind: "Output", at: [0, 0], in: {{Base_Color: "color.%s", Roughness: 0.5}}}},
+	]}}`
+	master, child, library := fmt.tprintf("%s/master.json", folder), fmt.tprintf("%s/child.json", folder), fmt.tprintf("%s/material_library.slang", shaders)
+	write_text(t, master, fmt.tprintf(MASTER, 0.8, "XYZ"))
+	write_text(t, child, `{version: 1, parent: "master", parameters: {red: 0.4}}`)
+	b: Bench
+	if !bench_start(t, &b, folder, {"master", "child"}, shaders, fmt.tprintf("%s/cache", folder)) do return
+	defer bench_end(&b)
+	b.materials.watching = true
+	let_files_be_seen(t, &b)
+	expect_fine(t, &b.materials)
+	expect_color(t, &b, 0, 0.8, "master")
+	expect_color(t, &b, 1, 0.4, "child")
+	g := &b.materials.groups[0]
+
+	write_text(t, child, `{version: 1, parent: "master", parameters: {red: 0.55}}`)
+	let_files_be_seen(t, &b)
+	expect_color(t, &b, 1, 0.55, "child, changed")
+
+	write_text(t, child, `{version: 1, parent: "master", parameters: {red: `)
+	let_files_be_seen(t, &b)
+	testing.expect(t, g.problem != "")
+	expect_color(t, &b, 1, 0.55, "child, broken")
+	write_text(t, child, `{version: 1, parent: "master", parameters: {red: 0.3}}`)
+	let_files_be_seen(t, &b)
+	testing.expectf(t, g.problem == "", "repaired, and still: %s", g.problem)
+	expect_color(t, &b, 1, 0.3, "child, repaired")
+
+	write_text(t, master, fmt.tprintf(MASTER, 0.8, "Nowhere"))
+	let_files_be_seen(t, &b)
+	testing.expect(t, g.problem != "")
+	expect_color(t, &b, 0, 0.8, "master, broken")
+	write_text(t, master, fmt.tprintf(MASTER, 0.6, "XYZ"))
+	let_files_be_seen(t, &b)
+	testing.expectf(t, g.problem == "", "repaired, and still: %s", g.problem)
+	expect_color(t, &b, 0, 0.6, "master, repaired")
+
+	// A function that is not there yet.
+	write_text(t, master, `{version: 1, nodes: [
+		{name: "late", kind: "Function", at: [0, 0], set: {File: "late"}},
+		{name: "out", kind: "Output", at: [0, 0], in: {Base_Color: "late.color", Roughness: 0.5}},
+	]}`)
+	let_files_be_seen(t, &b)
+	testing.expect(t, g.problem != "")
+	expect_color(t, &b, 0, 0.6, "function missing")
+	testing.expect(t, os.make_directory_all(fmt.tprintf("%s/functions", folder)) == nil)
+	write_text(t, fmt.tprintf("%s/functions/late.json", folder), `{version: 1, nodes: [
+		{name: "color", kind: "Function_Output", at: [0, 0], set: {Type: "Vec3"}, in: {Value: [0.25, 0.1, 0.1]}},
+	]}`)
+	let_files_be_seen(t, &b)
+	testing.expectf(t, g.problem == "", "there, and still: %s", g.problem)
+	expect_color(t, &b, 0, 0.25, "function there")
+	write_text(t, master, fmt.tprintf(MASTER, 0.6, "XYZ"))
+	let_files_be_seen(t, &b)
+
+	// A shared file that does not compile.
+	good, wrong := os.read_entire_file(library, context.temp_allocator)
+	testing.expect(t, wrong == nil)
+	shown := g.shown
+	write_text(t, library, fmt.tprintf("%s\nfloat broken() {{ return nothing_like_this; }}\n", string(good)))
+	let_files_be_seen(t, &b)
+	testing.expectf(t, strings.contains(g.problem, "nothing_like_this"), "problem: %s", g.problem)
+	testing.expect(t, g.shown == shown)
+	expect_color(t, &b, 0, 0.6, "library broken")
+	compiled := b.materials.compiler.compiled
+	write_text(t, library, string(good))
+	let_files_be_seen(t, &b)
+	testing.expectf(t, g.problem == "", "repaired, and still: %s", g.problem)
+	testing.expect_value(t, b.materials.compiler.compiled, compiled) // all of it was in the cache
+	expect_color(t, &b, 0, 0.6, "library repaired")
+}
+
+// A picture that is not there is told, and grey takes its place. It is used as soon as it is there.
+@(test)
+missing_pictures_are_grey :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	folder := fmt.tprintf("build/test_missing_%d", os.get_pid())
+	os.remove_all(folder)
+	defer os.remove_all(folder)
+	testing.expect(t, os.make_directory_all(folder) == nil)
+	picture := fmt.tprintf("%s/late.png", folder)
+	write_text(t, fmt.tprintf("%s/one.json", folder), fmt.tprintf(`{{version: 1, nodes: [
+		{{name: "picture", kind: "Picture", at: [0, 0], set: {{File: "%s"}}}},
+		{{name: "out", kind: "Output", at: [0, 0], in: {{Base_Color: "picture.RGB", Roughness: 0.5}}}},
+	]}}`, picture))
+	b: Bench
+	if !bench_start(t, &b, folder, {"one"}) do return
+	defer bench_end(&b)
+	b.materials.watching = true
+	let_files_be_seen(t, &b)
+	testing.expect(t, len(b.materials.pictures) == 1 && b.materials.pictures[0].problem != "")
+	color, _ := seen(&b, 0, 1)
+	testing.expectf(t, color.r > 0.05 && abs(color.r - color.g) < 0.02 && abs(color.r - color.b) < 0.02, "grey: %v", color)
+
+	pixels := make([][3]u8, 64 * 64)
+	defer delete(pixels)
+	for &p in pixels do p = {255, 0, 0}
+	testing.expect(t, stbi.write_png(fmt.ctprintf("%s", picture), 64, 64, 3, raw_data(pixels), 64 * 3) != 0)
+	let_files_be_seen(t, &b)
+	testing.expectf(t, b.materials.pictures[0].problem == "", "there, and still: %s", b.materials.pictures[0].problem)
+	color, _ = seen(&b, 0, 1)
+	testing.expectf(t, color.r > 0.97 && color.g < 0.01, "red: %v", color)
 }
