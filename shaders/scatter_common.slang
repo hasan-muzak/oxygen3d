@@ -51,6 +51,8 @@ static const uint TOTAL   = 3 * MAX_BUCKETS;      // number found
 static const uint GROUPS  = 3 * MAX_BUCKETS + 1;  // for the indirect dispatch
 static const uint STATE   = 3 * MAX_BUCKETS + 4;
 
+static const float NEAR_STEPS = 65536;  // of the numbers that say how near things come; see mips.odin
+
 float4 unpack_turn(uint2 v) {
     int4 i = int4(int(v.x << 16) >> 16, int(v.x) >> 16, int(v.y << 16) >> 16, int(v.y) >> 16);
     return normalize(float4(i) / 32767.0);

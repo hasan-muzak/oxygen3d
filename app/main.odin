@@ -85,7 +85,7 @@ Options :: struct {
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
 	no_soil:       bool   `usage:"With --scene in a --landscape, let bodies end at the ground in a hard line, to compare."`,
-	whole_textures: bool  `usage:"Keep the pictures of materials and of the ground in memory with all their pixels instead of only the pages that are seen."`,
+	whole_textures: bool  `usage:"Keep the pictures of materials, of the ground and of what grows on it in memory with all their pixels instead of only the pages that are seen."`,
 	page_layers:   int    `usage:"Room for at most so many times 256 pages of folders of pictures, 20.6 MB each (default 8)."`,
 	gpu_budget:    f64    `usage:"Megabytes the engine may hold on the GPU; pictures get coarser to stay below (default 80 % of what the system advises)."`,
 	page_copies:   int    `usage:"Pages copied to the GPU in a frame at most (default 48)."`,
@@ -443,7 +443,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		render.render(r, view, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
-		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 || render.pictures_pending(r) > 0 do continue
+		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 || render.pictures_pending(r) + render.mips_pending(r) > 0 do continue
 		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) && render.crowd_pending(r) == 0 do break
 	}
 	if m := r.settings.materials; m != nil {
@@ -996,7 +996,7 @@ main :: proc() {
 		start := render.make_ground(settings)
 		camera := make_camera(o, &start)
 		problem: string
-		if models, problem = forest.make_models(forest_of(o), linalg.normalize(camera.position)); problem != "" {
+		if models, problem = forest.make_models(forest_of(o), linalg.normalize(camera.position), o.whole_textures); problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
 		}
@@ -1004,7 +1004,7 @@ main :: proc() {
 	} else if settings.terrain && !o.no_models {
 		path := o.models != "" ? o.models : "assets/models/forest.json"
 		problem: string
-		models, problem = render.load_models(path)
+		models, problem = render.load_models(path, o.whole_textures)
 		if problem == "" do settings.models = &models
 		else if o.models != "" {
 			fmt.eprintln(problem)

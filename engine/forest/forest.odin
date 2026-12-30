@@ -458,7 +458,7 @@ boards :: proc(b: ^Builder, count: int, wide, height: f32, normal_up: f32) {
 }
 
 // Models and rules for `f`, around `place` on the planet.
-make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: string) {
+make_models :: proc(f: Forest, place: [3]f64, whole := false) -> (m: render.Models, problem: string) {
 	f := f
 	b: Builder
 	b.seed = 4711
@@ -611,7 +611,7 @@ make_models :: proc(f: Forest, place: [3]f64) -> (m: render.Models, problem: str
 	defer delete(mesh)
 	copy(mesh, slice.to_bytes(b.vertices[:]))
 	copy(mesh[len(b.vertices) * size_of(Vertex):], slice.to_bytes(b.indices[:]))
-	m, problem = render.make_models("the made-up forest", set, rules, mesh, colors[:], details[:])
+	m, problem = render.make_models("the made-up forest", set, rules, mesh, colors[:], details[:], whole)
 	if problem != "" do return
 	m.grids, m.slots = grids, cells
 	// One view sees no more than what stands around, but shadow maps look at all of it, and levels that change over count twice.

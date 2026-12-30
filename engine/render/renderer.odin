@@ -403,6 +403,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	}
 	frame := gpu.upload(&constants)
 
+	memory_frame(r)
 	view := planet.View{position = camera.position, ground_height = ground, planes = view_planes(camera, tx, ty)}
 	if !r.settings.terrain do reflections_plan(r, &view, camera, {tx, ty})
 	if r.settings.terrain {
@@ -418,6 +419,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		planet.load(&r.terrain.planet)
 		terrain_update(&r.terrain)
 		if r.settings.scatter {
+			mips_frame(&r.settings.models.mips, r.look_scale, r.scene.desc.height, finer, dt)
 			scatter_update(&r.scatter, &r.terrain, camera.position, ground)
 			scatter_look(&r.scatter, view.planes, camera.position, r.look_scale)
 		}
@@ -428,7 +430,6 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		c := &r.things.cascade
 		if place, light := cascade_fits(c, camera.position, sun.direction, THING_SHADOWS); !place || !light do c^ = place_cascade(camera.position, sun.direction, THING_SHADOWS, c.center)
 	}
-	memory_frame(r)
 	for t in textures_in_use(r) do textures_frame(t, r.scene.desc.width, r.scene.desc.height)
 	if r.settings.materials != nil && (with_things(r.settings) || with_crowd(r.settings)) do materials_frame(r.settings.materials, r, sun_height)
 	if with_crowd(r.settings) {

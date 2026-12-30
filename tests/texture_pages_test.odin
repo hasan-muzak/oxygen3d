@@ -108,18 +108,6 @@ pages_settle :: proc(t: ^testing.T, b: ^Pages_Bench) {
 @(private = "file")
 colors_of :: proc(b: ^Pages_Bench) -> []byte { return gpu.fetch_texture(b.stage.r.lighting.colors, 4) }
 
-// How far apart two pictures are: on average, and the share of pixels that differ by more than `much` of 255.
-@(private = "file")
-apart :: proc(a, b: []byte, much: int) -> (mean, share: f64) {
-	n := len(a) / 4
-	for i in 0 ..< n {
-		most := 0
-		for k in 0 ..< 3 do most = max(most, abs(int(a[i * 4 + k]) - int(b[i * 4 + k])))
-		mean += f64(most) / f64(n)
-		if most > much do share += 1 / f64(n)
-	}
-	return
-}
 
 @(private = "file")
 VIEWS := [?]f64{1.15, 1.6, 4, 12, 40, 150}
@@ -145,7 +133,7 @@ pages_look_like_whole_pictures :: proc(t: ^testing.T) {
 		for problem in render.picture_problems(&b.materials) do testing.expectf(t, false, "%s", problem)
 	}
 	for ball in 0 ..< len(SIZES) do for away, i in VIEWS {
-		mean, share := apart(taken[0][ball][i], taken[1][ball][i], 6)
+		mean, share := difference(taken[0][ball][i], taken[1][ball][i], 6)
 		log.infof("picture of %v, %.2f away: %.3f of 255 apart, %.4f %% by more than 6", SIZES[ball], away, mean, share * 100)
 		testing.expectf(t, mean < 1.5 && share < 0.001, "picture of %v, %.2f away: %.3f of 255 apart, %.3f %% by more than 6", SIZES[ball], away, mean, share * 100)
 	}
@@ -179,7 +167,7 @@ a_small_cache_never_shows_holes :: proc(t: ^testing.T) {
 				stage_draw(&b.stage, look * 2 + 1, 0)
 				now := colors_of(&b)
 				defer delete(now)
-				_, share := apart(now, truth[ball], 24)
+				_, share := difference(now, truth[ball], 24)
 				if !testing.expectf(t, share < 0.002, "round %d, picture %d, look %d: %.2f %% of the pixels are wrong", round, ball, look, share * 100) do return
 			}
 		}
@@ -233,7 +221,7 @@ damaged_pages_do_no_harm :: proc(t: ^testing.T) {
 		}
 		now := colors_of(&b)
 		defer delete(now)
-		_, share := apart(now, truth, 24)
+		_, share := difference(now, truth, 24)
 		testing.expectf(t, share < 0.002, "%.2f %% of the pixels are wrong", share * 100)
 		testing.expect(t, b.materials.pages.numbers.failed > 0)
 		testing.expect_value(t, len(render.picture_problems(&b.materials)), 1)
@@ -275,7 +263,7 @@ ground_in_pages_looks_like_whole_pictures :: proc(t: ^testing.T) {
 	render.close_textures(&pages)
 	for a, i in means[0] do for k in 0 ..< 3 do testing.expectf(t, abs(a[k] - means[1][i][k]) < 0.004, "mean of layer %d: %v and %v", i, a, means[1][i])
 	if taken[0] == nil || taken[1] == nil do return
-	mean, share := apart(taken[0], taken[1], 24)
+	mean, share := difference(taken[0], taken[1], 24)
 	log.infof("ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
 	testing.expectf(t, mean < 2.5 && share < 0.01, "ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
 }
@@ -307,7 +295,7 @@ pictures_give_way_when_memory_is_short :: proc(t: ^testing.T) {
 			pages_settle(t, b)
 			now := colors_of(b)
 			defer delete(now)
-			_, share := apart(now, truth[ball], 24)
+			_, share := difference(now, truth[ball], 24)
 			testing.expectf(t, share < 0.002, "%s, picture %d: %.2f %% of the pixels are wrong", what, ball, share * 100)
 		}
 	}

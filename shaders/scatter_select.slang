@@ -18,6 +18,7 @@ RWStructuredBuffer<Atomic<uint>> state;
 RWStructuredBuffer<uint2>      found;      // instance, then bucket and fade
 RWStructuredBuffer<uint2>      list;       // the same sorted by bucket: instance and fade
 RWStructuredBuffer<uint>       arguments;  // five per draw
+RWStructuredBuffer<Atomic<uint>> near;     // scale over distance of the nearest one of each bucket
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -25,7 +26,8 @@ void start(uint3 id : SV_DispatchThreadID) {
     if (id.x < STATE) state[id.x].store(0);
 }
 
-void emit(uint instance, int bucket, uint fade) {
+void emit(uint instance, int bucket, uint fade, float close) {
+    near[uint(bucket)].max(uint(min(close, 1000) * NEAR_STEPS));
     uint at = state[TOTAL].add(1);
     if (at >= uint(look.most.x)) return;
     found[at] = uint2(instance, uint(bucket) | fade << 16);
@@ -56,20 +58,21 @@ void select_visible(uint3 id : SV_DispatchThreadID) {
     float shown = saturate((keep - random_of(o.info)) * 12);
     if (shown <= 0) return;
 
+    float close = o.place.w / max(length(middle) - radius, 0.3);
     float screen = tall / d * look.info.x;
     int   level = 0, finest = min(int(look.info.z), s.levels.y - 1);
     while (level < s.levels.y - 1 && screen < s.steps[level]) level++;
     if (level <= finest) {
-        emit(at, s.levels.x + finest, pack_fade(shown, false));
+        emit(at, s.levels.x + finest, pack_fade(shown, false), close);
         return;
     }
     if (screen < s.steps[level - 1] && screen > s.steps[level - 1] * 0.88) {
         float finer = (screen / s.steps[level - 1] - 0.88) / 0.12;
-        emit(at, s.levels.x + level - 1, pack_fade(finer * shown, false));
-        emit(at, s.levels.x + level, pack_fade((1 - finer) * shown, true));
+        emit(at, s.levels.x + level - 1, pack_fade(finer * shown, false), close);
+        emit(at, s.levels.x + level, pack_fade((1 - finer) * shown, true), close);
         return;
     }
-    emit(at, s.levels.x + level, pack_fade(shown, false));
+    emit(at, s.levels.x + level, pack_fade(shown, false), close);
 }
 
 [shader("compute")]

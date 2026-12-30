@@ -917,6 +917,21 @@ copy_some_layers :: proc(from, to: Texture, from_layer, to_layer, count: int) {
 	ctx.copies->copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(a, NS.UInteger(from_layer), 0, b, NS.UInteger(to_layer), 0, NS.UInteger(count), a->mipmapLevelCount())
 }
 
+// One mip of a layer into one of the same size, between begin_copies and end_copies.
+copy_mip :: proc(from, to: Texture, from_layer, to_layer, from_mip, to_mip: int) {
+	size := MTL.Size{NS.UInteger(max(1, to.desc.width >> uint(to_mip))), NS.UInteger(max(1, to.desc.height >> uint(to_mip))), 1}
+	ctx.copies->copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+		(^MTL.Texture)(from.native), NS.UInteger(from_layer), NS.UInteger(from_mip), {}, size, (^MTL.Texture)(to.native), NS.UInteger(to_layer), NS.UInteger(to_mip), {})
+}
+
+// Fills one mip of a layer with blocks of 16 bytes, between begin_copies and end_copies.
+fill_mip :: proc(from: Buffer_Slice, to: Texture, layer, mip: int) {
+	w, h := max(1, to.desc.width >> uint(mip)), max(1, to.desc.height >> uint(mip))
+	row := (w + 3) / 4 * 16
+	ctx.copies->copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin((^MTL.Buffer)(from.buffer.native), NS.UInteger(from.offset),
+		NS.UInteger(row), NS.UInteger(row * ((h + 3) / 4)), {NS.UInteger(w), NS.UInteger(h), 1}, (^MTL.Texture)(to.native), NS.UInteger(layer), NS.UInteger(mip), {})
+}
+
 generate_mips :: proc(textures: ..Texture) {
 	e := frame().cmd->blitCommandEncoder()
 	for t in textures do e->generateMipmapsForTexture((^MTL.Texture)(t.native))

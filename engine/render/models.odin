@@ -48,11 +48,12 @@ Model_Draw :: struct {
 	unused:                   u32,
 }
 
-// Outlives the renderer, like the maps and the material.
+// Outlives the renderer, like the maps and the material. Must not move once a renderer has started, since a thread reads its
+// pictures.
 Models :: struct {
 	vertices, indices: gpu.Buffer,
 	spreads, draws:    gpu.Buffer,
-	colors, details:   gpu.Texture,
+	mips:              Mips, // the pictures
 	draw_count:        int,
 	tallest:           [Grid]f64, // metres
 	// How far and how densely; may be changed until a renderer starts.
@@ -98,7 +99,7 @@ Model_Set :: struct {
 VERTEX_SIZE :: 32
 
 // `problem` is empty on success and lives in the temporary allocator.
-load_models :: proc(path: string) -> (m: Models, problem: string) {
+load_models :: proc(path: string, whole := false) -> (m: Models, problem: string) {
 	Rules :: struct {
 		spread: []Model_Rule,
 	}
@@ -118,19 +119,12 @@ load_models :: proc(path: string) -> (m: Models, problem: string) {
 	}
 	// Wrong rules are found before the large files are read.
 	if _, problem = plan_models(path, set, rules.spread); problem != "" do return {}, problem
-	layer_bytes := model_layer_bytes()
 	// These are too large for the temporary allocator.
 	context.allocator = runtime.default_allocator()
-	mesh, colors, details: []byte
-	defer {
-		delete(mesh)
-		delete(colors)
-		delete(details)
-	}
+	mesh: []byte
+	defer delete(mesh)
 	if mesh, problem = file(folder, "mesh.bin", set.vertices * VERTEX_SIZE + set.indices * 4); problem != "" do return {}, problem
-	if colors, problem = file(folder, "colors.bc3", set.layers * layer_bytes); problem != "" do return {}, problem
-	if details, problem = file(folder, "details.bc3", set.layers * layer_bytes); problem != "" do return {}, problem
-	return make_models(path, set, rules.spread, mesh, colors, details)
+	return finish_models(path, set, rules.spread, mesh, {fmt.tprintf("%s/colors.bc3", folder), fmt.tprintf("%s/details.bc3", folder)}, whole)
 }
 
 // Bytes of one picture with all its smaller copies.
@@ -140,8 +134,15 @@ model_layer_bytes :: proc() -> (bytes: int) {
 }
 
 // The same from memory: `mesh` holds the vertices, then the indices, and the pictures are laid out as in the files of
-// tools/models.py. `name` is for messages. Nothing that is given is kept.
-make_models :: proc(name: string, set: Model_Set, rules: []Model_Rule, mesh, colors, details: []byte) -> (m: Models, problem: string) {
+// tools/models.py. `name` is for messages. The pictures are written to build/models, to be read again as they are seen.
+make_models :: proc(name: string, set: Model_Set, rules: []Model_Rule, mesh, colors, details: []byte, whole := false) -> (m: Models, problem: string) {
+	files := keep_pictures(colors, details)
+	if files[1] == "" do return {}, fmt.tprintf("%s: cannot write its pictures to build/models", name)
+	return finish_models(name, set, rules, mesh, files, whole)
+}
+
+@(private)
+finish_models :: proc(name: string, set: Model_Set, rules: []Model_Rule, mesh: []byte, files: [2]string, whole: bool) -> (m: Models, problem: string) {
 	plan: Model_Plan
 	if plan, problem = plan_models(name, set, rules); problem != "" do return
 	split := set.vertices * VERTEX_SIZE
@@ -155,22 +156,8 @@ make_models :: proc(name: string, set: Model_Set, rules: []Model_Rule, mesh, col
 	m.draw_count = len(plan.draws)
 	m.tallest = plan.tallest
 	m.grids, m.slots, m.most = GRIDS, CELL_SLOTS, MAX_FOUND
-	pictures :: proc(label: string, layers: int, data: []byte) -> gpu.Texture {
-		t := gpu.create_texture({
-			label = label, width = MODEL_TEXTURE, height = MODEL_TEXTURE, layers = layers,
-			format = .BC3, usage = {.Sampled}, cpu_read = true, mips = true,
-		})
-		rest := data
-		for layer in 0 ..< layers {
-			for mip := 0; MODEL_TEXTURE >> uint(mip) > 0; mip += 1 {
-				gpu.write_compressed(t, rest, layer, mip)
-				rest = rest[compressed_size(mip):]
-			}
-		}
-		return t
-	}
-	m.colors = pictures("model colors", set.layers, colors)
-	m.details = pictures("model details", set.layers, details)
+	m.mips.whole = whole
+	if problem = open_mips(&m.mips, set.layers, files, mip_users(set, mesh)); problem != "" do destroy_models(&m)
 	return
 }
 
@@ -253,8 +240,7 @@ destroy_models :: proc(m: ^Models) {
 	gpu.destroy_buffer(&m.indices)
 	gpu.destroy_buffer(&m.spreads)
 	gpu.destroy_buffer(&m.draws)
-	gpu.destroy_texture(&m.colors)
-	gpu.destroy_texture(&m.details)
+	close_mips(&m.mips)
 	m^ = {}
 }
 

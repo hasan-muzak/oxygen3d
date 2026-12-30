@@ -35,11 +35,16 @@ memory_frame :: proc(r: ^Renderer) {
 	wants: [dynamic; 3]Memory_Want
 	all := textures_in_use(r)
 	for t in all do append(&wants, textures_want(t))
+	if r.settings.scatter do append(&wants, mips_want(&r.settings.models.mips))
 	shares := share_memory(m.limit, m.total, wants[:])
 	m.streamed = 0
 	for t, i in all {
 		t.allowed = shares[i]
 		m.streamed += wants[i].now
+	}
+	if r.settings.scatter {
+		r.settings.models.mips.allowed = shares[len(all)]
+		m.streamed += wants[len(all)].now
 	}
 	least := 0
 	for w in wants do least += w.least

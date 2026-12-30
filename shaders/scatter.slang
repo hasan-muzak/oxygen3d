@@ -18,10 +18,54 @@ StructuredBuffer<uint>     state;
 StructuredBuffer<uint2>    list;
 StructuredBuffer<Vertex>   vertices;
 StructuredBuffer<Spread>   spreads;
+StructuredBuffer<uint2>    places;     // of every picture. x: which of the three sizes and the place in it, y: mips that are not used yet
 StructuredBuffer<Draw>     draw;
-Texture2DArray<float4>     colors;     // rgb: square root of the colour, a: outline, or how much of the second picture shows
-Texture2DArray<float4>     details;    // occlusion, normal y, roughness, normal x
+// Every picture lies in one of them, as large as it is seen; see engine/render/mips.odin.
+// Colours. rgb: square root of the colour, a: outline, or how much of the second picture shows. Details: occlusion, normal y, roughness, normal x.
+Texture2DArray<float4>     colors_256;
+Texture2DArray<float4>     details_256;
+Texture2DArray<float4>     colors_1024;
+Texture2DArray<float4>     details_1024;
+Texture2DArray<float4>     colors_2048;
+Texture2DArray<float4>     details_2048;
 SamplerState               tiling;
+
+struct Picture_Spot {
+    float2 uv, gx, gy;
+    uint   size, slot;
+    float  coarser; // mips, while a finer picture that has just come is shown bit by bit
+};
+
+// `gx` and `gy`: how `uv` changes from pixel to pixel.
+Picture_Spot picture_spot(int picture, float2 uv, float2 gx, float2 gy) {
+    uint2 p = places[picture];
+    Picture_Spot s = {uv, gx, gy, p.x >> 16, p.x & 0xffff, 0};
+    float hidden = asfloat(p.y);
+    if (hidden > 0) {
+        float side = s.size == 0 ? 256 : s.size == 1 ? 1024 : 2048;
+        s.coarser = max(hidden - max(0.5 * log2(clamp(min(dot(gx, gx), dot(gy, gy)) * side * side, 1e-12, 1e12)), 0), 0);
+        s.gx *= exp2(s.coarser);
+        s.gy *= exp2(s.coarser);
+    }
+    return s;
+}
+
+#define READ_PICTURE(NAME, ARRAY) \
+float4 NAME##_grad(Picture_Spot s) { \
+    float3 at = float3(s.uv, s.slot); \
+    if (s.size == 0) return ARRAY##_256.SampleGrad(tiling, at, s.gx, s.gy); \
+    if (s.size == 1) return ARRAY##_1024.SampleGrad(tiling, at, s.gx, s.gy); \
+    return ARRAY##_2048.SampleGrad(tiling, at, s.gx, s.gy); \
+} \
+/* From how the coordinates of the pixels themselves change. All of a draw read the same array. */ \
+float4 NAME(Picture_Spot s, float bias) { \
+    float3 at = float3(s.uv, s.slot); \
+    if (s.size == 0) return ARRAY##_256.SampleBias(tiling, at, bias + s.coarser); \
+    if (s.size == 1) return ARRAY##_1024.SampleBias(tiling, at, bias + s.coarser); \
+    return ARRAY##_2048.SampleBias(tiling, at, bias + s.coarser); \
+}
+READ_PICTURE(read_colors, colors)
+READ_PICTURE(read_details, details)
 
 #if !SHADOW
 // How far the wind moves a point of a plant. Gusts run over the land with the wind.
@@ -120,10 +164,11 @@ void fragment_main(Varyings i) {
     float shown = float(i.fade & 255u) / 255;
     if (d.cutoff > 0) {
 #if SHADOW
-        float a = colors.Sample(tiling, float3(i.uv, d.layer)).a;
+        float finer = 0;
 #else
-        float a = colors.SampleBias(tiling, float3(i.uv, d.layer), frame.jitter.z).a;
+        float finer = frame.jitter.z;
 #endif
+        float a = read_colors(picture_spot(d.layer, i.uv, ddx(i.uv) * exp2(finer), ddy(i.uv) * exp2(finer)), finer).a;
         // Soft edges: the temporal filter averages the noise.
         shown *= saturate((a - d.cutoff) / max(fwidth(a), 1e-3) + 0.5);
     }
@@ -156,9 +201,10 @@ struct Target {
 [shader("fragment")]
 Target fragment_main(Varyings i) {
     Draw d = draw[0];
-    float4 color = colors.SampleBias(tiling, float3(i.uv, d.layer), frame.jitter.z);
-    float4 detail = details.SampleBias(tiling, float3(i.uv, d.layer), frame.jitter.z);
-    float2 ux = ddx(i.uv), uy = ddy(i.uv), ux2 = ddx(i.uv2) * frame.jitter.w, uy2 = ddy(i.uv2) * frame.jitter.w;
+    float2 ux = ddx(i.uv), uy = ddy(i.uv);
+    Picture_Spot first = picture_spot(d.layer, i.uv, ux * frame.jitter.w, uy * frame.jitter.w);
+    float4 color = read_colors(first, frame.jitter.z), detail = read_details(first, frame.jitter.z);
+    float2 ux2 = ddx(i.uv2) * frame.jitter.w, uy2 = ddy(i.uv2) * frame.jitter.w;
     float3 dx = ddx(i.world), dy = ddy(i.world);
     Surface s;
     s.albedo = color.rgb * color.rgb;
@@ -172,8 +218,9 @@ Target fragment_main(Varyings i) {
     }
     float2 bump = detail.wy * 2 - 1;
     if (d.second >= 0) {
-        float3 color2 = colors.SampleGrad(tiling, float3(i.uv2, d.second), ux2, uy2).rgb;
-        float4 detail2 = details.SampleGrad(tiling, float3(i.uv2, d.second), ux2, uy2);
+        Picture_Spot over = picture_spot(d.second, i.uv2, ux2, uy2);
+        float3 color2 = read_colors_grad(over).rgb;
+        float4 detail2 = read_details_grad(over);
         s.albedo = lerp(s.albedo, color2 * color2, color.a);
         n = bend_normal(n, dx, dy, ux2, uy2, (detail2.wy * 2 - 1) * color.a);
         bump *= 1 - color.a;
