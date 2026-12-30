@@ -87,7 +87,7 @@ void arrange() {
     state[GROUPS].store((sum + 63) / 64);
     state[GROUPS + 1].store(1);
     state[GROUPS + 2].store(1);
-    uint count = draws[0].unused.x;
+    uint count = draws[0].count;
     for (uint i = 0; i < count; i++) {
         Draw d = draws[i];
         arguments[i * 5] = d.index_count;

@@ -71,7 +71,7 @@ float4 seen_at(int2 pixel, out float far) {
 #endif
 
     float lit = 1;
-    if (shadows.count.w > 0 && (dot(s.normal, l) > 0 || s.kind == LEAF)) {
+    if (shadows.count.w > 0 && (dot(s.normal, l) > 0 || leafy(s.kind))) {
         lit = sunlit_simple(shadows, shadow_maps, linear_clamp, p + s.normal * (0.03 + texel), 0);
         if (shadows.count.w > 1) {
             Cascade c = shadows.cascades[shadows.count.x];

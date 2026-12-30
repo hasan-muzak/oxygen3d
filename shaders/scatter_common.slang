@@ -34,7 +34,8 @@ struct Draw {
     float cutoff;      // 0 for solid things
     uint  first_index;
     uint  index_count;
-    uint2 unused;
+    uint  count;       // of all draws, in the first
+    uint  tiles;       // of a picture from all sides, see impostor.slang; 0 for a mesh
 };
 
 struct Vertex {

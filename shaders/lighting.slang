@@ -300,7 +300,7 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
     float  mirror_open = 1;
 #if OCCLUSION
     float4 near = near_occlusion(pixel, world);
-    if (s.kind != LEAF) open = near.xyz;
+    if (!leafy(s.kind)) open = near.xyz;
     mirror_open = seen_by_mirror(near.w, s.roughness, near.xyz, r);
     // What is painted into the material is the same thing at a smaller size: the darker one counts, not both.
     s.occlusion = min(s.occlusion, near.w);
@@ -349,7 +349,7 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
         // Flat mirrors know best, then the picture, then the probes, then the maps of the ground; what is left shows the sky.
         // Rays only make sense for smooth surfaces, so the rest of a rough one is for the probes and the sky.
         Found f = {float3(0), 0, 1};
-        float sharp = s.kind != LEAF ? smoothstep(0.38, 0.2, s.roughness) : 0;
+        float sharp = !leafy(s.kind) ? smoothstep(0.38, 0.2, s.roughness) : 0;
 #if LOCAL
         if (sharp > 0) look_planar(reflections, planar, planar_far, tiling, world, distance, s.normal, r, s.roughness, frame.view.w, sharp, f);
         o.source.x = 1 - f.left;
@@ -557,7 +557,7 @@ float3 debug_color(uint2 id, float3 usual, Surface s, Lit lit, float3 world, flo
         return k < 0 ? usual : squared(relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, k, at), k), 0).rgb) * frame.sun_color.rgb * e;
     }
 #endif
-    case SHOW_METAL:     return solid ? float3(s.kind == METAL ? 1 : s.kind == LEAF ? 0.4 : 0.05) : float3(0);
+    case SHOW_METAL:     return solid ? float3(s.kind == METAL ? 1 : leafy(s.kind) ? 0.4 : 0.05) : float3(0);
 #if MODELS
     case SHOW_MODEL:     return solid ? 0.1 + 0.9 * frac(float3(0.2, 0.5, 0.8) + 0.618 * float(s.model)) * (s.model > 0 ? 1.0 : 0.2) : float3(0);
     case SHOW_EXTRA:     return solid ? abs(s.extra.rgb) : float3(0);

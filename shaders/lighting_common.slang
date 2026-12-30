@@ -11,6 +11,11 @@
 static const uint SOLID = 0;
 static const uint LEAF  = 1;  // lets light through
 static const uint METAL = 2;
+static const uint CROWN = 3;  // many leaves together, seen from too far away to tell them apart
+
+// Leaves shade each other. These shares of the light of the sun and of the sky reach those that are seen, measured against a crown whose
+// leaves are all drawn: pictures_stand_for_far_trees in tests/forest_test.odin.
+static const float CROWN_SUN = 0.30, CROWN_SKY = 0.5;
 
 struct Surface {
     float3 albedo;
@@ -25,6 +30,8 @@ struct Surface {
     float3 glow;       // light of its own (cd/m2)
 #endif
 };
+
+bool leafy(uint kind) { return kind == LEAF || kind == CROWN; }
 
 // Share of the sky that gets through a forest to something at a height in it, from 0 at the
 // ground to 1 at the tree tops. `cover` is how closed the forest is.
@@ -142,6 +149,10 @@ float3 reflect_light(Surface s, float3 v, float3 l, float size) {
         float ahead = pow(saturate(-dot(v, l)), 4);
         sum = sum * 0.75 + across / PI * (0.55 * saturate(-nl) + 0.25 * saturate(0.5 - 0.5 * nl) + 0.9 * ahead * saturate(0.6 - 0.4 * nl));
     }
+    if (s.kind == CROWN) {
+        // Some light finds its way between the leaves to the far side.
+        sum = sum * CROWN_SUN + body / PI * (0.05 * saturate(0.5 - 0.5 * nl));
+    }
     return sum;
 }
 
@@ -206,6 +217,7 @@ float3 reflect_sky(Surface s, float3 v, float3 plane, float3 back, float3 mirror
     float3 f0 = reflectance(s), shiny = (f0 * share.x + share.y) * bounced_mirror(f0, s.roughness, nv);
     float3 body = body_color(s);
     if (s.kind == LEAF) plane = lerp(plane, back * float3(1.05, 1.0, 0.6), 0.45);
+    if (s.kind == CROWN) plane *= CROWN_SKY;
     float hidden = saturate(pow(nv + s.occlusion, exp2(-16 * s.roughness - 1)) - 1 + s.occlusion);
     return body / PI * (1 - shiny) * plane * bounced_occlusion(s.occlusion, body) + mirror * shiny * hidden;
 }

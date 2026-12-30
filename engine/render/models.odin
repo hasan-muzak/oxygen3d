@@ -45,7 +45,7 @@ Model_Draw :: struct {
 	cutoff:                   f32,
 	first_index, index_count: u32,
 	count:                    u32, // of all draws, in the first
-	unused:                   u32,
+	tiles:                    u32, // of a picture from all sides, along its side; 0 for a mesh. See impostor.odin
 }
 
 // Outlives the renderer, like the maps and the material. Must not move once a renderer has started, since a thread reads its
@@ -77,6 +77,7 @@ Model_Part :: struct {
 	first, count:  u32, // indices
 	layer, second: i32, // pictures; `second` lies over the first where its alpha says so, or -1
 	cutoff:        f32,
+	tiles:         i32, // see Model_Draw
 }
 
 Model_Level :: struct {
@@ -186,7 +187,7 @@ plan_models :: proc(name: string, set: Model_Set, rules: []Model_Rule) -> (p: Mo
 				if int(part.first) + int(part.count) > set.indices || int(part.layer) >= set.layers || int(part.second) >= set.layers {
 					return {}, fmt.tprintf("%s: \"%s\" points outside its files", name, model.name)
 				}
-				append(&draws, Model_Draw{u32(buckets), part.layer, part.second, part.cutoff, part.first, part.count, 0, 0})
+				append(&draws, Model_Draw{u32(buckets), part.layer, part.second, part.cutoff, part.first, part.count, 0, u32(max(part.tiles, 0))})
 			}
 			buckets += 1
 		}

@@ -4,6 +4,7 @@
 #include "scatter_common.slang"
 #include "lighting_common.slang"
 #include "wind.slang"
+#include "impostor.slang"
 
 struct Shadow_View {
     float4x4 view_proj;  // from positions relative to the camera to the map
@@ -97,6 +98,7 @@ struct Varyings {
 #endif
     float2 uv       : TEXCOORD0;
     nointerpolation uint fade : TEXCOORD1;
+    nointerpolation float3 from : TEXCOORD8;  // of an impostor: where it is seen from, in its own space
 #if !HOLES
     float2 uv2      : TEXCOORD2;
     nointerpolation float tint : TEXCOORD3;
@@ -117,11 +119,32 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     Vertex v = vertices[vertex];
     float4 turn = unpack_turn(o.turn);
     float3 foot = centers[chosen.x / CELL_SPOTS].xyz + o.place.xyz;
-    float3 world = centers[chosen.x / CELL_SPOTS].xyz + (o.place.xyz + rotate(turn, float3(v.x, v.y, v.z) * o.place.w));
+    float3 rest = float3(v.x, v.y, v.z), from = 0;
+    Spread kind = spreads[o.info & 255u];
+    uint   tiles = draw[0].tiles;
+    float  wide = length(float2(kind.size.x * 0.5, kind.size.y));
+    if (tiles > 0) {
+        float3 middle = float3(0, kind.size.x * 0.5, 0), right, up;
+#if SHADOW
+        float3 seen = frame.sun.xyz;
+#else
+        float3 seen = frame.eye.xyz - (foot + rotate(turn, middle * o.place.w));
+#endif
+        from = rotate(float4(-turn.xyz, turn.w), normalize(seen));
+        from = normalize(float3(from.x, max(from.y, 0.02), from.z));
+        impostor_axes(from, right, up);
+        rest = middle + right * v.x + up * v.y;
+#if SHADOW
+        // Along the light it may lie anywhere without changing its shadow. Through the foot, the crown does not lie half behind it and
+        // the ground does.
+        rest -= from * dot(from, middle);
+#endif
+    }
+    float3 world = centers[chosen.x / CELL_SPOTS].xyz + (o.place.xyz + rotate(turn, rest * o.place.w));
 #if !SHADOW
     // Shadow maps are kept, so they show plants as if they stood still.
     float3 still = world;
-    world += sway(spreads[o.info & 255u], o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind, frame.gusts.xyz);
+    world += sway(kind, o, foot, rest.y * o.place.w, rest, draw[0].cutoff > 0, frame.wind, frame.gusts.xyz);
 #endif
 
     Varyings r;
@@ -133,7 +156,8 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 #if SIDE
     r.clip = dot(frame.clip.xyz, world) + frame.clip.w;
 #endif
-    r.uv = v.uv;
+    r.uv = tiles > 0 ? float2(v.x, v.y) / wide : v.uv;
+    r.from = from;
     r.fade = chosen.y;
 #if !HOLES
     r.uv2 = v.uv2;
@@ -143,19 +167,39 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float3 n = float3(flat.x, 1 - abs(flat.x) - abs(flat.y), flat.y);
     if (n.y < 0) n.xz = (1 - abs(n.zx)) * select(n.xz >= 0, float2(1), float2(-1));
     r.normal = rotate(turn, normalize(n));
-    Spread s = spreads[o.info & 255u];
+    Spread s = kind;
     bool tree = s.chance.y == 0;
-    r.sky = canopy_light(o.shelter, tree ? v.y / s.size.x : 0);
+    r.sky = canopy_light(o.shelter, tree ? rest.y / s.size.x : 0);
     // Deep inside a crown, its own leaves hide the sky.
-    if (tree && draw[0].cutoff > 0) r.sky *= lerp(0.55, 1, saturate(length(float2(v.x, v.z)) / s.size.y));
+    if (tree && draw[0].cutoff > 0 && tiles == 0) r.sky *= lerp(0.55, 1, saturate(length(float2(v.x, v.z)) / s.size.y));
+    if (tiles > 0) {
+        // The normal comes from the picture, and has to be turned.
+        r.normal = turn.xyz;
+        r.uv2 = float2(turn.w, 0);
+    }
 #if MOVING
     // Only its own movement; the motion pass adds that of the camera.
-    float3 old = still + sway(s, o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind_before, frame.gusts_before.xyz);
+    float3 old = still + sway(s, o, foot, rest.y * o.place.w, rest, draw[0].cutoff > 0, frame.wind_before, frame.gusts_before.xyz);
     float4 a = mul(frame.previous_view_proj, float4(old + frame.camera_step.xyz, 1)), b = mul(frame.previous_view_proj, float4(world + frame.camera_step.xyz, 1));
     r.moved = min(a.w, b.w) > 0.05 ? float3((a.xy / a.w - b.xy / b.w) * float2(0.5, -0.5), min(a.w, 60000)) : float3(0);
 #endif
 #endif
     return r;
+}
+
+// One of the pictures around the direction it is seen from. The same one in both steps of a frame.
+Impostor_Spot far_spot(float2 pixel, float2 quad, float3 from, uint tiles, out float2 gx, out float2 gy) {
+#if SHADOW
+    uint step = 0;
+#else
+    uint step = frame.size.z;
+#endif
+    float2 chance = float2(pixel_noise(pixel.yx + 31.7, step), pixel_noise(pixel + float2(11.3, 47.1), step));
+    // From how the square itself lies on the screen: the pictures of neighbours are elsewhere.
+    float k = 0.5 * IMPOSTOR_EDGE / float(tiles);
+    gx = ddx(quad) * k;
+    gy = ddy(quad) * k;
+    return impostor_spot(quad, normalize(from), tiles, chance);
 }
 
 #if HOLES
@@ -169,9 +213,16 @@ void fragment_main(Varyings i) {
 #else
         float finer = frame.jitter.z;
 #endif
+        if (d.tiles > 0) {
+            float2 gx, gy;
+            Impostor_Spot far = far_spot(i.position.xy, i.uv, i.from, d.tiles, gx, gy);
+            float outline = read_colors_grad(picture_spot(d.layer, far.uv, gx * exp2(finer), gy * exp2(finer))).a;
+            shown *= far.inside * saturate((outline - d.cutoff) * 4 + 0.5);
+        } else {
         float a = read_colors(picture_spot(d.layer, i.uv, ddx(i.uv) * exp2(finer), ddy(i.uv) * exp2(finer)), finer).a;
         // Soft edges: the temporal filter averages the noise.
         shown *= saturate((a - d.cutoff) / max(fwidth(a), 1e-3) + 0.5);
+        }
     }
 #if SHADOW
     float noise = pixel_noise(i.position.xy, 0); // maps are kept; they must not flicker
@@ -202,6 +253,24 @@ struct Target {
 [shader("fragment")]
 Target fragment_main(Varyings i) {
     Draw d = draw[0];
+    if (d.tiles > 0) {
+        float2 gx, gy;
+        Impostor_Spot far = far_spot(i.position.xy, i.uv, i.from, d.tiles, gx, gy);
+        Picture_Spot spot = picture_spot(d.layer, far.uv, gx * frame.jitter.w, gy * frame.jitter.w);
+        float4 c = read_colors_grad(spot), e = read_details_grad(spot);
+        Surface f;
+        f.albedo = c.rgb * c.rgb * lerp(float3(0.82, 0.86, 0.8), float3(1.14, 1.06, 1.0), i.tint);
+        f.normal = rotate(normalize(float4(i.normal, i.uv2.x)), normalize(e.agr * 2 - 1 + float3(0, 1e-3, 0)));
+        f.roughness = 0.78;
+        f.kind = CROWN;
+        f.occlusion = e.b * i.sky;
+        Target far_out;
+        far_out.surface = pack_surface(f);
+#if MOVING
+        far_out.moved = float4(i.moved, 0);
+#endif
+        return far_out;
+    }
     float2 ux = ddx(i.uv), uy = ddy(i.uv);
     Picture_Spot first = picture_spot(d.layer, i.uv, ux * frame.jitter.w, uy * frame.jitter.w);
     float4 color = read_colors(first, frame.jitter.z), detail = read_details(first, frame.jitter.z);
