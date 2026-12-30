@@ -116,13 +116,15 @@ Target fragment_main(Varyings i) {
     float3 straw = float3(0.30, 0.235, 0.115);
     float3 tip = lerp(g.tip.rgb, straw, saturate(g.tip.w * 1.6 - own * 0.8) * 0.9);
     float3 color = lerp(g.root.rgb, tip, i.along) * lerp(0.8, 1.2, frac(own * 7.3));
+    // There a blade is no leaf any more that light shines through, but part of the ground. Bit by bit, or a line would show.
+    float merged = smoothstep(0.6, 0.98, float(i.land >> 24) / 255);
     // From far away grass and ground are one.
-    s.albedo = lerp(color, land * land * lerp(0.7, 1.3, i.along), float(i.land >> 24) / 255);
+    s.albedo = lerp(color, land * land * lerp(lerp(0.7, 1.3, i.along), 1, merged), float(i.land >> 24) / 255);
     s.normal = normalize(i.normal);
-    s.roughness = 0.62;
-    s.kind = LEAF;
+    s.roughness = lerp(0.62, 0.9, merged);
+    s.kind = merged > pixel_noise(i.position.xy, frame.size.z) ? SOLID : LEAF;
     // Down between the others it is dark.
-    s.occlusion = float(i.look >> 8 & 255) / 255 * lerp(0.35, 1, saturate(i.along * 1.3));
+    s.occlusion = float(i.look >> 8 & 255) / 255 * lerp(lerp(0.35, 1, merged), 1, saturate(i.along * 1.3));
     Target o;
     o.surface = pack_surface(s);
 #if MOVING

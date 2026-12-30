@@ -539,7 +539,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		report := profile.make_report()
 		profile.print_report(report)
 		if pages != nil do texture_report(&record, pages)
-		if n := render.grass_count(r); n.cells > 0 do fmt.printfln("grass: %d blades (%v) in %d cells and %d batches, %d triangles, %d lost", n.blades[0] + n.blades[1] + n.blades[2], n.blades, n.cells, n.batches, n.triangles, n.lost)
+		if n := render.grass_count(r); n.cells > 0 do fmt.printfln("grass: %d blades (%v) in %d cells (%d more hidden) and %d batches, %d triangles, %d lost", n.blades[0] + n.blades[1] + n.blades[2], n.blades, n.cells, n.hidden, n.batches, n.triangles, n.lost)
 		if g := &r.terrain.pages; r.settings.ground_pages do fmt.printfln("ground pages: %v, room for %d", g.numbers, len(g.places))
 		total := 0
 		for m in gpu.memory() {

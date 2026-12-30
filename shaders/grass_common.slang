@@ -11,6 +11,7 @@ static const uint GRASS_LEVELS = 3;    // of detail
 static const uint BATCHES = 0;         // and the other two numbers of an indirect dispatch
 static const uint BLADES = 4;          // of each level
 static const uint CELLS_SEEN = 8;
+static const uint CELLS_HIDDEN = 9;    // behind the ground
 static const uint GRASS_STATE = 16;
 
 // Must match Grass_Kind in engine/render/grass.odin. One for each layer of the ground.
@@ -26,6 +27,7 @@ struct Grass_Numbers {
     float4     look;       // x: how far it reaches (m), y: from where it gets thinner (m), z: density, w: height
     float4     most;       // xyz: blades there is room for in each level, w: batches
     float4     steps;      // xy: where the levels change (m), z: densest of all kinds, w: number of patches
+    float4     hills;      // x: 1 when they hide what is behind them
     Grass_Kind kinds[8];
 };
 

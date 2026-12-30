@@ -41,6 +41,7 @@ Grass_Look :: struct {
 	full:    f64, // up to here nothing is left out
 	density: f64, // 1 as the material says
 	height:  f64,
+	hidden:  bool, // blades behind hills are made as well; they cost as much as those that are seen
 }
 
 DEFAULT_GRASS :: Grass_Look{reach = 110, full = 9, density = 1, height = 1}
@@ -52,6 +53,7 @@ Grass_Numbers :: struct {
 	look:   [4]f32,
 	most:   [4]f32,
 	steps:  [4]f32,
+	hills:  [4]f32,
 	kinds:  [MAX_LAYERS]Grass_Kind,
 }
 
@@ -154,6 +156,7 @@ grass_make :: proc(r: ^Renderer, planes: [5][3]f64, frame: gpu.Buffer_Slice) {
 		look  = {f32(max(look.reach, 1)), f32(clamp(look.full, 0.5, look.reach)), f32(max(look.density, 0)), f32(max(look.height, 0.01))},
 		most  = {f32(most[0]), f32(most[1]), f32(most[2]), MOST_BATCHES},
 		steps = {7, 26, 0, f32(len(patches))},
+		hills = {look.hidden ? 0 : 1, 0, 0, 0},
 		kinds = t.material.grass,
 	}
 	for p, i in planes do k.planes[i] = vec4(p, 0)
@@ -184,6 +187,7 @@ grass_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 // What the last frame made. Waits for the GPU, so it is not for every frame.
 Grass_Count :: struct {
 	cells, batches: int,
+	hidden:         int, // cells behind the ground, of which nothing was made
 	blades:         [GRASS_LEVELS]int, // of each level of detail
 	lost:           int, // there was no room for these
 	triangles:      int,
@@ -195,7 +199,7 @@ grass_count :: proc(r: ^Renderer) -> (n: Grass_Count) {
 	bytes := gpu.fetch_buffer(r.grass.state, r.grass.state.size)
 	defer delete(bytes)
 	state := mem.slice_data_cast([]u32, bytes)
-	n.batches, n.cells = int(state[0]), int(state[8])
+	n.batches, n.cells, n.hidden = int(state[0]), int(state[8]), int(state[9])
 	most, triangles := MOST_BLADES, [GRASS_LEVELS]int{13, 5, 1}
 	for i in 0 ..< GRASS_LEVELS {
 		made := int(state[4 + i])

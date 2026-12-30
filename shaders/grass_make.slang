@@ -67,6 +67,38 @@ bool inside(float3 middle, float radius) {
     return true;
 }
 
+// Whether the ground hides a cell, with everything on it up to a height. Follows the lines from the camera to the tips over its corners
+// and its middle, and asks how high the ground is below them. Any doubt means no.
+bool behind_hill(Patch own, float2 along, float n, float tall, float radius) {
+    static const int   LINES = 5, STEPS = 16;
+    static const float MARGIN = 0.25;  // metres that the ground has to stand above the line
+    float3 ends[LINES];
+    for (int i = 0; i < LINES; i++) {
+        Ground_Point p = ground_point(own, along + (i == 0 ? float2(0) : float2(i & 1, i >> 1 & 1) * 2 - 1) * 0.5 / n);
+        ends[i] = p.place + p.up * tall;
+    }
+    float last = 1 - 2 * radius / length(ends[0]);  // the cell does not hide itself
+    if (last <= 0) return false;
+    uint open = (1u << LINES) - 1;
+    for (uint j = 0; j < uint(k.steps.w) && open != 0; j++) {
+        Patch  q = patches[j];
+        // Straight axes are enough for so small a piece of the planet.
+        float3 x = patch_offset(q, float2(1, 0)) * q.angles.w, y = patch_offset(q, float2(0, 1)) * q.angles.w;
+        x -= q.dir.xyz * dot(x, q.dir.xyz);
+        y -= q.dir.xyz * dot(y, q.dir.xyz);
+        float xx = dot(x, x), xy = dot(x, y), yy = dot(y, y), scale = 1 / (xx * yy - xy * xy);
+        for (int i = 0; i < LINES; i++) for (int s = 0; s < STEPS && (open >> i & 1) != 0; s++) {
+            float3 at = ends[i] * (last * (float(s) + 0.5) / float(STEPS));
+            float  a = dot(at - q.center.xyz, x), b = dot(at - q.center.xyz, y);
+            float2 there = float2(a * yy - b * xy, b * xx - a * xy) * scale;
+            if (any(abs(there) > 1)) continue;
+            Ground_Point g = ground_point(q, there * 0.5 + 0.5);
+            if (dot(g.place - at, g.up) > MARGIN) open &= ~(1u << i);
+        }
+    }
+    return open == 0;
+}
+
 // One group for each patch and quarter of 8 x 8 cells.
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -81,14 +113,21 @@ void find_cells(uint3 id : SV_DispatchThreadID) {
     float near = max(length(p.place) - radius, 0);
     if (near >= k.look.x || !inside(p.place, radius)) return;
     // Somewhere in it something has to grow.
-    float most = 0;
+    float most = 0, tall = 0;
     for (int i = 0; i < 5; i++) {
         float2 at = along + (i == 0 ? float2(0) : float2(i & 1, i >> 1 & 1) * 2 - 1) * 0.45 / float(n);
         float3 uvw = float3((at * float(TEXELS - 1) + 0.5) / float(TEXELS), q.info.y);
         float4 low = weights_low.SampleLevel(linear_clamp, uvw, 0), high = weights_high.SampleLevel(linear_clamp, uvw, 0);
-        for (int j = 0; j < 8; j++) if ((j < 4 ? low[j] : high[j - 4]) > 0.02) most = max(most, k.kinds[j].shape.x);
+        for (int j = 0; j < 8; j++) if ((j < 4 ? low[j] : high[j - 4]) > 0.02) {
+            most = max(most, k.kinds[j].shape.x);
+            tall = max(tall, k.kinds[j].shape.z);
+        }
     }
     if (most <= 0) return;
+    if (k.hills.x > 0 && behind_hill(q, along, float(n), tall * 1.1 * k.look.w, radius)) {
+        state[CELLS_HIDDEN].add(1);
+        return;
+    }
     state[CELLS_SEEN].add(1);
     float wide = 2 * q.angles.z * q.angles.w / float(n);
     uint  count = (uint(wide * wide * k.steps.z * k.look.z * share_at(near)) + GRASS_BATCH) / GRASS_BATCH;

@@ -150,3 +150,42 @@ grass_remembers_the_wind :: proc(t: ^testing.T) {
 	testing.expect(t, len(second) > 500 && f64(same) > 0.99 * f64(len(second)) && f64(moved) > 0.5 * f64(len(second)))
 	testing.expect(t, highest > lowest * 1.2 && highest < 40)
 }
+
+// Leaving out what is behind hills changes nothing that can be seen.
+@(test)
+hills_hide_only_hidden_grass :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	m: Meadow
+	defer meadow_end(&m)
+	if !meadow_start(t, &m) do return
+	s := &m.stage
+	all, left_out := 0, 0
+	for yaw in 0 ..< 8 {
+		stage_look(s, f64(yaw) * 45, -4)
+		stage_settle(s)
+		// How far away everything is, all in the same instant and with the same shift of the picture: with all blades, again, and without
+		// the hidden ones.
+		films: [3][]byte
+		counts: [3]render.Grass_Count
+		frame := s.r.frame
+		for i in 0 ..< 3 {
+			s.r.grass_look.hidden = i < 2
+			s.r.frame = frame
+			stage_draw(s, 1, 0)
+			counts[i] = render.grass_count(s.r)
+			films[i] = gpu.fetch_texture(s.r.depth, 4)
+		}
+		defer for f in films do delete(f)
+		differ: [2]int
+		first := mem.slice_data_cast([]f32, films[0])
+		for z, i in first do for j in 0 ..< 2 do differ[j] += int(z != mem.slice_data_cast([]f32, films[j + 1])[i])
+		log.infof("%d degrees: %d of %d cells hidden, %v instead of %v blades, %d of %d pixels differ (%d when nothing is left out)", yaw * 45, counts[2].hidden, counts[0].cells, counts[2].blades, counts[0].blades, differ[1], len(first), differ[0])
+		testing.expect_value(t, counts[2].hidden + counts[2].cells, counts[0].cells)
+		testing.expect_value(t, differ[0], 0)
+		testing.expect(t, differ[1] * 10_000 <= len(first))
+		all += counts[0].cells
+		left_out += counts[2].hidden
+	}
+	testing.expectf(t, left_out > all / 50, "only %d of %d were hidden", left_out, all)
+}
