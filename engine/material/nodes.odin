@@ -136,6 +136,9 @@ CALLS := [?]Call {
 	{name = "look_sharpen", result = .Look, args = 3, taps = 1, work = 20},
 	{name = "read_colors", result = .Vec4, args = 3, taps = 1, work = 12},
 	{name = "read_details", result = .Detail, args = 3, context_ = true, taps = 1, work = 40},
+	{name = "look_coarser", result = .Look, args = 2, work = 6},
+	{name = "picture_state", result = .Vec2, args = 2, work = 10},
+	{name = "world_uv", result = .Vec2, args = 1, context_ = true, work = 4},
 	{name = "read_picture", result = .Vec4, args = 2, taps = 1, work = 8},
 	{name = "read_bump", result = .Bump, args = 3, context_ = true, taps = 1, work = 30},
 	{name = "parallax", result = .Vec2, args = 5, context_ = true, gradients = true, fragment = true, extra = 14, work = 120},
@@ -254,12 +257,15 @@ DEFS := [?]Def {
 	{kind = "Hexagon_Look", group = "Places", help = "Hides that a picture repeats: hexagons with their own shift and turn, mixed at their edges", inputs = {{name = "UV", type = .Vec2, source = .UV}, {name = "Turn", type = .Number, usual = 1, help = "0 for pictures with a direction"}, {name = "Sharpness", type = .Number, usual = 7}}, outputs = {{name = "Look", type = .Look}}, build = build_hexagons},
 	{kind = "Cell_Look", group = "Places", help = "Texture bombing: scattered pieces of a picture with their own shift, turn and size", inputs = {{name = "UV", type = .Vec2, source = .UV}, {name = "Turn", type = .Number, usual = 1}, {name = "Vary_Size", type = .Number, usual = 0.3}, {name = "Sharpness", type = .Number, usual = 8}}, outputs = {{name = "Look", type = .Look}}, build = build_cells},
 	{kind = "Grow_Look", group = "Places", help = "Pictures four times as large take over with distance, so that they never become a grid", inputs = {{name = "Look", type = .Look}, {name = "From", type = .Number, usual = 14, help = "Metres"}}, outputs = {{name = "Look", type = .Look}}, call = "look_grow"},
+	{kind = "Coarser_Look", group = "Places", help = "Reads pictures so many mips coarser, or finer below 0. Coarser ones need less memory", inputs = {{name = "Look", type = .Look}, {name = "Mips", type = .Number, usual = 1}}, outputs = {{name = "Look", type = .Look}}, call = "look_coarser"},
+	{kind = "World_UV", group = "Places", help = "Places in pictures by where something is in the world, seen from above, so that they go on from body to body. Sizes that divide 512 have no seam. Where the planet lies askew to its axes, pictures are longer one way; Box_Look in the World hides that", inputs = {{name = "Size", type = .Number, usual = 4, help = "Metres that a picture covers"}}, outputs = {{name = "Out", type = .Vec2}}, call = "world_uv"},
 	{kind = "Sharpen_Look", group = "Places", help = "Where places are mixed, what is higher in the pictures wins", inputs = {{name = "Look", type = .Look}, {name = "Contrast", type = .Number, usual = 0.3}}, outputs = {{name = "Look", type = .Look}}, settings = PICTURES_SETTINGS, build = build_sharpen},
 	{kind = "Parallax", group = "Places", help = "Shifts places as if the pictures had depth. Near only", inputs = {{name = "UV", type = .Vec2, source = .UV}, {name = "Depth", type = .Number, usual = 0.04, help = "Share of the width of the picture"}, {name = "Steps", type = .Number, usual = 24, help = "At flat angles"}, {name = "Fade", type = .Number, usual = 12, help = "Metres until it is gone"}}, outputs = {{name = "Out", type = .Vec2}}, settings = PICTURES_SETTINGS, build = build_parallax},
 
 	// ---- pictures
 	{kind = "Pictures", group = "Pictures", help = "A folder with color, normal, arm and height, read with two reads per place", inputs = {{name = "Look", type = .Look}, {name = "Bump", type = .Number, usual = 1, help = "Strength of the normals"}, {name = "Keep_Contrast", type = .Number, help = "1 gives back what mixing several places takes"}}, outputs = {{name = "Color", type = .Vec3}, {name = "Bump", type = .Bump}, {name = "Roughness", type = .Number}, {name = "Occlusion", type = .Number}, {name = "Height", type = .Number}}, settings = PICTURES_SETTINGS, build = build_pictures},
 	{kind = "Picture", group = "Pictures", help = "A single file. Colours are turned from sRGB to linear, data is taken as it is", inputs = {{name = "Look", type = .Look}}, outputs = {{name = "RGB", type = .Vec3}, {name = "R", type = .Number}, {name = "G", type = .Number}, {name = "B", type = .Number}, {name = "A", type = .Number}}, settings = PICTURE_SETTINGS, build = build_picture},
+	{kind = "Picture_State", group = "Pictures", help = "How much of a folder of pictures is in memory at this spot: mips that it is coarser than it should be, and 1 where there is anything at all", inputs = {{name = "Look", type = .Look}}, outputs = {{name = "Coarser", type = .Number}, {name = "There", type = .Number}}, settings = PICTURES_SETTINGS, build = build_picture_state},
 	{kind = "Normal_Picture", group = "Pictures", help = "A normal map, OpenGL style", inputs = {{name = "Look", type = .Look}, {name = "Strength", type = .Number, usual = 1}}, outputs = {{name = "Bump", type = .Bump}}, settings = {{name = "File", kind = .Text}, {name = "Name", kind = .Text}}, build = build_normal_picture},
 
 	// ---- what is known about the point
@@ -615,6 +621,12 @@ split_all :: proc(b: ^Builder, rgb, a: Id) -> []Id {
 }
 
 @(private)
+build_picture_state :: proc(b: ^Builder, n: ^Node, outs: []Slot) {
+	v := call(b, "picture_state", get(b, n, "Look"), picture_layer(b, n, "Folder", .Pictures))
+	for i in 0 ..< 2 do outs[i].id = member(b, v, PARTS[i], .Number)
+}
+
+@(private)
 build_normal_picture :: proc(b: ^Builder, n: ^Node, outs: []Slot) {
 	outs[0].id = call(b, "read_bump", get(b, n, "Look"), picture_layer(b, n, "File", .Data), get(b, n, "Strength"))
 }
@@ -677,7 +689,7 @@ taps_of :: proc(b: ^Builder, look: Id) -> int {
 	v := b.values[look]
 	if v.op != .Call do return 1
 	switch CALLS[v.index].name {
-	case "look_grow", "look_sharpen": return taps_of(b, v.args[0])
+	case "look_grow", "look_sharpen", "look_coarser": return taps_of(b, v.args[0])
 	}
 	return max(CALLS[v.index].taps, 1)
 }

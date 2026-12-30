@@ -280,6 +280,19 @@ Look look_grow(Material_In m, Look o, float from) {
     return o;
 }
 
+Look look_coarser(Look o, float mips) {
+    float size = exp2(clamp(mips, -4, 12));
+    for (int i = 0; i < 3; i++) o.change[i] *= size;
+    return o;
+}
+
+// The two axes across which the planet's surface runs flattest here, so that a whole region has the same ones.
+float2 world_uv(Material_In m, float size) {
+    float3 a = abs(m.up);
+    float2 p = a.z >= a.x && a.z >= a.y ? m.place.xy : a.x >= a.y ? m.place.yz : m.place.zx;
+    return p / max(size, 0.01);
+}
+
 // ---------------------------------------------------------------- reading
 //
 // Layers hold the square root of colours. A folder of pictures takes two: colour with height, and slope with roughness
@@ -291,6 +304,7 @@ float4 read_tap(Look l, int i, float layer, bool slope = false) {
     return pictures.SampleGrad(tiling, float3(l.uv[i], slope ? layer + 1 : layer), l.change[i].xy, l.change[i].zw);
 }
 float4 read_mean(float layer) { return pictures.SampleLevel(tiling, float3(0.5, 0.5, layer), 16); }
+float2 picture_state(Look l, float layer) { return float2(0, 1); }  // all of it is always there
 float  read_height(float layer, float2 uv, float2 gx, float2 gy, bool first) {
     return pictures.SampleGrad(tiling, float3(uv, layer), gx, gy).a;
 }
@@ -301,6 +315,14 @@ float4 read_tap(Look l, int i, float layer, bool slope = false) {
     return read_color_page(s);
 }
 float4 read_mean(float layer) { return page_mean(uint(layer), 0); }
+float2 picture_state(Look l, float layer) {
+    float2 o = 0;
+    for (int i = 0; i < 3; i++) if (l.weight[i] > 0) {
+        Page_Spot s = find_page(uint(layer), l.uv[i], l.change[i].xy, l.change[i].zw, page_asks);
+        o += float2(s.late, s.there ? 1 : 0) * l.weight[i];
+    }
+    return o;
+}
 float  read_height(float layer, float2 uv, float2 gx, float2 gy, bool first) {
     return read_color_page(find_page(uint(layer), uv, gx, gy, page_asks && first)).a;
 }

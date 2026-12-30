@@ -56,11 +56,12 @@ struct Page_Spot {
     float3 place;
     float2 gx, gy;
     uint   sheet;
+    float  late;   // mips that it is coarser than it should be
     bool   there;
 };
 
 Page_Spot find_page(uint sheet, float2 uv, float2 gx, float2 gy, bool ask) {
-    Page_Spot o = {float3(0), float2(0), float2(0), sheet, false};
+    Page_Spot o = {float3(0), float2(0), float2(0), sheet, 0, false};
     uint shape = sheets[sheet].shape;
     if (shape >> 31 == 0) {
 #if !ASKS
@@ -128,6 +129,7 @@ Page_Spot find_page(uint sheet, float2 uv, float2 gx, float2 gy, bool ask) {
     float bias = exp2(asfloat(sheets[0].first[1]));
     o.gx = gx * now / whole * bias;
     o.gy = gy * now / whole * bias;
+    o.late = float(got - mip);
     o.there = true;
     return o;
 }

@@ -332,6 +332,56 @@ views_show_which_pages_are_missing :: proc(t: ^testing.T) {
 	}
 }
 
+// Two nodes that know of pages: one tells how much of a picture is there, the other reads it coarser, which needs fewer.
+@(test)
+nodes_know_what_is_in_memory :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !os.exists("assets/ground/rock") do return
+	folder := fmt.tprintf("build/test_nodes_%d", os.get_pid())
+	defer os.remove_all(folder)
+	make_pictures(t, folder)
+	for mips, k in ([2]int{0, 3}) {
+		text := fmt.tprintf(`{{version: 1, nodes: [
+			{{name: "uv", kind: "UV", at: [0, 0], in: {{Scale: 4}}}},
+			{{name: "look", kind: "Coarser_Look", at: [0, 0], in: {{Look: "uv.Out", Mips: %d}}}},
+			{{name: "state", kind: "Picture_State", at: [0, 0], in: {{Look: "look.Look"}}, set: {{Folder: "assets/ground/rock"}}}},
+			{{name: "part", kind: "Multiply", at: [0, 0], in: {{A: "state.Coarser", B: 0.2}}}},
+			{{name: "color", kind: "Join", at: [0, 0], in: {{X: "state.There", Y: "part.Out", Z: 0}}}},
+			{{name: "out", kind: "Output", at: [0, 0], in: {{Base_Color: "color.XYZ", Roughness: 0.5}}}},
+		]}}`, mips)
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/m%d.json", folder, k), text) == nil)
+	}
+	b: Pages_Bench
+	if !pages_start(t, &b, folder) do return
+	defer pages_end(&b)
+	middle :: proc(b: ^Pages_Bench) -> [3]f64 {
+		c := colors_of(b)
+		defer delete(c)
+		at := (180 * 640 + 320) * 4
+		v: [3]f64
+		for &x, i in v do x = math.pow(f64(c[at + i]) / 255, 2)
+		return v
+	}
+	seen: [2]int
+	p := b.materials.pages
+	for k in 0 ..< 2 {
+		show_ball(&b, k, 1.6)
+		pages_settle(t, &b)
+		seen[k] = p.numbers.seen
+		v := middle(&b)
+		testing.expectf(t, v[0] > 0.95 && v[1] < 0.02, "material %d, all there: %v", k, v)
+	}
+	log.infof("%d pages seen, %d three mips coarser", seen[0], seen[1])
+	testing.expectf(t, seen[1] * 3 < seen[0], "%d pages seen, %d three mips coarser", seen[0], seen[1])
+	show_ball(&b, 0, 1.6)
+	pages_settle(t, &b)
+	p.frozen = true
+	render.forget_pages(p)
+	stage_draw(&b.stage, 10, 0)
+	v := middle(&b)
+	testing.expectf(t, v[0] > 0.95 && v[1] > 0.15, "only the coarsest there: %v", v)
+}
+
 // The pools follow a limit for all memory: they shrink when it does, the picture stays whole, and they grow again.
 @(test)
 pictures_give_way_when_memory_is_short :: proc(t: ^testing.T) {

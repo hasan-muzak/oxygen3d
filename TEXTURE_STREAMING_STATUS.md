@@ -17,13 +17,13 @@ Branch `texture-streaming-2`, from `main`, where `texture-streaming` has arrived
 | Runtime virtual texture for the terrain | Not begun |
 | One budget for all memory of the GPU | Done for what is streamed; going over because of everything else is reported, not prevented |
 | Fetching ahead of a moving camera | Done |
-| Nodes for materials (residency, mip bias, runtime textures) | Not begun; `Picture` and `Ground` nodes read pages without any change to materials |
+| Nodes for materials | Done: `Picture_State` (residency), `Coarser_Look` (mip bias), `World_UV`; `Picture` and `Pictures` with a name are parameters. Not begun: runtime textures |
 | F6: statistics and views | Done |
 | Benchmarks | Done at 1080p for 64 sets of 4096 x 4096: standing, flying, jumping, little memory. Not begun: 8K sets, large terrain, 1440p and 4K, against whole textures of that size |
 
 ## Checked
 
-- 143 tests pass. Since the first part: ground in pages against whole pictures, sharing of memory, pools that shrink and grow,
+- 144 tests pass. Since the first part: ground in pages against whole pictures, sharing of memory, pools that shrink and grow,
   looking ahead, trees against whole pictures, trees with little memory and with files that end too soon, the views and their panel.
 - 118 tests passed after the first part. New ones then: compression, places of pages, the table against a slow second opinion under 1500 random frames,
   no place filled while a frame may still read it, a full cache at rest, cooking, damaged and short files, pages against
