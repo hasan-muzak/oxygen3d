@@ -15,8 +15,8 @@ struct Cascade {
 
 // Must match Shadow_Constants in engine/render/shadows.odin.
 struct Shadows {
-    Cascade cascades[MAX_CASCADES];
-    int4    count;    // x: cascades, y: the one that looks for far blockers, z: texels across a map, w: 1 when there are any
+    Cascade cascades[MAX_CASCADES + 1];  // after the last one, that of the things that move, if there are any
+    int4    count;    // x: cascades, y: the one that looks for far blockers, z: texels across a map, w: 1 when there are any, 2 with that of the things
     float4  filter;   // x: tangent of the sun's angular radius, y: distance where blockers count as far (m),
                       // z: samples of the search, w: samples of the filter
     float4  contact;  // x: steps on the screen, y: length at 1 m distance (m)

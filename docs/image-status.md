@@ -7,6 +7,8 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | Part                                   | Implemented | Compiled | Tested | Seen | Measured | Remarks |
 |----------------------------------------|-----|-----|-----|-----|-----|---------|
 | Motion of camera, clouds, plants       | yes | yes | yes | yes | part | Not timed with plants |
+| Movement of stiff, skinned, waving and rebuilt things | yes | yes | yes | yes | yes | Compared pixel by pixel with where each point was; things that appear or jump keep no history |
+| Shadows of things that move            | yes | yes | yes | yes | yes | One map of 120 x 120 m, drawn every frame |
 | Histories, cuts, jitter, disocclusion  | yes | yes | yes | yes | yes | Trust by depth lowers the weight of the history |
 | Own temporal filter with upscaling     | yes | yes | yes | yes | yes | |
 | MetalFX Temporal                       | yes | yes | yes | yes | yes | With HDR colour, depth, motion, jitter, a mask, restart, and a resolution that changes; exposure is in the colour |
@@ -39,7 +41,7 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 |-------------------------------|-----|
 | SMAA                          | Needs two lookup textures; FXAA covers the mode without a history |
 | Local and planar reflection probes | Nothing in the engine would use them: no interiors, mirrors or water |
-| Motion of rigid and skinned objects, masks for transparent things | The engine has neither |
+| Masks for transparent things | The engine has none besides rain and clouds |
 | Local exposure and lens effects on rain | Rain is drawn after them |
 
 ## Blocked

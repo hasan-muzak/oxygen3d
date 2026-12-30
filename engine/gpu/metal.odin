@@ -310,6 +310,44 @@ read_texture :: proc(t: Texture, out: []byte, bytes_per_pixel: int) {
 	(^MTL.Texture)(t.native)->getBytes(raw_data(out), NS.UInteger(t.desc.width * bytes_per_pixel), region, 0)
 }
 
+// The content of any texture or buffer as the last submitted frame left it. Waits for the GPU, so it is for tests and tools
+// and not for a running game. Allocated with the context's allocator.
+fetch_texture :: proc(t: Texture, bytes_per_pixel: int) -> []byte {
+	row := mem.align_forward_int(t.desc.width * bytes_per_pixel, 256)
+	copied := fetch(row * t.desc.height, proc(e: ^MTL.BlitCommandEncoder, to: ^MTL.Buffer, data: rawptr) {
+		k := (^struct { t: Texture, row: int })(data)
+		e->copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toBuffer_destinationOffset_destinationBytesPerRow_destinationBytesPerImage(
+			(^MTL.Texture)(k.t.native), 0, 0, {}, {NS.UInteger(k.t.desc.width), NS.UInteger(k.t.desc.height), 1}, to, 0, NS.UInteger(k.row), NS.UInteger(k.row * k.t.desc.height))
+	}, &struct { t: Texture, row: int }{t, row})
+	out := make([]byte, t.desc.width * t.desc.height * bytes_per_pixel)
+	for y in 0 ..< t.desc.height do copy(out[y * t.desc.width * bytes_per_pixel:][:t.desc.width * bytes_per_pixel], copied[y * row:])
+	delete(copied)
+	return out
+}
+
+fetch_buffer :: proc(b: Buffer, size: int) -> []byte {
+	b := b
+	return fetch(min(size, b.size), proc(e: ^MTL.BlitCommandEncoder, to: ^MTL.Buffer, data: rawptr) {
+		e->copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size((^MTL.Buffer)((^Buffer)(data).native), 0, to, 0, to->length())
+	}, &b)
+}
+
+@(private)
+fetch :: proc(size: int, record: proc(e: ^MTL.BlitCommandEncoder, to: ^MTL.Buffer, data: rawptr), data: rawptr) -> []byte {
+	NS.scoped_autoreleasepool()
+	to := ctx.device->newBufferWithLength(NS.UInteger(size), {})
+	defer to->release()
+	cmd := ctx.queue->commandBuffer()
+	e := cmd->blitCommandEncoder()
+	record(e, to, data)
+	e->endEncoding()
+	cmd->commit()
+	cmd->waitUntilCompleted()
+	out := make([]byte, size)
+	mem.copy(raw_data(out), raw_data(to->contentsAsSlice([]byte)), size)
+	return out
+}
+
 // ---------------------------------------------------------------- pipelines
 
 @(private)
@@ -690,6 +728,12 @@ draw_indexed_u16 :: proc(p: Render_Pipeline, b: Bindings, indices: Buffer, count
 	bind_render(p, b)
 	count_draw(count / 3 * instances)
 	ctx.render->drawIndexedPrimitives(.Triangle, NS.UInteger(count), .UInt16, (^MTL.Buffer)(indices.native), NS.UInteger(first * size_of(u16)), NS.UInteger(instances))
+}
+
+draw_indexed_u32 :: proc(p: Render_Pipeline, b: Bindings, indices: Buffer, count, instances: int) {
+	bind_render(p, b)
+	count_draw(count / 3 * instances)
+	ctx.render->drawIndexedPrimitives(.Triangle, NS.UInteger(count), .UInt32, (^MTL.Buffer)(indices.native), 0, NS.UInteger(instances))
 }
 
 // What the GPU writes for each draw of draw_indirect.

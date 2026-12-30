@@ -14,6 +14,11 @@ Anti_Aliasing :: enum {
 @(private)
 MOTION :: gpu.Format.RG16F
 
+// What a thing writes about its own movement: that in xy, how far away it was in z (0 if it did not move), and 1 in w
+// when it was not there or somewhere else entirely.
+@(private)
+MOVED :: gpu.Format.RGBA16F
+
 // What the camera saw last, and what may be kept of it. Every renderer has its own, so two views
 // never share a history.
 Past :: struct {
@@ -36,7 +41,7 @@ view_is_cut :: proc "contextless" (p: Past, c: Camera, above: f64) -> bool {
 // Whether things that move by themselves write how.
 @(private)
 with_moving :: proc(s: Settings) -> bool {
-	return s.scatter && s.weather && with_history(s)
+	return (s.scatter && s.weather || with_things(s)) && with_history(s)
 }
 
 // Whether pictures are put together from several frames, by whatever filter.
@@ -84,7 +89,7 @@ temporal_init :: proc(t: ^Temporal, s: Settings) -> bool {
 @(private)
 temporal_resize :: proc(t: ^Temporal, w, h: int) {
 	fit(&t.motion, "motion", w, h, MOTION)
-	if t.moving do fit(&t.moved, "motion", w, h, MOTION, {.Sampled, .Target})
+	if t.moving do fit(&t.moved, "motion", w, h, MOVED, {.Sampled, .Target})
 	fit(&t.doubt, "motion", w, h, .R8)
 }
 

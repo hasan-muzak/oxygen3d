@@ -1,0 +1,383 @@
+package render
+
+import "../gpu"
+import "../profile"
+import "core:math"
+import "core:math/linalg"
+import "core:slice"
+
+// Things that move by themselves: machines, animals, flags, doors. The app owns them and changes them between frames;
+// the renderer remembers what they looked like in the last frame, so that every filter over time can follow them.
+//
+// Any number of bodies share one mesh and are drawn at once. What moves a vertex may be the place of the body,
+// bones, a wave that runs through the model, or new vertices for the mesh; all of them write their movement.
+
+// Must match Thing_Vertex in shaders/things_common.slang.
+Thing_Vertex :: struct {
+	place:   [3]f32,
+	normal:  [2]i16, // on an octahedron; see pack_normal
+	joints:  [4]u8,
+	weights: [4]u8, // add up to 255; all zero for a mesh without bones
+}
+
+@(private)
+MESH_COPIES :: gpu.FRAMES_IN_FLIGHT + 2 // each frame on its way may read the newest shape and the one before it
+
+Mesh :: struct {
+	vertices: [MESH_COPIES]gpu.Buffer, // only the first, unless the shape changes
+	indices:  gpu.Buffer,
+	count:    int, // of indices
+	points:   int, // of vertices
+	center:   [3]f32, // of a ball around all of it
+	radius:   f32,
+	joints:   [][4]f32, // a ball around what each bone moves
+	now:      int, // which copy is drawn
+	before:   int, // which one was drawn in the last frame
+	changed:  bool, // since the last frame
+	replaced: bool, // by something that has nothing to do with it
+}
+
+// From the rest pose of the model to where a bone puts it. The last row is always 0, 0, 0, 1 and left out.
+Bone :: [3][4]f32
+
+Wave :: struct {
+	along: [3]f64, // the way it runs, in radians per metre of the model
+	push:  [3]f64, // how far it moves a point at most, in metres of the model
+	speed: f64,    // radians per second
+}
+
+Body :: struct {
+	mesh:      int, // number in Things.meshes
+	place:     [3]f64, // planet-centred, metres
+	turn:      quaternion256,
+	size:      f64,
+	color:     [3]f32, // of the light it sends back, linear
+	roughness: f32,
+	metal:     bool,
+	hidden:    bool,
+	no_shadow: bool,
+	pose:      []Bone, // owned by the app; empty for a stiff thing
+	wave:      Wave,
+	// Set this when it is somewhere else or in another pose without having moved there. The renderer clears it.
+	jumped:    bool,
+
+	past:      Past_Body, // kept by the renderer
+}
+
+Past_Body :: struct {
+	known: bool,
+	mesh:  int,
+	place: [3]f64,
+	turn:  quaternion256,
+	size:  f64,
+	wave:  f64,
+	pose:  [dynamic]Bone,
+}
+
+// Must be made with make_things and be destroyed after the renderer that shows it.
+Things :: struct {
+	meshes: [dynamic]Mesh,
+	bodies: [dynamic]Body, // add, change and remove at will between frames; removing goes through remove_body
+}
+
+// Must match Body in shaders/things_common.slang.
+@(private)
+Body_Constants :: struct {
+	now, before:       [3][4]f32,
+	color, wave, push: [4]f32,
+	info:              [4]u32,
+}
+
+@(private)
+MAX_DRAWN :: 16_384 // bodies in one view; they come from the upload ring
+
+// Things farther away than this cast no shadow, metres.
+@(private)
+THING_SHADOWS :: 60.0
+
+// What one view shows of them: bodies with the same mesh lie together.
+@(private)
+Thing_List :: struct {
+	bodies: gpu.Buffer_Slice,
+	runs:   [dynamic; 256][3]int, // mesh, first body, number of them
+}
+
+@(private)
+Things_Draw :: struct {
+	solid, shadow: gpu.Render_Pipeline,
+	view, sun:     Thing_List, // of this frame
+	bones:         gpu.Buffer_Slice,
+	cascade:       Cascade, // the shadow map of the things
+	shown, casting: int,
+}
+
+pack_normal :: proc "contextless" (normal: [3]f32) -> [2]i16 {
+	n := normal / (abs(normal.x) + abs(normal.y) + abs(normal.z))
+	p := n.xy
+	if n.z < 0 do p = {(1 - abs(n.y)) * (n.x >= 0 ? 1 : -1), (1 - abs(n.x)) * (n.y >= 0 ? 1 : -1)}
+	return {i16(math.round(p.x * 32767)), i16(math.round(p.y * 32767))}
+}
+
+// ---------------------------------------------------------------- meshes
+
+// `changing` for a mesh that gets new vertices through change_mesh. Returns its number.
+add_mesh :: proc(t: ^Things, vertices: []Thing_Vertex, indices: []u32, changing := false) -> int {
+	m := Mesh{count = len(indices), points = len(vertices)}
+	for i in 0 ..< (changing ? MESH_COPIES : 1) {
+		m.vertices[i] = gpu.create_buffer("things", len(vertices) * size_of(Thing_Vertex), true)
+		copy(([^]Thing_Vertex)(m.vertices[i].mapped)[:len(vertices)], vertices)
+	}
+	m.indices = gpu.create_buffer("things", len(indices) * 4, true)
+	copy(([^]u32)(m.indices.mapped)[:len(indices)], indices)
+	mesh_bounds(&m, vertices)
+	append(&t.meshes, m)
+	return len(t.meshes) - 1
+}
+
+@(private)
+mesh_bounds :: proc(m: ^Mesh, vertices: []Thing_Vertex) {
+	ball :: proc(vertices: []Thing_Vertex, joint: int) -> [4]f32 {
+		low, high: [3]f32 = 1e30, -1e30
+		belongs :: proc(v: Thing_Vertex, joint: int) -> bool {
+			if joint < 0 do return true
+			for j, i in v.joints do if int(j) == joint && v.weights[i] > 0 do return true
+			return false
+		}
+		for v in vertices do if belongs(v, joint) do low, high = linalg.min(low, v.place), linalg.max(high, v.place)
+		if low.x > high.x do return {0, 0, 0, -1}
+		c, r := (low + high) / 2, f32(0)
+		for v in vertices do if belongs(v, joint) do r = max(r, linalg.length(v.place - c))
+		return {c.x, c.y, c.z, r}
+	}
+	whole := ball(vertices, -1)
+	m.center, m.radius = whole.xyz, max(whole.w, 0)
+	count := 0
+	for v in vertices do for j, i in v.joints do if v.weights[i] > 0 do count = max(count, int(j) + 1)
+	delete(m.joints)
+	m.joints = make([][4]f32, count)
+	for &j, i in m.joints do j = ball(vertices, i)
+}
+
+// New vertices for a mesh made with `changing`, at most once per frame. They have to be the same points as before, so
+// that their movement can be known; `another` says that they are not.
+change_mesh :: proc(t: ^Things, mesh: int, vertices: []Thing_Vertex, another := false) {
+	m := &t.meshes[mesh]
+	assert(len(vertices) == m.points && m.vertices[1].native != nil)
+	if !m.changed do m.now = (m.now + 1) % MESH_COPIES
+	m.changed = true
+	m.replaced ||= another
+	copy(([^]Thing_Vertex)(m.vertices[m.now].mapped)[:len(vertices)], vertices)
+	mesh_bounds(m, vertices)
+}
+
+remove_body :: proc(t: ^Things, body: int) {
+	delete(t.bodies[body].past.pose)
+	unordered_remove(&t.bodies, body)
+}
+
+destroy_things :: proc(t: ^Things) {
+	for &m in t.meshes {
+		for &b in m.vertices do gpu.destroy_buffer(&b)
+		gpu.destroy_buffer(&m.indices)
+		delete(m.joints)
+	}
+	for &b in t.bodies do delete(b.past.pose)
+	delete(t.meshes)
+	delete(t.bodies)
+	t^ = {}
+}
+
+// A new body that stands still.
+make_body :: proc(mesh: int, place: [3]f64, color: [3]f32 = 0.5, roughness: f32 = 0.7) -> Body {
+	return {mesh = mesh, place = place, turn = 1, size = 1, color = color, roughness = roughness}
+}
+
+// ---------------------------------------------------------------- drawing
+
+@(private)
+with_things :: proc(s: Settings) -> bool {
+	return s.things != nil
+}
+
+@(private)
+things_init :: proc(d: ^Things_Draw, s: Settings) -> bool {
+	if s.shadows {
+		d.shadow = gpu.create_render_pipeline({
+			shader = "things_shadow", vertex = "vertex_main", depth = .D32F, depth_write = true, depth_clamp = true,
+		}) or_return
+	}
+	return things_pipelines(d, s)
+}
+
+@(private)
+things_pipelines :: proc(d: ^Things_Draw, s: Settings) -> bool {
+	gpu.destroy_render_pipeline(&d.solid)
+	targets := [2]gpu.Format{GBUFFER_NORMALS, MOVED}
+	moving := with_moving(s)
+	d.solid = gpu.create_render_pipeline({
+		shader = moving ? "things_moving" : "things", vertex = "vertex_main", fragment = "fragment_main",
+		color = GBUFFER_COLORS, more_colors = targets[:moving ? 2 : 1], depth = .D32F, depth_write = true,
+	}) or_return
+	return true
+}
+
+@(private)
+things_destroy :: proc(d: ^Things_Draw) {
+	gpu.destroy_render_pipeline(&d.solid)
+	gpu.destroy_render_pipeline(&d.shadow)
+	d^ = {}
+}
+
+// A ball around a body, as it is now.
+body_bounds :: proc(t: ^Things, b: ^Body) -> (center: [3]f64, radius: f64) {
+	m := &t.meshes[b.mesh]
+	c, r := linalg.array_cast(m.center, f64), f64(m.radius)
+	if len(b.pose) > 0 && len(m.joints) > 0 {
+		// Every point lies between where its bones put it, so it stays in the box around their balls.
+		low, high: [3]f64 = 1e30, -1e30
+		for j, i in m.joints {
+			if j.w < 0 || i >= len(b.pose) do continue
+			rows := &b.pose[i]
+			at := [3]f64{}
+			grow := 0.0
+			for k in 0 ..< 3 {
+				at[k] = f64(linalg.dot(rows[k].xyz, j.xyz) + rows[k].w)
+				grow = max(grow, f64(linalg.length(rows[k].xyz)))
+			}
+			// A row of a turn has the length 1; more than that is stretched, at most by the root of 3.
+			reach := f64(j.w) * (grow < 1.001 ? 1 : grow * 1.7320508)
+			low, high = linalg.min(low, at - reach), linalg.max(high, at + reach)
+		}
+		if low.x <= high.x do c, r = (low + high) / 2, linalg.length(high - low) / 2
+	}
+	r += linalg.length(b.wave.push)
+	return b.place + linalg.quaternion_mul_vector3(b.turn, c * b.size), r * b.size
+}
+
+@(private)
+to_world :: proc(turn: quaternion256, size: f64, place: [3]f64) -> (rows: [3][4]f32) {
+	m := linalg.matrix3_from_quaternion(turn)
+	for i in 0 ..< 3 do rows[i] = {f32(m[i, 0] * size), f32(m[i, 1] * size), f32(m[i, 2] * size), f32(place[i])}
+	return
+}
+
+@(private)
+wave_at :: proc(w: Wave, seconds: f64) -> f64 {
+	return wrap(w.speed * seconds, 2 * math.PI)
+}
+
+// Chooses what the camera and the sun see. Once per frame, after shadows_plan.
+@(private)
+things_prepare :: proc(r: ^Renderer, planes: [5][3]f64, camera, eye_before: [3]f64, sun: [3]f64, with_shadows: bool) {
+	d, t := &r.things, r.settings.things
+	profile.zone("things")
+	Seen :: struct { mesh, body: int }
+	seen := make([dynamic]Seen, context.temp_allocator)
+	casting := make([dynamic]Seen, context.temp_allocator)
+	d.cascade = place_cascade(camera, sun, THING_SHADOWS)
+	towards, behind := cascade_depth(d.cascade.radius)
+	for &b, i in t.bodies {
+		if b.hidden || b.mesh < 0 || b.mesh >= len(t.meshes) || b.size <= 0 do continue
+		center, radius := body_bounds(t, &b)
+		at := center - camera
+		inside := true
+		for plane in planes do if linalg.dot(plane, at) < -radius do inside = false
+		if inside do append(&seen, Seen{b.mesh, i})
+		if with_shadows && !b.no_shadow {
+			q := center - d.cascade.center
+			x, y, z := linalg.dot(q, d.cascade.right), linalg.dot(q, d.cascade.up), linalg.dot(q, sun)
+			if abs(x) < d.cascade.radius + radius && abs(y) < d.cascade.radius + radius && z < towards && z > -behind do append(&casting, Seen{b.mesh, i})
+		}
+	}
+	if len(seen) > MAX_DRAWN do resize(&seen, MAX_DRAWN)
+	if len(casting) > MAX_DRAWN do resize(&casting, MAX_DRAWN)
+	d.shown, d.casting = len(seen), len(casting)
+	profile.counter("things", f64(d.shown))
+	bones := make([dynamic]Bone, context.temp_allocator)
+	append(&bones, Bone{})
+
+	fill :: proc(r: ^Renderer, list: ^Thing_List, chosen: []Seen, bones: ^[dynamic]Bone, camera, eye_before: [3]f64) {
+		clear(&list.runs)
+		if len(chosen) == 0 do return
+		t := r.settings.things
+		slice.sort_by(chosen, proc(a, b: Seen) -> bool { return a.mesh != b.mesh ? a.mesh < b.mesh : a.body < b.body })
+		out := make([]Body_Constants, len(chosen), context.temp_allocator)
+		for c, i in chosen {
+			b, m := &t.bodies[c.body], &t.meshes[c.mesh]
+			if n := len(list.runs); n > 0 && list.runs[n - 1][0] == c.mesh do list.runs[n - 1][2] += 1
+			else if n < cap(list.runs) do append(&list.runs, [3]int{c.mesh, i, 1})
+			else do break
+			p := &b.past
+			d := b.place - p.place
+			// Nothing that shows how it moved goes this far in one frame.
+			fresh := !p.known || b.jumped || m.replaced || p.mesh != b.mesh || len(p.pose) != len(b.pose) || linalg.dot(d, d) > 100 * 100
+			k := &out[i]
+			k.now = to_world(b.turn, b.size, b.place - camera)
+			k.before = fresh ? to_world(b.turn, b.size, b.place - eye_before) : to_world(p.turn, p.size, p.place - eye_before)
+			k.color = {b.color.r, b.color.g, b.color.b, b.roughness}
+			wave := wave_at(b.wave, r.seconds)
+			k.wave = vec4(b.wave.along, wave)
+			k.push = vec4(b.wave.push, fresh ? wave : p.wave)
+			k.info.w = (b.metal ? 2 : 0) | (fresh ? 256 : 0)
+			if len(b.pose) > 0 && len(b.pose) >= len(m.joints) {
+				k.info.x, k.info.z = u32(len(bones)), 1
+				append(bones, ..b.pose)
+				k.info.y = k.info.x
+				if !fresh {
+					k.info.y = u32(len(bones))
+					append(bones, ..p.pose[:])
+				}
+			}
+		}
+		list.bodies = gpu.upload_slice(out)
+	}
+	fill(r, &d.view, seen[:], &bones, camera, eye_before)
+	fill(r, &d.sun, casting[:], &bones, camera, eye_before)
+	d.bones = gpu.upload_slice(bones[:])
+}
+
+// What they look like now is what they will have looked like in the next frame.
+@(private)
+things_remember :: proc(r: ^Renderer) {
+	t := r.settings.things
+	for &b in t.bodies {
+		p := &b.past
+		known := !b.hidden && b.size > 0
+		p.known, p.mesh, p.place, p.turn, p.size, p.wave = known, b.mesh, b.place, b.turn, b.size, wave_at(b.wave, r.seconds)
+		resize(&p.pose, len(b.pose))
+		copy(p.pose[:], b.pose)
+		b.jumped = false
+	}
+	for &m in t.meshes do m.before, m.changed, m.replaced = m.now, false, false
+}
+
+// `view` is the matrix of a shadow map, or nothing for the picture.
+@(private)
+things_draw :: proc(r: ^Renderer, list: ^Thing_List, p: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, view: gpu.Buffer_Slice, moving: bool) {
+	t := r.settings.things
+	for run in list.runs {
+		m := &t.meshes[run[0]]
+		buffers: [dynamic; 6]gpu.Buffer_Slice
+		append(&buffers, frame)
+		if view.buffer.native != nil do append(&buffers, view)
+		append(&buffers, gpu.Buffer_Slice{buffer = m.vertices[m.now]})
+		if moving do append(&buffers, gpu.Buffer_Slice{buffer = m.vertices[m.before]})
+		bodies := list.bodies
+		bodies.offset += run[1] * size_of(Body_Constants)
+		append(&buffers, r.things.bones, bodies)
+		gpu.draw_indexed_u32(p, {buffers = buffers[:]}, m.indices, m.count, run[2])
+	}
+}
+
+// Their shadows, in the last layer of the maps. Drawn in every frame, since they move; the maps of what stands still
+// can then be kept.
+@(private)
+things_draw_shadows :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, camera: [3]f64) {
+	d, s := &r.things, &r.shadows
+	d.cascade.drawn = d.casting > 0
+	if d.casting == 0 do return
+	view := shadow_view(cascade_constants(&d.cascade, camera, s.quality.shadow_size))
+	gpu.begin_render("thing shadows", {}, s.maps, layer = len(s.cascades))
+	things_draw(r, &d.sun, d.shadow, frame, gpu.upload(&view), false)
+	gpu.end_render()
+}

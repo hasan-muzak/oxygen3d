@@ -50,6 +50,8 @@ Texture2DArray<float4>  weather_map;
 Texture3D<float>        detail;
 Texture3D<float4>       fog;
 Texture2D<float4>       last_picture;
+Texture2D<float2>       motion;  // see motion.slang
+Texture2D<float>        doubt;
 #endif
 #if OCCLUSION || WEATHER
 Texture2D<float>        pyramid;  // see occlusion.slang
@@ -193,10 +195,10 @@ float4 mirrored(float3 world, float distance, float3 n, float3 r) {
         if (hit.z > 0) {
             float2 at = hit.xy;
             float  z = depth.Load(int3(int2(at * float2(frame.size.xy)), 0));
-            float3 q = view_ray(frame, at) * (frame.view.y / max(z, 1e-12));
-            float4 before = mul(frame.previous_view_proj, float4(q + frame.camera_step.xyz, 1));
-            float2 uv = before.xy / before.w * float2(0.5, -0.5) + 0.5;
-            if (z > 0 && before.w > 0 && all(uv > 0) && all(uv < 1)) {
+            // Whatever moved it there, the last picture shows it where it was.
+            int3   there = int3(int2(at * float2(frame.size.xy)), 0);
+            float2 uv = at + motion.Load(there);
+            if (z > 0 && doubt.Load(there) < 0.9 && all(uv > 0) && all(uv < 1)) {
                 float3 c = last_picture.SampleLevel(linear_clamp, uv, 0).rgb;
                 if (weather.fog.w > 1) c = expand(c);
                 float2 edge = saturate((0.5 - abs(uv - 0.5)) * 12), edge2 = saturate((0.5 - abs(at - 0.5)) * 12);

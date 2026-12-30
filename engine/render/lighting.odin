@@ -136,6 +136,8 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 		if t := &r.temporal; t.motion.native != nil do last = own_filter(r.settings) ? t.resolved[t.current] : r.upscaling.large
 		if last.native == nil do last = l.colors
 		append(&textures, c.history[c.current][0], c.history[c.current][1], w.map_, c.detail, r.fog.sum, last)
+		if t := &r.temporal; t.motion.native != nil do append(&textures, t.motion, t.doubt)
+		else do append(&textures, l.colors, l.colors)
 		samplers_of_light = samplers[:2]
 	}
 	if with_pyramid(r.settings) do append(&textures, r.occlusion.pyramid)

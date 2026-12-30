@@ -57,7 +57,7 @@ struct Varyings {
     float3 normal   : TEXCOORD5;
     float  sky      : TEXCOORD6;  // share of the sky that the plants around leave free
 #if MOVING
-    float2 moved    : TEXCOORD7;
+    float3 moved    : TEXCOORD7;
 #endif
 #endif
 };
@@ -101,7 +101,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     // Only its own movement; the motion pass adds that of the camera.
     float3 old = still + sway(s, o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind_before);
     float4 a = mul(frame.previous_view_proj, float4(old + frame.camera_step.xyz, 1)), b = mul(frame.previous_view_proj, float4(world + frame.camera_step.xyz, 1));
-    r.moved = min(a.w, b.w) > 0.05 ? (a.xy / a.w - b.xy / b.w) * float2(0.5, -0.5) : float2(0);
+    r.moved = min(a.w, b.w) > 0.05 ? float3((a.xy / a.w - b.xy / b.w) * float2(0.5, -0.5), min(a.w, 60000)) : float3(0);
 #endif
 #endif
     return r;
@@ -143,7 +143,7 @@ float3 bend_normal(float3 n, float3 dx, float3 dy, float2 ux, float2 uy, float2 
 struct Target {
     GBuffer surface;
 #if MOVING
-    float2 moved : SV_Target2;  // before minus now, as in motion.slang
+    float4 moved : SV_Target2;  // see motion.slang
 #endif
 };
 
@@ -181,7 +181,7 @@ Target fragment_main(Varyings i) {
     Target o;
     o.surface = pack_surface(s);
 #if MOVING
-    o.moved = i.moved;
+    o.moved = float4(i.moved, 0);
 #endif
     return o;
 }

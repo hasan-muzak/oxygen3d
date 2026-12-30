@@ -110,7 +110,7 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 @(private)
 terrain_pipelines :: proc(t: ^Terrain, settings: Settings) -> bool {
 	gpu.destroy_render_pipeline(&t.pipeline)
-	targets := [2]gpu.Format{GBUFFER_NORMALS, MOTION}
+	targets := [2]gpu.Format{GBUFFER_NORMALS, MOVED}
 	moving := with_moving(settings)
 	t.pipeline = gpu.create_render_pipeline({
 		shader      = settings.material != nil ? "terrain_layers" : "terrain",

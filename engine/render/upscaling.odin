@@ -84,6 +84,7 @@ set_sharpness :: proc(r: ^Renderer, aa: Anti_Aliasing, upscaler: string, scale: 
 	if with_moving(before) != with_moving(wanted) {
 		if wanted.terrain do terrain_pipelines(&r.terrain, wanted) or_return
 		if wanted.scatter do scatter_pipelines(&r.scatter, wanted) or_return
+		if with_things(wanted) do things_pipelines(&r.things, wanted) or_return
 	}
 	return true
 }

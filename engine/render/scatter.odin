@@ -125,7 +125,7 @@ scatter_pipelines :: proc(s: ^Scatter, settings: Settings) -> bool {
 		color = GBUFFER_COLORS, more_colors = {GBUFFER_NORMALS}, depth = .D32F, depth_write = true,
 	}
 	moving := with_moving(settings)
-	if moving do desc.more_colors, desc.untouched = {GBUFFER_NORMALS, MOTION}, 1
+	if moving do desc.more_colors, desc.untouched = {GBUFFER_NORMALS, MOVED}, 1
 	s.holes = gpu.create_render_pipeline(desc) or_return
 	desc.shader = moving ? "scatter_moving" : "scatter"
 	desc.untouched = 0

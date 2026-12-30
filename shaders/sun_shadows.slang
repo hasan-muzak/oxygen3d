@@ -163,10 +163,20 @@ void find_sun(uint3 id : SV_DispatchThreadID) {
     float3 normal = leaf ? bumpy : flat_normal(p, world);
     float  noise = pixel_noise(float2(p), frame.size.z), turn = frac(noise * 7.13 + 0.37);
     int    first = choose_cascade(shadows, world, noise);
+    float  size = shadows.filter.x, split = shadows.filter.y;
+    // Things that move have a map of their own.
+    int    things = shadows.count.x;
+    if (shadows.count.w > 1 && cascade_edge(shadows.cascades[things], world) < 0.97) {
+        // As wide as the shadow of something 60 m up; a wider search would miss small things.
+        float  widest = min(20 * shadows.cascades[things].info.x, 60 * size);
+        float2 blockers = find_blockers(things, world, normal, leaf, widest, 0, 1e9, int(shadows.filter.z), turn);
+        float  radius = blockers.y > 0 ? min(blockers.x * size, widest) : 0;
+        clear *= filter_shadow(things, world, normal, leaf, radius, 1e9, int(shadows.filter.w), turn);
+        if (clear < 0.002) { output[id.xy] = 0; return; }
+    }
     if (first < 0) { output[id.xy] = clear; return; }
 
     int   last = shadows.count.x - 1, coarse = max(first, shadows.count.y);
-    float size = shadows.filter.x, split = shadows.filter.y;
     bool  one = first >= coarse; // the finest map here is already a coarse one
     int   search = int(shadows.filter.z), samples = int(shadows.filter.w);
     float lit = 1;

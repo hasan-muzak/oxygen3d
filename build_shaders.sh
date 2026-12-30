@@ -31,6 +31,10 @@ compile scatter scatter_holes -DHOLES=1 -DSHADOW=0 -DMOVING=0
 compile scatter scatter_shadow -DHOLES=1 -DSHADOW=1 -DMOVING=0
 compile scatter scatter -DHOLES=0 -DSHADOW=0 -DMOVING=0
 compile scatter scatter_moving -DHOLES=0 -DSHADOW=0 -DMOVING=1
+# Things that move by themselves.
+compile things things -DSHADOW=0 -DMOVING=0
+compile things things_moving -DSHADOW=0 -DMOVING=1
+compile things things_shadow -DSHADOW=1 -DMOVING=0
 # Air, sky and light.
 compile atmosphere_tables atmosphere_tables
 for weather in "" _weather; do

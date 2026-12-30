@@ -51,6 +51,7 @@ Options :: struct {
 	no_material:   bool   `usage:"Plain colours instead of ground textures."`,
 	models:        string `usage:"What stands on the ground (default assets/models/forest.json)."`,
 	no_models:     bool   `usage:"Nothing on the ground: no trees, no stones."`,
+	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	environment:   string `usage:"File with date, place, sun, air, exposure and shadows, as saved in the F5 panel."`,
 	date:          string `usage:"Date as year-month-day, such as 2026-06-21."`,
 	time:          string `usage:"Local time, such as 18:45."`,
@@ -312,7 +313,7 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera) 
 	_ = sdl3.SetWindowTitle(window, fmt.ctprint(message))
 }
 
-run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
+run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 	ground := render.make_ground(r.settings)
 	camera := make_camera(o, &ground)
 	target := gpu.create_texture({
@@ -360,6 +361,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 			view = camera_basis(&camera)
 		}
 		environment.advance(&r.env.clock, 1.0 / 60)
+		if o.things > 0 do movers_step(movers, f64(i) / 60)
 		if o.strike > 0 && i == 10 do render.strike_lightning(r, camera.position + camera.heading * o.strike)
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
@@ -411,7 +413,7 @@ save_trace :: proc(panel: ^overlay.Overlay) {
 	overlay.set_message(panel, profile.write_trace(name) ? fmt.tprintf("saved %s", name) : "could not save the trace")
 }
 
-run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
+run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers) {
 	settings := r.settings
 	surface := render.make_ground(settings)
 	camera := make_camera(o, &surface)
@@ -507,6 +509,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		action: overlay.Action
 		if output, ok := gpu.acquire_surface(); ok {
 			environment.advance(&r.env.clock, dt)
+			if o.things > 0 do movers_step(movers, r.seconds + dt)
 			render.render(r, camera_basis(&camera), output, dt)
 			action = overlay.draw(panel, r, output, {
 				{"terrain", &settings.terrain},
@@ -646,7 +649,13 @@ main :: proc() {
 		} else do fmt.eprintfln("%s; run tools/models.py for trees and stones", problem)
 	}
 	start := render.make_ground(settings)
-	env, anchor := make_environment(o, make_camera(o, &start).position)
+	first := make_camera(o, &start)
+	movers: Movers
+	if o.things > 0 {
+		movers_start(&movers, o.things, &first, &start, settings.terrain)
+		settings.things = &movers.things
+	}
+	env, anchor := make_environment(o, first.position)
 	if !render.init(r, settings, env, anchor) do os.exit(1)
 	if o.picture != "" && os.exists(o.picture) {
 		file := render.Picture_File{tone = r.tone, picture = r.picture}
@@ -672,9 +681,9 @@ main :: proc() {
 	}
 	r.debug, r.debug_layer = o.show, o.show_layer
 	if headless {
-		if !run_headless(r, o) do os.exit(1)
+		if !run_headless(r, o, &movers) do os.exit(1)
 	} else {
-		run_window(r, o, window)
+		run_window(r, o, window, &movers)
 		sdl3.Quit()
 	}
 }

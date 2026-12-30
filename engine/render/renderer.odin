@@ -21,6 +21,7 @@ Settings :: struct {
 	material:     ^Material, // textures of the ground; nil for plain colours
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
+	things:       ^Things, // what moves by itself; nil for nothing
 	outdoors:     bool,  // sun, sky and air; off shows plain colours before black
 	shadows:      bool,  // of the sun; needs outdoors and the terrain
 	glare:        bool,  // around bright things; needs outdoors
@@ -103,6 +104,7 @@ Renderer :: struct {
 	sky_light:  Sky_Light,
 	shadows:    Shadows,
 	glare:      Glare,
+	things:     Things_Draw,
 	temporal:   Temporal,
 	upscaling:  Upscaling,
 	past:       Past,
@@ -123,6 +125,7 @@ Renderer :: struct {
 	budget:     Budget,
 	resolution: Resolution,
 	scale:      f32, // internal resolution of this frame, relative to the output
+	shift:      [2]f32, // of this frame, in pixels right and down
 	work:       f64, // share of the work that may vary, see budget.odin
 	frame:      u32,
 	camera:     Camera, // of the last frame
@@ -150,6 +153,7 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	if settings.weather do weather_init(&r.weather) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
+	if with_things(settings) do things_init(&r.things, settings) or_return
 	if with_history(settings) do temporal_init(&r.temporal, settings) or_return
 	light_init(r) or_return
 	develop_init(&r.develop) or_return
@@ -164,6 +168,7 @@ destroy :: proc(r: ^Renderer) {
 	weather_destroy(&r.weather)
 	terrain_destroy(&r.terrain)
 	scatter_destroy(&r.scatter)
+	things_destroy(&r.things)
 	temporal_destroy(&r.temporal)
 	upscaling_destroy(&r.upscaling)
 	gpu.destroy_texture(&r.scene)
@@ -321,6 +326,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		shift = jitter(r.frame, gain)
 		clip_shift = {2 * shift.x / f32(r.scene.desc.width), -2 * shift.y / f32(r.scene.desc.height)}
 	}
+	r.shift = shift
 	r.look_scale = 0.5 / ty
 	finer := history ? math.log2(gain) * f32(r.quality.texture_detail) : 0
 	// No sunlight worth a shadow reaches the ground once the sun is well below the horizon.
@@ -374,23 +380,8 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	}
 	frame := gpu.upload(&constants)
 
+	view := planet.View{position = camera.position, ground_height = ground, planes = view_planes(camera, tx, ty)}
 	if r.settings.terrain {
-		rx, ry := camera.right * tx, camera.up * ty
-		view := planet.View {
-			position      = camera.position,
-			ground_height = ground,
-			planes        = {
-				linalg.normalize(linalg.cross(f - rx, camera.up)),
-				linalg.normalize(linalg.cross(camera.up, f + rx)),
-				linalg.normalize(linalg.cross(camera.right, f - ry)),
-				linalg.normalize(linalg.cross(f + ry, camera.right)),
-				f,
-			},
-		}
-		// Make every side plane point at the view axis.
-		for &plane in view.planes {
-			if linalg.dot(plane, f) < 0 do plane = -plane
-		}
 		if m := r.settings.material; m != nil {
 			if m.fresh do gpu.generate_mips(m.colors, m.details)
 			m.fresh = false
@@ -406,6 +397,8 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 			scatter_look(&r.scatter, view.planes, camera.position, r.look_scale)
 		}
 	}
+
+	if with_things(r.settings) do things_prepare(r, view.planes, camera.position, past.eye, sun.direction, with_shadows)
 
 	air, shadows: gpu.Buffer_Slice
 	if r.settings.outdoors {
@@ -424,7 +417,8 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		sky_light_update(&r.sky_light, r, frame, air, sun.direction, above, altitude)
 		if with_shadows do shadows_draw(&r.shadows, r, frame, camera.position)
-		constants_of_shadows := with_shadows ? shadow_constants(&r.shadows, camera.position, sun.angular_radius) : Shadow_Constants{}
+		if with_shadows && with_things(r.settings) do things_draw_shadows(r, frame, camera.position)
+		constants_of_shadows := with_shadows ? shadow_constants(&r.shadows, camera.position, sun.angular_radius, &r.things.cascade) : Shadow_Constants{}
 		shadows = gpu.upload(&constants_of_shadows)
 		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_update(&r.indirect, r, frame, air, shadows, camera.position)
 		else do r.indirect.constants = relief_constants(&r.indirect, camera.position, 0)
@@ -436,16 +430,14 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	targets := [2]gpu.Texture{r.lighting.normals, t.moved}
 	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = targets[:t.moving ? 2 : 1])
 	// What the models hide of the ground need not be drawn.
+	if with_things(r.settings) do things_draw(r, &r.things.view, r.things.solid, frame, {}, t.moving)
 	if r.settings.scatter do scatter_draw(r, frame, holes = true)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, frame, holes = false)
 	gpu.end_render()
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
 	if with_pyramid(r.settings) do occlusion_draw(r, frame)
-	lighting_draw(r, frame, air, shadows)
-	if r.settings.weather && r.debug == .None do lightning_draw(&r.lightning, r, frame, camera.position)
-
-	picture := r.scene
+	// Before the light, because what is mirrored comes from the last picture.
 	if history {
 		buffers: [dynamic; 2]gpu.Buffer_Slice
 		inputs: [dynamic; 7]gpu.Texture
@@ -460,6 +452,12 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		gpu.begin_compute("motion")
 		gpu.dispatch(t.build_motion, {buffers[:], inputs[:], {}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
 		gpu.end_compute()
+	}
+	lighting_draw(r, frame, air, shadows)
+	if r.settings.weather && r.debug == .None do lightning_draw(&r.lightning, r, frame, camera.position)
+
+	picture := r.scene
+	if history {
 		if own_filter(r.settings) {
 			size := gain == r.scale ? output.desc : r.scene.desc
 			picture = temporal_resolve(t, r.scene, r.depth, r.exposure.state, r.sampler, shift, size.width, size.height)
@@ -480,5 +478,21 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		o := (^Over)(data)
 		if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, o.frame, o.air, o.shadows, o.camera, o.moved, o.altitude, o.dt, o.output)
 	}, &over)
+	if with_things(r.settings) do things_remember(r)
 	r.camera = camera
+}
+
+// The four sides of what the camera sees and its near end, pointing inwards.
+@(private)
+view_planes :: proc(camera: Camera, tx, ty: f64) -> [5][3]f64 {
+	f, rx, ry := camera.forward, camera.right * tx, camera.up * ty
+	planes := [5][3]f64 {
+		linalg.normalize(linalg.cross(f - rx, camera.up)),
+		linalg.normalize(linalg.cross(camera.up, f + rx)),
+		linalg.normalize(linalg.cross(camera.right, f - ry)),
+		linalg.normalize(linalg.cross(f + ry, camera.right)),
+		f,
+	}
+	for &plane in planes do if linalg.dot(plane, f) < 0 do plane = -plane
+	return planes
 }

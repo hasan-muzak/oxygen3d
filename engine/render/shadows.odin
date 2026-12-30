@@ -30,7 +30,7 @@ Cascade_Constants :: struct {
 
 @(private)
 Shadow_Constants :: struct {
-	cascades: [MAX_CASCADES]Cascade_Constants,
+	cascades: [MAX_CASCADES + 1]Cascade_Constants, // after the last one in use, that of the things that move
 	count:    [4]i32,
 	filter:   [4]f32,
 	contact:  [4]f32,
@@ -73,7 +73,7 @@ shadows_init :: proc(s: ^Shadows, settings: Settings, q: Quality_Settings) -> bo
 	s.casters = make([]planet.Casters, q.cascades)
 	s.first = q.first_radius
 	s.maps = gpu.create_texture({
-		label = "shadow maps", width = q.shadow_size, height = q.shadow_size, layers = q.cascades, format = .D32F, usage = {.Sampled, .Target},
+		label = "shadow maps", width = q.shadow_size, height = q.shadow_size, layers = q.cascades + (with_things(settings) ? 1 : 0), format = .D32F, usage = {.Sampled, .Target},
 	})
 	s.terrain = gpu.create_render_pipeline({
 		shader = "terrain_shadow", vertex = "vertex_main", depth = .D32F, depth_write = true, depth_clamp = true,
@@ -216,14 +216,7 @@ draw_cascade :: proc(s: ^Shadows, r: ^Renderer, frame: gpu.Buffer_Slice, i: int,
 	c.ground = s.casters[i].signature
 	profile.counter("shadow maps drawn", 1)
 
-	k := cascade_constants(c, camera, s.quality.shadow_size)
-	x, y, z := k.x, k.y, k.z
-	view := matrix[4, 4]f32{
-		 2 * x.x,  2 * x.y,  2 * x.z,  2 * x.w - 1,
-		-2 * y.x, -2 * y.y, -2 * y.z, 1 - 2 * y.w,
-		z.x, z.y, z.z, z.w,
-		0, 0, 0, 1,
-	}
+	view := shadow_view(cascade_constants(c, camera, s.quality.shadow_size))
 	view_slice := gpu.upload(&view)
 	texel := 2 * c.radius / f64(s.quality.shadow_size)
 	models := casts_models(s, r, texel)
@@ -260,8 +253,20 @@ cascade_constants :: proc(c: ^Cascade, camera: [3]f64, size: int) -> Cascade_Con
 	}
 }
 
+// From positions relative to the camera to a map.
 @(private)
-shadow_constants :: proc(s: ^Shadows, camera: [3]f64, angular_radius: f64) -> (k: Shadow_Constants) {
+shadow_view :: proc(k: Cascade_Constants) -> matrix[4, 4]f32 {
+	x, y, z := k.x, k.y, k.z
+	return {
+		 2 * x.x,  2 * x.y,  2 * x.z,  2 * x.w - 1,
+		-2 * y.x, -2 * y.y, -2 * y.z, 1 - 2 * y.w,
+		z.x, z.y, z.z, z.w,
+		0, 0, 0, 1,
+	}
+}
+
+@(private)
+shadow_constants :: proc(s: ^Shadows, camera: [3]f64, angular_radius: f64, things: ^Cascade) -> (k: Shadow_Constants) {
 	if s.maps.native == nil do return
 	coarse := len(s.cascades) - 1
 	#reverse for &c, i in s.cascades {
@@ -270,6 +275,10 @@ shadow_constants :: proc(s: ^Shadows, camera: [3]f64, angular_radius: f64) -> (k
 	}
 	q := s.quality
 	k.count = {i32(len(s.cascades)), i32(coarse), i32(q.shadow_size), 1}
+	if things.drawn {
+		k.cascades[len(s.cascades)] = cascade_constants(things, camera, s.quality.shadow_size)
+		k.count.w = 2
+	}
 	k.filter = {f32(math.tan(angular_radius)), FAR_BLOCKERS, f32(q.shadow_search), f32(q.shadow_filter)}
 	k.contact = {f32(q.contact_steps), 0.03, 0, 0}
 	return
