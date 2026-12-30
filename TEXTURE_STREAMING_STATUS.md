@@ -14,17 +14,18 @@ Branch `texture-streaming-2`, from `main`, where `texture-streaming` has arrived
 | Fewer mips when not everything fits, and more again | Done |
 | Mip streaming of whole textures (trees, stones) | Done, tested with made-up forests; the real models are not in this checkout |
 | Ground layers of the terrain in pages | Done: 20 to 75 MB with what is on its way, depending on the view, instead of 90.4 MB |
-| Runtime virtual texture for the terrain | Not begun |
+| Runtime virtual texture for the terrain | Done as a choice, `--ground-pages`, off by default: faster, but it takes more memory and far ground is softer. Not begun: decals and roads drawn into it, reading it from things that stand on the ground |
 | One budget for all memory of the GPU | Done for what is streamed; going over because of everything else is reported, not prevented |
 | Fetching ahead of a moving camera | Done |
 | Nodes for materials | Done: `Picture_State` (residency), `Coarser_Look` (mip bias), `World_UV`; `Picture` and `Pictures` with a name are parameters. Not begun: runtime textures |
 | F6: statistics and views | Done |
-| Benchmarks | Done at 1080p for 64 sets of 4096 x 4096: standing, flying, jumping, little memory. Not begun: 8K sets, large terrain, 1440p and 4K, against whole textures of that size |
+| Benchmarks | Done at 1080p for 64 sets of 4096 x 4096: standing, flying, jumping, little memory. The ground also at 1440p and 4K. Not begun: 8K sets, large terrain, 1440p and 4K for things, against whole textures of that size |
 
 ## Checked
 
-- 144 tests pass. Since the first part: ground in pages against whole pictures, sharing of memory, pools that shrink and grow,
-  looking ahead, trees against whole pictures, trees with little memory and with files that end too soon, the views and their panel.
+- 146 tests pass, and ten scenes run without a complaint from the checks of Metal for calls and shaders. Since the first part: ground in pages against whole pictures, sharing of memory, pools that shrink and grow,
+  looking ahead, trees against whole pictures, trees with little memory and with files that end too soon, the views and their panel,
+  ground mixed before against ground mixed for every pixel, and its pages after the land was changed.
 - 118 tests passed after the first part. New ones then: compression, places of pages, the table against a slow second opinion under 1500 random frames,
   no place filled while a frame may still read it, a full cache at rest, cooking, damaged and short files, pages against
   whole textures at six distances and in four shapes, 24 places for far more pages with a jumping camera, damaged pages.

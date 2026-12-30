@@ -258,7 +258,7 @@ set_layers :: proc(t: ^Textures, cache, layers: int) {
 }
 
 // Pixels from the corner of its layer.
-@(private = "file")
+@(private)
 slot_place :: proc(slot: int) -> [2]int { return [2]int{slot % SHEET_PAGES, slot / SHEET_PAGES % SHEET_PAGES} * texture.page_side(PAGE) }
 
 // Grows while more is seen than there is comfortable room for and there is memory for it, and shrinks when memory gets
@@ -376,6 +376,7 @@ page_latency :: proc(t: ^Textures) -> (middle, slow: f32) {
 // Pages of everything that is drawn; see textures_pending.
 pictures_pending :: proc(r: ^Renderer) -> (n: int) {
 	for t in textures_in_use(r) do n += textures_pending(t)
+	if with_ground_pages(r) do n += ground_pages_pending(&r.terrain.pages)
 	return
 }
 
@@ -837,7 +838,10 @@ textures_draw_wishes :: proc(r: ^Renderer, t: ^Textures, now: Frame_Constants, c
 		if crowd_asks_depth(r) do crowd_draw(r, r.crowd.late, .Crowd_Wish, {}, {}, frame)
 	}
 	// Last, as in the picture: what stands before it hides most of it.
-	if r.settings.terrain && r.terrain.material != nil && r.terrain.material.pages == t do terrain_draw_patches(r, r.terrain.wishes, frame, r.terrain.planet.draws[:], 0, r.terrain.index_count)
+	if r.settings.terrain && r.terrain.material != nil && r.terrain.material.pages == t {
+		way := with_ground_pages(r) ? Ground_Way.Wish : .Layers
+		terrain_draw_patches(r, way == .Wish ? r.terrain.pages.wish : r.terrain.wishes, frame, r.terrain.planet.draws[:], 0, r.terrain.index_count, way)
+	}
 	gpu.end_render()
 	t.noted[t.now] = true
 }

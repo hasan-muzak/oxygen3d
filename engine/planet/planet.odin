@@ -309,6 +309,9 @@ in_light :: proc "contextless" (c: ^Caster_View, radius: f64, dir: [3]f64, bound
 	       along < c.towards_sun + bound_radius && along > -c.behind - bound_radius
 }
 
+// Changes whenever a tile is made anew.
+tile_version :: proc(p: ^Planet, slot: int) -> int { return int(p.tiles[slot].version) }
+
 // Finds the patches that can cast shadows into a box of light, at the level of detail the camera
 // would see them in. Call between `select` and `load`: ground outside the view is not
 // there yet and is asked for, half as fine as if it were in view.

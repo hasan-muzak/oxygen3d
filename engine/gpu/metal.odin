@@ -140,6 +140,7 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .RGBA16F: return .RGBA16Float
 	case .D32F:    return .Depth32Float
 	case .BC3:     return .BC3_RGBA
+	case .BC1:     return .BC1_RGBA
 	case .BC4:     return .BC4_RUnorm
 	case .BC5:     return .BC5_RGUnorm
 	case .BC7:     return .BC7_RGBAUnorm
@@ -897,7 +898,7 @@ copy_range :: proc(from: Buffer_Slice, to: Buffer, offset, bytes: int) {
 
 // Fills a square of a compressed texture. Its place and size are multiples of 4 pixels.
 copy_blocks :: proc(from: Buffer_Slice, to: Texture, place: [2]int, side, layer, level: int) {
-	row := side / 4 * (to.desc.format == .BC4 ? 8 : 16)
+	row := side / 4 * (to.desc.format == .BC4 || to.desc.format == .BC1 ? 8 : 16)
 	size := MTL.Size{NS.UInteger(side), NS.UInteger(side), 1}
 	origin := MTL.Origin{NS.UInteger(place.x), NS.UInteger(place.y), 0}
 	ctx.copies->copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin((^MTL.Buffer)(from.buffer.native), NS.UInteger(from.offset),
@@ -983,6 +984,12 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 	}
 	ctx.render = frame().cmd->renderCommandEncoderWithDescriptor(d)
 	ctx.render->setFrontFacingWinding(.CounterClockwise)
+}
+
+// Draws from here on go into this part of the target only, as if it were all of it.
+set_area :: proc(x, y, width, height: int) {
+	ctx.render->setViewport({f64(x), f64(y), f64(width), f64(height), 0, 1})
+	ctx.render->setScissorRect({NS.UInteger(x), NS.UInteger(y), NS.UInteger(width), NS.UInteger(height)})
 }
 
 @(private)

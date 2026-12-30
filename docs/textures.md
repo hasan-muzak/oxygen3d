@@ -144,6 +144,31 @@ counted. What is not streamed comes first; the rest is shared between pages and 
 cannot do without. Pools grow and shrink by layers of 256 pages, and whatever does not fit is coarser. If even the least is
 too much, the program says by how much, on stderr and in F6: it cannot make targets or meshes smaller.
 
+## Ground mixed before
+
+With `--ground-pages`, the layers of the ground are not mixed for every pixel of every frame, but once, into pages that are
+kept. These lie on the plane of the ground around the camera, in 12 levels of 64 x 64 pages, the finest half a metre wide.
+The passes for wishes ask for them as for other pages; up to 8 are drawn in a frame, from above, compressed on the GPU (BC1
+for colours, BC5 for bumps and for roughness with occlusion) and copied into a pool of up to 10 layers, 11.8 MB each, which
+is under the same limit as everything else. A page is drawn again when finer pictures or tiles have come or the land was
+changed. Until a page is there, a coarser one stands in. Colours are kept relative to the mean of the layers, so the light
+and dark of the land still comes from the tiles.
+
+Measured on an M4, `--view ground`, 200 frames each, one run, medians:
+
+| | Frame, usual | Frame, mixed before | Memory, usual | Memory, mixed before |
+|---|---|---|---|---|
+| 1080p | 10.19 ms | 8.83 ms | 834 MB | 940 MB |
+| 1080p, flying 20 m/s | 10.33 ms | 9.14 ms | 834 MB | 940 MB |
+| 1080p, flying 100 m/s | 10.57 ms | 9.64 ms | 834 MB | 940 MB |
+| 1440p | 16.61 ms | 14.57 ms | 939 MB | 1057 MB |
+| 4K, drawn at 0.67 | 19.72 ms | 17.77 ms | 1045 MB | 1163 MB |
+
+It is off by default, for two reasons. It takes about 106 to 118 MB more. And the picture is not quite the same: 2.7 of 255
+apart in the test, 3.8 in the view of the ground before the pool got its present size; ground that is far away and seen at a
+flat angle is softer, which shows on dark rock between snow. In a fast flight some pages come late and are coarse at first.
+Decals and roads are not drawn into the pages, and the views of the pages of pictures switch back to the usual way.
+
 ## Trees and stones
 
 They have few pictures of 2048 x 2048, and one tree nearby needs all of one, so pages would gain little. Each picture lies in

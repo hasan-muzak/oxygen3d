@@ -36,6 +36,7 @@ Settings :: struct {
 	frame_budget: f64,   // milliseconds of the GPU per frame to stay below, by doing less in clouds, light and rain; 0 for no limit
 	anti_aliasing: Anti_Aliasing,
 	memory_budget: int, // bytes that the engine may hold on the GPU; 0 for what the system advises. See memory.odin
+	ground_pages: bool,  // mix the layers of the ground once and keep them, instead of for every pixel; see ground_pages.odin
 	upscaler:     string, // one of gpu.upscalers(); empty for our own ways, which work everywhere
 	render_scale: f32, // internal resolution relative to the output
 	lowest_scale: f32, // with a frame_budget and Anti_Aliasing.Temporal or an upscaler, the resolution may go down to this; 0 keeps it
@@ -416,6 +417,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		if with_shadows do shadows_plan(&r.shadows, &r.terrain, &view, sun.direction, altitude - ground, r.env.shadow_distance)
 		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_plan(&r.indirect, &r.terrain, &view, dt)
 		reflections_plan(r, &view, camera, {tx, ty})
+		if with_ground_pages(r) do ground_pages_plan(r, &view, camera.position, f64(constants.view.w))
 		planet.load(&r.terrain.planet)
 		terrain_update(&r.terrain)
 		if r.settings.scatter {
@@ -431,6 +433,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		if place, light := cascade_fits(c, camera.position, sun.direction, THING_SHADOWS); !place || !light do c^ = place_cascade(camera.position, sun.direction, THING_SHADOWS, c.center)
 	}
 	for t in textures_in_use(r) do textures_frame(t, r.scene.desc.width, r.scene.desc.height)
+	if with_ground_pages(r) do ground_pages_draw(r, frame, camera.position)
 	if r.settings.materials != nil && (with_things(r.settings) || with_crowd(r.settings)) do materials_frame(r.settings.materials, r, sun_height)
 	if with_crowd(r.settings) {
 		crowd_materials(r)

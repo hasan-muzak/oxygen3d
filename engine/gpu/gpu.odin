@@ -21,6 +21,7 @@ Format :: enum {
 	RGBA16F,
 	D32F,
 	BC3, // from here on compressed, 4 x 4 pixels at a time, and only for sampling. 16 bytes
+	BC1, // colours without alpha, 8 bytes
 	BC4, // one channel, 8 bytes
 	BC5, // two channels, 16 bytes
 	BC7, // four channels, 16 bytes

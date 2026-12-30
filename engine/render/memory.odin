@@ -32,10 +32,11 @@ memory_frame :: proc(r: ^Renderer) {
 	known := 0
 	for k in gpu.memory() do known += k.bytes
 	m.total = max(gpu.allocated(), known)
-	wants: [dynamic; 3]Memory_Want
+	wants: [dynamic; 4]Memory_Want
 	all := textures_in_use(r)
 	for t in all do append(&wants, textures_want(t))
 	if r.settings.scatter do append(&wants, mips_want(&r.settings.models.mips))
+	if with_ground_pages(r) do append(&wants, ground_pages_want(&r.terrain.pages))
 	shares := share_memory(m.limit, m.total, wants[:])
 	m.streamed = 0
 	for t, i in all {
@@ -45,6 +46,10 @@ memory_frame :: proc(r: ^Renderer) {
 	if r.settings.scatter {
 		r.settings.models.mips.allowed = shares[len(all)]
 		m.streamed += wants[len(all)].now
+	}
+	if with_ground_pages(r) {
+		r.terrain.pages.allowed = shares[len(shares) - 1]
+		m.streamed += wants[len(shares) - 1].now
 	}
 	least := 0
 	for w in wants do least += w.least

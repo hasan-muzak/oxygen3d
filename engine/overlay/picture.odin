@@ -307,6 +307,13 @@ textures_panel :: proc(ui: ^mu.Context, r: ^render.Renderer) {
 		mu.checkbox(ui, "Hold the pages", &t.frozen)
 		if .SUBMIT in mu.button(ui, "Forget all pages") do render.forget_pages(t)
 	}
+	if g := &r.terrain.pages; r.settings.ground_pages && g.layers > 0 {
+		n := &g.numbers
+		say(ui, "ground, mixed", fmt.tprintf("%d pages seen, %d missing, room for %d; all %.2f mips coarser", n.seen, n.missing, len(g.places), n.bias))
+		say(ui, "drawn", fmt.tprintf("%d now, %d since the start, %d of them again", n.baked, n.baked_all, n.again_all))
+		mu.layout_row(ui, {-1})
+		mu.checkbox(ui, "Hold the pages of the ground", &g.frozen)
+	}
 	if r.settings.scatter && r.settings.models != nil {
 		k := &r.settings.models.mips
 		say(ui, "trees and stones", fmt.tprintf("%d pictures, %s", k.layers, bytes_text(f64(render.mips_bytes(k)))))
