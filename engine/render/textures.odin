@@ -476,6 +476,15 @@ textures_pending :: proc(t: ^Textures) -> (n: int) {
 	return
 }
 
+// Whether files are still being made, which may take many seconds for each.
+textures_cooking :: proc(r: ^Renderer) -> bool {
+	for t in textures_in_use(r) {
+		sync.guard(&t.guard)
+		for p in t.pictures do if p.state == .Waiting || p.state == .Opening do return true
+	}
+	return false
+}
+
 // Looks whether files have changed, and cooks those pictures again. The old ones stay until the new ones are there.
 textures_look_at_files :: proc(t: ^Textures) {
 	sync.guard(&t.guard)

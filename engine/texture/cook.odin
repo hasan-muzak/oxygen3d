@@ -115,7 +115,6 @@ import_planes :: proc(files: [4]string, kind: Kind, how: Cook) -> (planes: [MAX_
 	width, height = round(width, most), round(height, most)
 	// The longer side fills a page, or the picture would be repeated in it.
 	for max(width, height) < how.page do width, height = width * 2, height * 2
-	n := width * height
 	for f, i in files do if pictures[i] != nil {
 		if i == 0 && kind != .Data && !is_light(f) do for &p in pictures[i] do p.rgb = {light_of(p.r), light_of(p.g), light_of(p.b)}
 		if i == 1 do for &p in pictures[i] {
@@ -135,13 +134,12 @@ import_planes :: proc(files: [4]string, kind: Kind, how: Cook) -> (planes: [MAX_
 		pictures[0] = nil
 		return planes, 1, width, height, ""
 	}
-	for &p in planes[:3] do p.pixels = make([][4]f32, n)
-	planes[0].format, planes[1].format, planes[2].format = .BC7, .BC5, .BC5
-	for i in 0 ..< n {
-		c := pictures[0][i]
-		planes[0].pixels[i] = {c.r, c.g, c.b, pictures[3][i].r}
-		planes[1].pixels[i] = pictures[1][i]
-		planes[2].pixels[i] = {pictures[2][i].g, pictures[2][i].r, 0, 0}
+	// In the memory of the pictures themselves: at 8192 x 8192 each of them takes a gigabyte.
+	for &c, i in pictures[0] do c.a = pictures[3][i].r
+	for &c in pictures[2] do c = {c.g, c.r, 0, 0}
+	for format, i in ([3]Block_Format{.BC7, .BC5, .BC5}) {
+		planes[i] = {format, pictures[i]}
+		pictures[i] = nil
 	}
 	return planes, 3, width, height, ""
 }

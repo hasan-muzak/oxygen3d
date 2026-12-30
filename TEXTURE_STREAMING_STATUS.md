@@ -20,7 +20,7 @@ Branch `texture-streaming-2`, from `main`, where `texture-streaming` has arrived
 | Fetching ahead of a moving camera | Done |
 | Nodes for materials | Done: `Picture_State` (residency), `Coarser_Look` (mip bias), `World_UV`; `Picture` and `Pictures` with a name are parameters. Not begun: runtime textures |
 | F6: statistics and views | Done |
-| Benchmarks | Done at 1080p for 64 sets of 4096 x 4096: standing, flying, jumping, little memory. The ground also at 1440p and 4K. Not begun: 8K sets, large terrain, 1440p and 4K for things, against whole textures of that size |
+| Benchmarks | Done at 1080p, 1440p and 4K for 64 sets of 4096 x 4096 and 8 of 8192 x 8192, standing and flying; the ground at all three; at 1080p also jumping and with little memory. Whole pictures of that size are only worked out, not measured. Not begun: sets that really have so much detail (these are enlarged), other machines |
 
 ## Checked
 

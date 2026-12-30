@@ -36,7 +36,8 @@ press :: proc(h: ^Hand, key: overlay.Editor_Key) {
 @(private = "file")
 all_done :: proc(t: ^testing.T, h: ^Hand, m: ^render.Materials) {
 	start := time.tick_now()
-	for i := 0; i < 6 || render.materials_pending(m) > 0; i += 1 {
+	// What is ready only now is drawn in the next frames.
+	for calm := 0; calm < 6; calm = render.materials_pending(m) > 0 ? 0 : calm + 1 {
 		hand_frame(h)
 		if time.duration_seconds(time.tick_since(start)) > 30 {
 			testing.expect(t, false, "shaders never came")

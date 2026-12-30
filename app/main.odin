@@ -443,10 +443,16 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		gpu.begin_frame()
 		render.render(r, view, target)
 		gpu.end_frame()
+		if render.textures_cooking(r) {
+			settled = -1 // that is no matter of frames
+			time.sleep(5 * time.Millisecond)
+			continue
+		}
 		// Temporal filtering needs a while to converge on a still picture.
 		if r.settings.materials != nil && render.materials_pending(r.settings.materials) > 0 || render.pictures_pending(r) + render.mips_pending(r) > 0 do continue
 		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) && render.crowd_pending(r) == 0 do break
 	}
+	if n := render.pictures_pending(r); n > 0 do fmt.eprintfln("%d pictures and pages are still on their way", n)
 	if m := r.settings.materials; m != nil {
 		for g in m.groups do if g.problem != "" do fmt.eprintfln("%s: %s", m.set.materials[g.master].name, g.problem)
 		for problem in render.picture_problems(m) do fmt.eprintln(problem)

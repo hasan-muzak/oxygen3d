@@ -142,6 +142,36 @@ The table is from before pools could grow and pages were fetched ahead. Since th
 nothing is missing with 123.9 MB; at 20 m/s 21 % is missing instead of 30.5 %, 0.21 mips coarser instead of 0.32; at 5 m/s
 1.7 % instead of 8.0 %.
 
+### Larger pictures and more pixels
+
+The same alley on an M4 with 16 GB, scale 1, 300 frames, medians, each run twice: 64 folders of 4096 x 4096, and 8 folders of
+8192 x 8192, enlarged from four of 2048. The second run was never more than 0.3 ms or 1 % of the pages away from the one
+shown. Flying is 20 m/s, a sixtieth of a second further in each frame however long that took.
+
+| Folders | Pixels | | GPU frame | Pages seen | Seen and not there yet | Mips coarser | Pools | All memory |
+|---|---|---|---|---|---|---|---|---|
+| 64 x 4096 | 1920 x 1080 | standing | 6.7 ms | 941 | 0 % | 0 | 165 MB | 417 MB |
+| | | flying | 6.7 ms | 1159 | 30 % | 0.31 | 165 MB | 419 MB |
+| | 2560 x 1440 | standing | 11.0 ms | 1157 | 0 % | 0 | 165 MB | 535 MB |
+| | | flying | 11.0 ms | 1397 | 37 % | 0.43 | 165 MB | 538 MB |
+| | 3840 x 2160 | standing | 23.1 ms | 1304 | 0 % | 0 | 165 MB | 868 MB |
+| | | flying | 23.7 ms | 1582 | 40 % | 0.48 | 165 MB | 870 MB |
+| 8 x 8192 | 1920 x 1080 | standing | 6.7 ms | 328 | 0 % | 0 | 62 MB | 314 MB |
+| | | flying | 6.8 ms | 508 | 0 % | 0 | 165 MB | 419 MB |
+| | 2560 x 1440 | standing | 11.3 ms | 580 | 0 % | 0 | 103 MB | 473 MB |
+| | | flying | 11.5 ms | 891 | 3.7 % | 0.04 | 165 MB | 538 MB |
+| | 3840 x 2160 | standing | 23.8 ms | 1034 | 0 % | 0 | 165 MB | 868 MB |
+| | | flying | 24.0 ms | 964 | 4.9 % | 0.05 | 165 MB | 870 MB |
+
+- Whole, with the same compression and all mips, the first set would take 4.3 GB and the second 2.1 GB. That is worked out:
+  the program has no way to hold whole pictures of that size, so there is no measured frame to set beside these.
+- With 64 folders in flight, the limit of 48 pages copied in a frame is reached all the time, and a third of the pages are
+  late. They are shown half a mip coarser meanwhile.
+- 165 MB is all that the pools may take by default. Where they are full, pictures may be made coarser as a whole.
+- At 4K more than half of the frame is not the drawing of the scene, and pages have no part in it.
+- Cooking a folder of 8192 x 8192 takes 13.4 s and 5.6 GB of memory at its peak, one of 4096 x 4096 3.5 s and 1.4 GB; the
+  files are 379 and 95 MB. It happens once. `--bench` and `--shot` wait for it.
+
 ## Ahead of the camera
 
 Every fourth frame, in one that would not ask for anything else, wishes are drawn from where the camera will be in 0.12 s if
