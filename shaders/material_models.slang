@@ -54,7 +54,7 @@ float ggx_stretched(float ax, float ay, float3 l, float3 v, float3 h) {
 }
 
 // Fuzz (Estevez and Kulla 2017) with the masking of Neubelt and Pettineo. By itself it sends back up to 1.8 times what
-// falls on it at flat angles; `fuzz_share` is a fit to that, within 0.11.
+// falls on it at flat angles; `fuzz_share` is a fit to that, within 0.03.
 float fuzz(float roughness, float nl, float nv, float nh) {
     float a = max(roughness * roughness, 0.0225), s = sqrt(saturate(1 - nh * nh));
     return (2 + 1 / a) * pow(max(s, 1e-4), 1 / a) / (2 * PI) / (4 * max(nl + nv - nl * nv, 1e-4));
@@ -62,11 +62,18 @@ float fuzz(float roughness, float nl, float nv, float nh) {
 
 float fuzz_share(float roughness, float nv) {
     float r = max(roughness, 0.15), x = max(nv, 0.03);
-    return exp(1.3098 - 9.8998 * x - 3.9206 * r + 19.1821 * x * r + 0.2856 * x * x + 2.1049 * r * r - 0.3138 * x * x * r - 10.8756 * x * r * r);
+    float a = 1.5798 + r * (-5.2778 + r * (2.5917 + r * (3.793 - r * 3.2114)));
+    float b = -15.0231 + r * (47.5848 + r * (-64.8694 + r * 30.0018));
+    float c = 4.3781 + r * (4.3677 - r * 4.8172);
+    return exp(a + x * (b + x * (c + x * (-9.0413 + 3.8106 * r + x * 2.3212))));
 }
 
-// Varnish mirrors 4 % at right angles. This much gets through on one way.
-float through_coat(float coat, float c) { return 1 - coat * fresnel(float3(0.04), c).x; }
+// Varnish mirrors 4 % at right angles. This much gets through on one way: what its lobe does not send back, summed up
+// over all directions, so that at flat angles nothing is taken away twice.
+float through_coat(float coat, float roughness, float c) {
+    float2 share = reflected_share(roughness, c);
+    return 1 - coat * (0.04 * share.x + share.y);
+}
 
 // How much light gets through something thin from behind, for a thickness of 0 to 1.
 float through_skin(float thickness) { return 0.5 * saturate(exp(-4 * thickness) - 0.018); }
@@ -93,10 +100,10 @@ float3 reflect_light_special(Surface s, float3 v, float3 l, float size) {
         float  behind = through_skin(s.extra.a);
         float3 round = max(nl + w, 0) / ((1 + w) * (1 + w));
         s.albedo = 0;
-        float2 leave = reflected_share(s.roughness, nv);
+        float2 enter = reflected_share(s.roughness, abs(nl)), leave = reflected_share(s.roughness, nv);
         float3 sum = nl > 0 ? reflect_light(s, v, l, size) : float3(0);
-        float  out_ = 1 - 0.08 * s.specular * leave.x - leave.y;
-        sum += body / PI * out_ * out_ * ((1 - behind) * round + behind * saturate(s.extra.rgb) * saturate(-nl));
+        float  f0 = 0.08 * s.specular;
+        sum += body / PI * (1 - f0 * enter.x - enter.y) * (1 - f0 * leave.x - leave.y) * ((1 - behind) * round + behind * saturate(s.extra.rgb) * saturate(-nl));
         return sum;
     }
     float3 below = reflect_light(s, v, l, size);
@@ -105,11 +112,11 @@ float3 reflect_light_special(Surface s, float3 v, float3 l, float size) {
         float  cl = dot(n, l), cv = max(dot(n, v), 1e-3);
         if (cl <= 0) return 0;
         float a = saturate(max(s.extra.y * s.extra.y, 0.002) + size * 0.5);
-        below *= through_coat(s.extra.x, cl) * through_coat(s.extra.x, cv);
+        below *= through_coat(s.extra.x, s.extra.y, cl) * through_coat(s.extra.x, s.extra.y, cv);
         return below + s.extra.x * fresnel(float3(0.04), dot(v, h)).x * ggx(a, cl, cv, saturate(dot(n, h))) * cl;
     }
     if (s.model == CLOTH_MODEL && nl > 0) {
-        float share = fuzz_share(s.extra.a, nv), keep = 1 / max(1, share * 1.12);
+        float share = fuzz_share(s.extra.a, nv), keep = 1 / max(1, share * 1.03);
         below *= 1 - max(s.extra.r, max(s.extra.g, s.extra.b)) * min(share * keep, 1);
         below += s.extra.rgb * fuzz(s.extra.a, nl, nv, saturate(dot(s.normal, h))) * keep * nl;
     }

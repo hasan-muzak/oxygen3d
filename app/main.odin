@@ -75,6 +75,8 @@ Options :: struct {
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
+	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
+	sweep:         bool   `usage:"With --cook-materials, remove cached shaders that no material uses."`,
 	mirrors:       int    `usage:"Put this many mirrors in front of the camera, the first of them lying like a pond."`,
 	probes:        int    `usage:"Put this many probes for reflections in front of the camera, with a shiny ball in each."`,
 	mirror_scale:  f64    `usage:"Resolution of what is seen in mirrors, relative to the picture inside (default 0.5)."`,
@@ -100,6 +102,7 @@ Options :: struct {
 	fresh:         bool   `usage:"Start the window with the usual settings instead of those of last time, and keep none."`,
 	settings:      bool   `usage:"Show the settings of the outdoors (F5)."`,
 	show_picture:  bool   `usage:"Show the settings of the picture (F6)."`,
+	show_materials: bool   `usage:"Start with the editor of materials (F8); in a picture, it is drawn as well."`,
 	no_outdoors:   bool   `usage:"Plain colours before black: no sun, sky, air or light."`,
 	no_shadows:    bool   `usage:"Turn the sun's shadows off."`,
 	no_indirect:   bool   `usage:"No light that bounces off the ground."`,
@@ -447,9 +450,10 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	}
 	profile.reset(gpu.FRAMES_IN_FLIGHT)
 	panel := new(overlay.Overlay)
-	if (o.profiler || o.settings || o.show_picture) && !overlay.init(panel, 1) do return false
+	if (o.profiler || o.settings || o.show_picture || o.show_materials) && !overlay.init(panel, 1) do return false
 	panel.visible, panel.outdoors.visible, panel.picture.visible = o.profiler, o.settings, o.show_picture
-	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
+	panel.editor.visible = o.show_materials
+	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture || o.show_materials ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
 		gpu.autorelease_scope()
 		profile.begin_frame()
 		gpu.begin_frame()
@@ -521,6 +525,27 @@ save_view :: proc(r: ^render.Renderer, picture: gpu.Texture, exr: bool) -> strin
 	return fmt.tprintf("saved %s", name)
 }
 
+// Keys that boxes with text know.
+box_key :: proc(code: sdl3.Scancode) -> (key: mu.Key, ok: bool) {
+	#partial switch code {
+	case .LSHIFT, .RSHIFT:           return .SHIFT, true
+	case .LCTRL, .RCTRL, .LGUI, .RGUI: return .CTRL, true
+	case .LALT, .RALT:               return .ALT, true
+	case .BACKSPACE:                 return .BACKSPACE, true
+	case .DELETE:                    return .DELETE, true
+	case .RETURN, .KP_ENTER:         return .RETURN, true
+	case .LEFT:                      return .LEFT, true
+	case .RIGHT:                     return .RIGHT, true
+	case .HOME:                      return .HOME, true
+	case .END:                       return .END, true
+	case .A:                         return .A, true
+	case .X:                         return .X, true
+	case .C:                         return .C, true
+	case .V:                         return .V, true
+	}
+	return
+}
+
 save_trace :: proc(panel: ^overlay.Overlay) {
 	_ = os.make_directory("captures")
 	name := fmt.tprintf("captures/trace-%d.json", time.to_unix_seconds(time.now()))
@@ -534,6 +559,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 	panel := new(overlay.Overlay)
 	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
 	panel.visible, panel.outdoors.visible, panel.picture.visible = o.profiler, o.settings, o.show_picture
+	panel.editor.visible = o.show_materials
 	panel.outdoors.path = o.environment != "" ? o.environment : "captures/environment.json"
 	panel.picture.path = o.picture != "" ? o.picture : "captures/picture.json"
 	terrain := settings.terrain
@@ -577,11 +603,30 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 				if !captured && overlay.wants_mouse(panel, i32(event.wheel.mouse_x), i32(event.wheel.mouse_y)) {
 					mu.input_scroll(&panel.ui, 0, i32(event.wheel.y * -30))
 				} else do camera.speed = clamp(camera.speed * math.pow(1.15, f64(event.wheel.y)), 0.01, 50)
+			case .TEXT_INPUT:
+				if !captured && overlay.wants_keys(panel) do mu.input_text(&panel.ui, string(event.text.text))
+			case .KEY_UP:
+				if key, there := box_key(event.key.scancode); there do mu.input_key_up(&panel.ui, key)
+				panel.editor.shift = event.key.mod & sdl3.KMOD_SHIFT != {}
 			case .KEY_DOWN:
+				panel.editor.shift = event.key.mod & sdl3.KMOD_SHIFT != {}
+				if !captured && overlay.wants_keys(panel) && event.key.scancode != .ESCAPE {
+					if key, there := box_key(event.key.scancode); there do mu.input_key_down(&panel.ui, key)
+					continue
+				}
+				if !captured && panel.editor.visible {
+					command := event.key.mod & (sdl3.KMOD_GUI | sdl3.KMOD_CTRL) != {}
+					#partial switch event.key.scancode {
+					case .DELETE, .BACKSPACE: overlay.editor_key(panel, .Delete)
+					case .Z: if command do overlay.editor_key(panel, panel.editor.shift ? .Redo : .Undo)
+					case .D: if command do overlay.editor_key(panel, .Double)
+					case .HOME: overlay.editor_key(panel, .Frame)
+					}
+				}
 				#partial switch event.key.scancode {
 				case .ESCAPE:
 					// First the pointer, then the panels. It never closes the program: that would lose everything set in them.
-					if !captured do panel.visible, panel.outdoors.visible, panel.picture.visible = false, false, false
+					if !captured do panel.visible, panel.outdoors.visible, panel.picture.visible, panel.editor.visible = false, false, false, false
 					captured = false
 				case .F1: panel.visible = !panel.visible
 				case .F2: profile.toggle_pause()
@@ -589,13 +634,14 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 				case .F5: panel.outdoors.visible = !panel.outdoors.visible
 				case .F6: panel.picture.visible = !panel.picture.visible
 				case .F7: panel.picture.wish = .Save_PNG
+				case .F8: panel.editor.visible = !panel.editor.visible
 				case .F4:
 					copy_view(window, panel, camera)
 					title_time, title_frames = -3, 0 // leave the message up for a while
 				}
 				// A panel is of no use without the pointer.
 				#partial switch event.key.scancode {
-				case .F1, .F5, .F6: if overlay.any_panel(panel) do captured = false
+				case .F1, .F5, .F6, .F8: if overlay.any_panel(panel) do captured = false
 				}
 				_ = sdl3.SetWindowRelativeMouseMode(window, captured)
 			}
@@ -621,6 +667,12 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 		speed := max(5, (linalg.length(camera.position) - ground) * 0.8) * camera.speed
 		if keys[sdl3.Scancode.LSHIFT] do speed *= 5
 		move := view.forward * axis(keys, .W, .S) + view.right * axis(keys, .D, .A) + up * axis(keys, .SPACE, .LCTRL)
+		// While somebody types, letters are letters, and with Command they are orders to the editor.
+		if !captured && (overlay.wants_keys(panel) || panel.editor.visible && (keys[sdl3.Scancode.LGUI] || keys[sdl3.Scancode.RGUI] || keys[sdl3.Scancode.LCTRL])) do move = {}
+		if typing := !captured && overlay.wants_keys(panel); typing != sdl3.TextInputActive(window) {
+			if typing do _ = sdl3.StartTextInput(window)
+			else do _ = sdl3.StopTextInput(window)
+		}
 		camera.position += move * speed * dt
 		up = linalg.normalize(camera.position)
 		camera.position = up * max(linalg.length(camera.position), ground_radius(&surface, up, terrain) + 1.8)
@@ -743,6 +795,7 @@ main :: proc() {
 		o.width, o.height = size.x, size.y
 	}
 
+	if o.cook_materials do os.exit(cook_materials("assets/materials", o.sweep) ? 0 : 1)
 	if o.scene != .None && o.altitude == 0 && o.at == "" do o.altitude = o.scene == .Vegetation ? 2.4 : 5.5
 	if o.scene != .None && o.pitch == 0 && o.at == "" do o.pitch = o.scene == .Vegetation ? -4 : 1
 	settings := render.DEFAULT_SETTINGS

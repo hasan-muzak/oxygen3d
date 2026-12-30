@@ -1,0 +1,48 @@
+# Materials: status
+
+How it works is in [docs/materials.md](docs/materials.md). A file that exists does not count as done, so each part has the furthest state
+that somebody or something checked:
+
+**Implemented**: in the engine, not a sketch. **Compiled**: engine and shaders build. **Tested**: an automated test runs it and fails when it
+breaks. **Seen**: pictures of it were looked at. **Measured**: timed on the GPU. All on one Apple M4 with Metal; nothing was tried elsewhere.
+
+**No time on the GPU has been measured for materials yet.** The benchmarks wait until the GPU is free of other measurements.
+
+| Part | State | Remarks |
+|---|---|---|
+| Audit of the renderer, architecture | Implemented | In docs/materials.md |
+| Files: masters, instances, functions, shared numbers | Tested | Written and read again, circles refused, overrides, switches |
+| Typed graph, checks, folding, no dead code, no doubles | Tested | Mistakes name node and pin |
+| Slang from graphs, cache, compiling beside the frame | Tested | Only users of a changed file are compiled again |
+| Last good shader stays after a mistake | Tested | Graph, function and shared file |
+| Files read again while running | Tested | |
+| Buffer of parameters, pictures, table for crowds | Tested | Pictures are not compressed |
+| Every kind of node | Compiled | By a test, each by itself; not every one was looked at |
+| Standard, metal, leaves, varnish, brushed, cloth, skin, unlit | Tested, seen | Light given back in even light: 0.83 to 1.02 of what came |
+| Glass, clear and frosted | Tested, seen | Limits in docs/materials.md |
+| Hexagons, boxes, scattered cells, parallax, detail bumps, height blending | Compiled, seen in some materials | No test compares their pictures |
+| Weather in graphs, wet and snow over all materials | Seen | No test of materials through a day or in rain |
+| Bending in the wind | Seen | Its motion between frames is not tested |
+| Near and far level | Compiled | The change from one to the other was not looked at |
+| Members of crowds with materials | Tested, seen | Not mirrored or unevenly stretched ones; no glass |
+| Cooking (`--cook-materials`) | Run by hand | 333 shaders, 12.8 MB, 16 s from nothing, 0.2 s when all are there |
+| 25 materials | Tested, seen | Made from patterns; nine use CC0 pictures |
+| Scenes: Gallery, Cliff, Vegetation, Wet | Seen | |
+| Scene: Stress | Implemented | Not looked at |
+| Editor (F8): graph, wires, undo, search, previews, parameters, shaders, memory, Slang | Tested, seen | By simulated clicks; typing in the real window was not tried |
+| Debug views of metal, model, special, own light, wrong numbers | Compiled | |
+| Metal API validation | Clean | For the tests of materials, crowds, models and the editor |
+| Metal Shader Validation | Not started | |
+| Benchmarks A to F at 1080p, 1440p and 4K | Blocked | Needs a free GPU |
+| Comparison with stored pictures | Not started | |
+
+## Not there
+
+| Part | Why |
+|---|---|
+| Decals | Not started |
+| Skin blurred across the surface | Not started; light only reaches around the edge of the shadow |
+| Functions opened in the editor | Only through their files |
+| Graphs for terrain and plants | They keep their own shaders |
+| Running without graph files after cooking | The cache holds the shaders, but graphs are still read |
+| Vulkan, DX12 | The engine has only Metal. The graph and the Slang know nothing about it |

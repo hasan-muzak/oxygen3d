@@ -887,7 +887,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 	if depth.native != nil {
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
-		z->setSlice(NS.UInteger(layer))
+		if depth.desc.layers > 0 do z->setSlice(NS.UInteger(layer))
 		z->setLoadAction(keep_depth || keep > 0 ? .Load : .Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far

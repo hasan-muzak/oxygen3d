@@ -106,6 +106,11 @@ read_material :: proc(s: ^Set, name: string, depth: int) -> (m: Material, proble
 	path := material_path(s, name)
 	text, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil do return {}, fmt.tprintf("cannot read %s (%v)", path, err)
+	return parse_material(s, name, path, text, depth)
+}
+
+@(private)
+parse_material :: proc(s: ^Set, name, path: string, text: []byte, depth: int) -> (m: Material, problem: string) {
 	value, wrong := json.parse(text, .JSON5, allocator = context.temp_allocator)
 	if wrong != nil do return {}, fmt.tprintf("%s: %v", path, wrong)
 	top, ok := value.(json.Object)
@@ -136,9 +141,16 @@ read_material :: proc(s: ^Set, name: string, depth: int) -> (m: Material, proble
 
 // Reads the file again and keeps the number. The old material stays when there is a problem.
 reload_material :: proc(s: ^Set, number: int) -> (problem: string) {
+	text, err := os.read_entire_file(material_path(s, s.materials[number].name), context.temp_allocator)
+	if err != nil do return fmt.tprintf("cannot read %s (%v)", material_path(s, s.materials[number].name), err)
+	return replace_material(s, number, string(text))
+}
+
+// The same with a text instead of the file, as write_material makes it.
+replace_material :: proc(s: ^Set, number: int, text: string) -> (problem: string) {
 	name := strings.clone(s.materials[number].name, context.temp_allocator)
 	m: Material
-	if m, problem = read_material(s, name, 0); problem != "" do return
+	if m, problem = parse_material(s, name, material_path(s, name), transmute([]byte)text, 0); problem != "" do return
 	for p := m.parent; p >= 0; p = s.materials[p].parent do if p == number {
 		destroy_material(&m)
 		return fmt.tprintf("the material \"%s\" is its own parent", name)
@@ -225,6 +237,54 @@ make_instance :: proc(s: ^Set, parent: int, name: string) -> int {
 	for i := 2; find_material(s, unique) >= 0; i += 1 do unique = fmt.tprintf("%s_%d", name, i)
 	append(&s.materials, Material{name = strings.clone(unique), parent = parent})
 	return len(s.materials) - 1
+}
+
+// A new master in memory, from a text.
+make_master :: proc(s: ^Set, name, text: string) -> (number: int, problem: string) {
+	unique := name
+	for i := 2; find_material(s, unique) >= 0 || os.exists(material_path(s, unique)); i += 1 do unique = fmt.tprintf("%s_%d", name, i)
+	m: Material
+	if m, problem = parse_material(s, unique, unique, transmute([]byte)text, 0); problem != "" do return -1, problem
+	append(&s.materials, m)
+	return len(s.materials) - 1, ""
+}
+
+// Those that only the editor knows, to look at single nodes; they have no file.
+is_hidden :: proc(m: ^Material) -> bool { return strings.has_prefix(m.name, ".") }
+
+// A hidden material that shows what one output of a node gives, with the numbers of `number`. `bump`: it is seen as a
+// tilt of the surface. The same slot is used again for the next one.
+show_node :: proc(s: ^Set, number, node, output, slot: int) -> (hidden: int, bump: bool, problem: string) {
+	g, wrong := parse_graph(&s.library, write_graph(s.materials[master_of(s, number)].graph, context.temp_allocator), "a preview")
+	if wrong != "" do return -1, false, wrong
+	defer if problem != "" do destroy_graph(g)
+	out := output_node(g)
+	if out < 0 do return -1, false, "there is no Output"
+	if node == out do return -1, false, "the Output is what the large picture shows"
+	outs := outputs_of(&g.nodes[node])
+	if output >= len(outs) do return -1, false, "it gives nothing"
+	for &p in g.nodes[out].inputs do p = {from = -1}
+	for &t in g.nodes[out].settings do t = ""
+	bump = outs[output].type == .Bump
+	pin := -1
+	for p, i in pins_of(&g.nodes[out]) do if p.name == (bump ? "Normal" : "Base_Color") do pin = i
+	if problem = connect(g, node, output, out, pin); problem != "" do return -1, false, problem
+
+	name := fmt.tprintf(".node%d", slot)
+	hidden = find_material(s, name)
+	if hidden < 0 {
+		append(&s.materials, Material{name = strings.clone(name), parent = -1})
+		hidden = len(s.materials) - 1
+	}
+	m := Material{name = strings.clone(name), parent = -1, graph = g, version = s.materials[hidden].version + 1}
+	for at := number; at >= 0; at = s.materials[at].parent do next: for c in s.materials[at].changes {
+		for d in m.changes do if d.name == c.name do continue next
+		append(&m.changes, Change{strings.clone(c.name), c.value, strings.clone(c.path)})
+	}
+	for key, on in all_switches(s, number) do m.switches[strings.clone(key)] = on
+	destroy_material(&s.materials[hidden])
+	s.materials[hidden] = m
+	return
 }
 
 save_material :: proc(s: ^Set, number: int) -> (problem: string) {

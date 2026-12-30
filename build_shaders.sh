@@ -22,6 +22,7 @@ for ground in "" "_maps -DMAPS=1" "_flat -DFLAT=1"; do for layers in "" "_layers
 	compile terrain_gen "$name" $defines
 done; done
 compile overlay overlay
+compile test_material_models test_material_models
 for side in "" _side; do
 	x=$([ -n "$side" ] && echo 1 || echo 0)
 	compile terrain "terrain$side" -DLAYERS=0 -DSIDE="$x"

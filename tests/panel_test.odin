@@ -40,14 +40,14 @@ find_text :: proc(h: ^Hand, text: string) -> (at: mu.Vec2, ok: bool) {
 	return
 }
 
-// Presses and lets go, with a frame for each, `right` of the text.
+// Presses and lets go, with a frame for each, `right` of the text. `wheel`: a place in the panel, to scroll it.
 @(private)
-click :: proc(h: ^Hand, text: string, right: i32 = 4) -> bool {
+click :: proc(h: ^Hand, text: string, right: i32 = 4, wheel := [2]i32{380, 400}) -> bool {
 	at, ok := find_text(h, text)
 	if !ok {
 		// Farther down in the panel: scroll until it shows.
 		for _ in 0 ..< 60 {
-			mu.input_mouse_move(&h.o.ui, 380, 400)
+			mu.input_mouse_move(&h.o.ui, wheel.x, wheel.y)
 			mu.input_scroll(&h.o.ui, 0, 60)
 			hand_frame(h)
 			if at, ok = find_text(h, text); ok do break

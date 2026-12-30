@@ -20,7 +20,6 @@ import "core:time"
 // Nothing in here waits. A shader is made on another thread the first time something in view needs it; until then the
 // body is drawn in its plain colour, or with the last shader that worked. The same holds for pictures.
 
-@(private)
 MAX_REGISTERS :: 16_384 // of four numbers each, for all materials together
 @(private)
 NUMBER_COPIES :: gpu.FRAMES_IN_FLIGHT + 1
@@ -386,6 +385,31 @@ swap_versions :: proc(m: ^Materials) {
 	}
 }
 
+// One shader of a material, for people to look at.
+Material_Variant :: struct {
+	level:     material.Level,
+	pass:      material.Pass,
+	done:      bool,
+	cached:    bool, // slangc had made it before
+	seconds:   f64, // slangc took
+	finishing: f64, // Metal took
+	problem:   string,
+}
+
+// The newest version of a material's shader, its group, and all variants that were asked for, in the temporary allocator.
+// Nil while there is none.
+material_report :: proc(m: ^Materials, number: int) -> (g: ^Shader_Group, v: ^Shader_Version, variants: []Material_Variant) {
+	if number < 0 || number >= len(m.states) || m.states[number].wanted < 0 do return
+	g = &m.groups[m.states[number].wanted]
+	v = g.shown
+	if v == nil do return
+	out := make([dynamic]Material_Variant, context.temp_allocator)
+	for level in material.Level do for pass in material.Pass do if v.asked[level][pass] {
+		if p, known := m.pipes[v.keys[level][pass]]; known do append(&out, Material_Variant{level, pass, p.done, p.cached, p.seconds, p.finishing, p.problem})
+	}
+	return g, v, out[:]
+}
+
 @(private)
 first_line_of :: proc(v: ^Shader_Version, level: material.Level, pass: material.Pass) -> int {
 	text, first := material.shader_text(&v.compiled, level, pass)
@@ -656,6 +680,7 @@ look_at_files :: proc(m: ^Materials) {
 	}
 	if functions do material.forget_functions(&m.set.library)
 	for i in 0 ..< len(m.set.materials) {
+		if material.is_hidden(&m.set.materials[i]) do continue
 		if !changed(m, material.material_path(&m.set, m.set.materials[i].name)) && !(functions && m.set.materials[i].graph != nil) do continue
 		if problem := material.reload_material(&m.set, i); problem != "" {
 			for &g in m.groups do if g.master == material.master_of(&m.set, i) do group_problem(m, &g, problem, -1)
@@ -853,7 +878,7 @@ destroy_material_preview :: proc(p: ^Material_Preview) {
 
 // Draws a shape with a material into a texture (BGRA8), outside of any other pass and after `render`. Says no while its
 // shader is not there yet, and leaves the texture as it was.
-draw_material_preview :: proc(m: ^Materials, r: ^Renderer, p: ^Material_Preview, number: int, target: gpu.Texture) -> bool {
+draw_material_preview :: proc(m: ^Materials, r: ^Renderer, p: ^Material_Preview, number: int, target: gpu.Texture, layer := 0) -> bool {
 	if number <= 0 || number > len(m.states) || m.world.buffer.native == nil do return false
 	s := &m.states[number - 1]
 	if s.group < 0 || m.groups[s.group].shown == nil do return false
@@ -896,7 +921,7 @@ draw_material_preview :: proc(m: ^Materials, r: ^Renderer, p: ^Material_Preview,
 	body.info.w = u32(s.first) << 16 | 64 << 9
 	bones: [1]Bone
 	color := target
-	gpu.begin_render("material preview", color, p.depth)
+	gpu.begin_render("material preview", color, p.depth, layer = layer)
 	gpu.draw_indexed_u32(pipe.pipeline, {
 		buffers = {gpu.upload(&k), {buffer = mesh.vertices[0]}, gpu.upload(&bones), gpu.upload(&body), {buffer = m.buffers[m.now]}, m.world},
 		textures = {m.textures}, samplers = {r.tiling},

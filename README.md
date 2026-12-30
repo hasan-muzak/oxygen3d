@@ -78,6 +78,15 @@ F5 has everything else: amounts, wind, clouds, wet and snow by hand, and a butto
 `--no-indirect` turn things off. [docs/clouds-gi-weather.md](docs/clouds-gi-weather.md) explains how it
 works, what it costs and what is missing.
 
+## Materials
+
+Things and crowds can wear materials made of nodes, which become shaders while the program runs. F8 opens the editor.
+
+    ./build/oxygen --scene=Gallery             # one ball of each; also Cliff, Vegetation, Wet, Stress
+    ./build/oxygen --cook-materials            # make all shaders beforehand
+
+[docs/materials.md](docs/materials.md) explains them, [MATERIAL_SYSTEM_STATUS.md](MATERIAL_SYSTEM_STATUS.md) says what is done.
+
 ## Height maps
 
 Terrain made in Gaea or any other tool goes on the planet as a height map:

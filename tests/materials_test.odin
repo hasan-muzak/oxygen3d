@@ -100,7 +100,7 @@ materials_reach_the_picture :: proc(t: ^testing.T) {
 	testing.expectf(t, abs(color.r - 0.78) < 0.02 && abs(color.b - 0.73) < 0.02, "ceramic: %v", color)
 	testing.expect(t, b.stage.r.lighting.special)
 	_ = os.make_directory("build/pictures")
-	save_ppm(b.stage.target, "build/pictures/materials.ppm")
+	save_target(b.stage.target, "build/pictures/materials.ppm")
 
 	// Numbers change without a shader being made.
 	compiled := b.materials.compiler.compiled + b.materials.compiler.hits
@@ -111,8 +111,8 @@ materials_reach_the_picture :: proc(t: ^testing.T) {
 	testing.expect_value(t, b.materials.compiler.compiled + b.materials.compiler.hits, compiled)
 }
 
-@(private = "file")
-save_ppm :: proc(target: gpu.Texture, path: string) {
+@(private)
+save_target :: proc(target: gpu.Texture, path: string) {
 	gpu.wait_idle()
 	w, h := target.desc.width, target.desc.height
 	raw := make([]byte, w * h * 4)
@@ -291,12 +291,12 @@ missing_pictures_are_grey :: proc(t: ^testing.T) {
 
 	pixels := make([][3]u8, 64 * 64)
 	defer delete(pixels)
-	for &p in pixels do p = {255, 0, 0}
+	for &p in pixels do p = {188, 0, 0} // half of the light, as sRGB has it
 	testing.expect(t, stbi.write_png(fmt.ctprintf("%s", picture), 64, 64, 3, raw_data(pixels), 64 * 3) != 0)
 	let_files_be_seen(t, &b)
 	testing.expectf(t, b.materials.pictures[0].problem == "", "there, and still: %s", b.materials.pictures[0].problem)
 	color, _ = seen(&b, 0, 1)
-	testing.expectf(t, color.r > 0.97 && color.g < 0.01, "red: %v", color)
+	testing.expectf(t, abs(color.r - 0.503) < 0.02 && color.g < 0.01, "red: %v", color)
 }
 
 @(private = "file")
@@ -363,7 +363,7 @@ crowds_wear_the_same_materials :: proc(t: ^testing.T) {
 	_ = os.make_directory("build/pictures")
 	things := take(&b)
 	defer delete(things)
-	save_ppm(b.stage.target, "build/pictures/material_things.ppm")
+	save_target(b.stage.target, "build/pictures/material_things.ppm")
 	for i in 0 ..< len(names) {
 		b.things.bodies[i].place = away
 		render.move_member(&b.crowd, members[i], places[i], b.things.bodies[i].turn, 1)
@@ -371,7 +371,7 @@ crowds_wear_the_same_materials :: proc(t: ^testing.T) {
 	settle(t, &b) // its shaders are asked for when it is seen
 	crowd := take(&b)
 	defer delete(crowd)
-	save_ppm(b.stage.target, "build/pictures/material_crowd.ppm")
+	save_target(b.stage.target, "build/pictures/material_crowd.ppm")
 	testing.expect_value(t, b.crowd.problem, "")
 	for i in 0 ..< len(names) {
 		b.things.bodies[i].place = places[i]

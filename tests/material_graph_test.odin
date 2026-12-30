@@ -1,7 +1,6 @@
 package tests
 
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -266,30 +265,6 @@ every_node_compiles :: proc(t: ^testing.T) {
 		material.destroy_job(job)
 	}
 	testing.expect_value(t, done, len(sent))
-}
-
-@(test)
-fuzz_never_gives_more_than_it_gets :: proc(t: ^testing.T) {
-	// The same formulas as in shaders/material_models.slang, summed over all directions.
-	share :: proc(roughness, nv: f64) -> f64 {
-		r, x := max(roughness, 0.15), max(nv, 0.03)
-		return math.exp(1.3098 - 9.8998 * x - 3.9206 * r + 19.1821 * x * r + 0.2856 * x * x + 2.1049 * r * r - 0.3138 * x * x * r - 10.8756 * x * r * r)
-	}
-	N :: 96
-	for ri in 0 ..= 8 do for vi in 0 ..= 9 {
-		r, nv := 0.15 + 0.85 * f64(ri) / 8, 0.04 + 0.96 * f64(vi) / 9
-		a, vx, sum := max(r * r, 0.0225), math.sqrt(1 - nv * nv), 0.0
-		for i in 0 ..< N do for j in 0 ..< N {
-			nl, phi := (f64(i) + 0.5) / N, math.PI * (f64(j) + 0.5) / N
-			side := math.sqrt(1 - nl * nl)
-			hx, hy, hz := side * math.cos(phi) + vx, side * math.sin(phi), nl + nv
-			s := math.sqrt(max(1 - hz * hz / (hx * hx + hy * hy + hz * hz), 0))
-			sum += (2 + 1 / a) * math.pow(max(s, 1e-4), 1 / a) / math.TAU / (4 * (nl + nv - nl * nv)) * nl
-		}
-		sum *= math.TAU / (N * N)
-		all_ := sum / max(1, share(r, nv) * 1.12)
-		testing.expectf(t, all_ <= 1.03, "roughness %.2f, angle %.2f: %.3f", r, nv, all_)
-	}
 }
 
 // Every material that comes with the engine is understood, and compiles for every way to draw it.
