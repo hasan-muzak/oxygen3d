@@ -25,4 +25,6 @@ What needs eyes or a moving camera is left. Start with `./build/oxygen --forest=
 | Close the window and start again without `--fresh` | Everything as it was left |
 | `--scene=Gallery`, F8, type into *Find* | Nodes that fit; the camera does not walk off while typing |
 | F8: Cmd+Z, Shift+Cmd+Z, Cmd+D, Delete, Home | Back, forward, a twin, gone, the whole graph |
+| `--landscape=1`, F9: raise a hill, Cmd+Z | A ring on the ground, a hill, gone again |
+| F9, *Work with* Copy, drag a box, press elsewhere | The piece lies there too; one Cmd+Z takes it away |
 | Esc twice | Panels close; the program stays |

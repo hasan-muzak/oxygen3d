@@ -90,6 +90,12 @@ Things and crowds can wear materials made of nodes, which become shaders while t
 
 [docs/materials.md](docs/materials.md) explains them, [MATERIAL_SYSTEM_STATUS.md](MATERIAL_SYSTEM_STATUS.md) says what is done.
 
+## Landscapes
+
+    ./build/oxygen --landscape=1               # mountains and rivers from a number; F9 has brushes, roads, rivers and layers
+
+[docs/landscape.md](docs/landscape.md) explains them, [LANDSCAPE_SYSTEM_STATUS.md](LANDSCAPE_SYSTEM_STATUS.md) says what is done.
+
 ## Height maps
 
 Terrain made in Gaea or any other tool goes on the planet as a height map:
