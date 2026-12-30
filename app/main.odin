@@ -31,6 +31,7 @@ Options :: struct {
 	memory_limit:  f64    `usage:"With --suite or --size, gigabytes the GPU may hold; larger sizes are left out (default 80 % of what the system advises)."`,
 	size:          string `usage:"Size of the picture, such as 4K or 3840x2160, whatever the display; the window shows it scaled to fit."`,
 	suite_path:    string `usage:"With --suite, only this path: Walk, Flight or Turn."`,
+	suite_steps:   string `usage:"With --suite and --crowd, ways to compare, such as Bodies,CPU,Frustum,Levels,Occlusion, or all (default All, the whole of the new way)."`,
 	suite_mode:    string `usage:"With --suite, only modes with this in their name, such as Temporal."`,
 	report:        string `usage:"Save the --bench results here as JSON."`,
 	compare:       string `usage:"Compare the --bench results with a saved report; fails when slower."`,
@@ -67,6 +68,9 @@ Options :: struct {
 	grass_reach:   f64    `usage:"With --forest, metres up to which grass stands (default from its number)."`,
 	tree_triangles: int   `usage:"With --forest, triangles of a tree near the camera (default 6000)."`,
 	plain_forest:  bool   `usage:"With --forest, one picture per surface instead of two."`,
+	crowd:         Crowd_Scene `usage:"A made-up place full of stiff things: Rocks, City, Open or Dynamic."`,
+	crowd_count:   int    `usage:"With --crowd, how many (default 100000)."`,
+	crowd_steps:   Crowd_Steps `usage:"With --crowd, how much is done in the new way: All (default), Bodies, CPU, Frustum, Levels or Occlusion."`,
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	mirrors:       int    `usage:"Put this many mirrors in front of the camera, the first of them lying like a pond."`,
 	probes:        int    `usage:"Put this many probes for reflections in front of the camera, with a shiny ball in each."`,
@@ -380,7 +384,7 @@ copy_view :: proc(window: ^sdl3.Window, panel: ^overlay.Overlay, c: Fly_Camera) 
 	_ = sdl3.SetWindowTitle(window, fmt.ctprint(message))
 }
 
-run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
+run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^Crowds) -> bool {
 	ground := render.make_ground(r.settings)
 	camera := make_camera(o, &ground)
 	target := gpu.create_texture({
@@ -399,7 +403,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 		render.render(r, view, target)
 		gpu.end_frame()
 		// Temporal filtering needs a while to converge on a still picture.
-		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) do break
+		if settled > (o.aa == .Off ? 4 : 70) && (o.no_terrain || (r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0)) && render.crowd_pending(r) == 0 do break
 	}
 	r.debug = show
 	if show != .None do for _ in 0 ..< 40 {
@@ -417,6 +421,10 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 	if o.forest > 0 {
 		n := render.scatter_count(r, camera.position)
 		fmt.printfln("made-up forest: %d trees, %d stones, %d tufts of grass around the camera; %d drawn with %d triangles, %d left out", n.standing[.Trees], n.standing[.Shrubs], n.standing[.Herbs], n.drawn, n.triangles, n.lost)
+	}
+	if o.crowd != .None && o.crowd_steps != .Bodies {
+		n := render.crowd_count(r)
+		fmt.printfln("crowd: %d drawn with %d triangles, levels %v; %v", n.drawn, n.triangles, n.levels, r.crowd.numbers)
 	}
 	if o.capture != "" {
 		gpu.wait_idle()
@@ -442,6 +450,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 		}
 		environment.advance(&r.env.clock, 1.0 / 60)
 		if o.things > 0 do movers_step(movers, f64(i) / 60)
+		crowds_step(crowds, i)
 		if o.strike > 0 && i == 10 do render.strike_lightning(r, camera.position + camera.heading * o.strike)
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
@@ -508,7 +517,7 @@ save_trace :: proc(panel: ^overlay.Overlay) {
 	overlay.set_message(panel, profile.write_trace(name) ? fmt.tprintf("saved %s", name) : "could not save the trace")
 }
 
-run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers) {
+run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers: ^Movers, crowds: ^Crowds) {
 	settings := r.settings
 	surface := render.make_ground(settings)
 	camera := make_camera(o, &surface)
@@ -646,6 +655,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 		if output, ok := gpu.acquire_surface(); ok {
 			environment.advance(&r.env.clock, dt)
 			if o.things > 0 do movers_step(movers, r.seconds + dt)
+			crowds_step(crowds, int(r.seconds * 60))
 			if wanted != {} {
 				render.render(r, camera_basis(&camera), render.preview_picture(&preview, wanted), dt)
 				render.preview_draw(&preview, output)
@@ -674,12 +684,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			// The picture stays as it was set, and its volumes change owner.
 			picture, tone, volumes := r.picture, r.tone, r.volumes
 			r.volumes = {}
-			choices := render.choices_of(r)
+			choices, crowd_look := render.choices_of(r), r.crowd_look
 			mirrors, probes := slice.clone_to_dynamic(r.reflections.mirrors[:]), slice.clone(r.reflections.probes[:], context.temp_allocator)
 			render.destroy(r)
 			if !render.init(r, settings, env, anchor) do return
 			r.picture, r.tone, r.volumes = picture, tone, volumes
 			render.apply_choices(r, choices)
+			r.crowd_look = crowd_look
 			delete(r.reflections.mirrors)
 			r.reflections.mirrors = mirrors
 			render.replace_probes(r, probes)
@@ -841,9 +852,17 @@ main :: proc() {
 		movers_start(&movers, o.things, &first, &start, settings.terrain)
 		settings.things = &movers.things
 	}
+	if o.crowd_count <= 0 do o.crowd_count = 100_000
 	env, anchor := make_environment(o, first.position)
 	if o.suite != "" do os.exit(run_suite(o, settings, env, anchor) ? 0 : 1)
+	crowds: Crowds
+	if o.crowd != .None {
+		crowds_start(&crowds, o.crowd, o.crowd_count, &first, &start, o.crowd_steps == .Bodies)
+		if o.crowd_steps != .Bodies do settings.crowd = &crowds.crowd
+		else if settings.things == nil do settings.things = &crowds.things
+	}
 	if !render.init(r, settings, env, anchor) do os.exit(1)
+	crowds_look(r, o.crowd_steps)
 	place_reflections(r, &movers.things, o.mirrors, o.probes, &first, &start, settings.terrain)
 	if o.mirror_scale > 0 do r.reflections.look.mirror_scale = o.mirror_scale
 	if o.mirror_every > 0 do r.reflections.look.mirror_every = o.mirror_every
@@ -875,9 +894,9 @@ main :: proc() {
 	}
 	r.debug, r.debug_layer = o.show, o.show_layer
 	if headless {
-		if !run_headless(r, o, &movers) do os.exit(1)
+		if !run_headless(r, o, &movers, &crowds) do os.exit(1)
 	} else {
-		run_window(r, o, window, &movers)
+		run_window(r, o, window, &movers, &crowds)
 		sdl3.Quit()
 	}
 }

@@ -31,15 +31,16 @@ Mode :: struct {
 	aa:       render.Anti_Aliasing,
 	upscaler: string,
 	scale:    f32,
+	steps:    Crowd_Steps, // with --crowd
 }
 
 @(private = "file")
 MODES := [?]Mode {
-	{"native, no anti-aliasing", .Off, "", 1},
-	{"native, temporal", .Temporal, "", 1},
-	{"own temporal upscaling", .Temporal, "", 0.67},
-	{"MetalFX Spatial", .Temporal, "MetalFX Spatial", 0.67},
-	{"MetalFX Temporal", .Temporal, "MetalFX Temporal", 0.67},
+	{"native, no anti-aliasing", .Off, "", 1, .All},
+	{"native, temporal", .Temporal, "", 1, .All},
+	{"own temporal upscaling", .Temporal, "", 0.67, .All},
+	{"MetalFX Spatial", .Temporal, "MetalFX Spatial", 0.67, .All},
+	{"MetalFX Temporal", .Temporal, "MetalFX Temporal", 0.67, .All},
 }
 
 Path :: enum {
@@ -71,12 +72,26 @@ Result :: struct {
 	draw_calls:                              f64,
 	terrain_triangles, plant_triangles, plants: int, // drawn, median along the path
 	left_out:                                int, // plants there was no room for
+	crowd:                                   Crowd_Result,
+	upload:                                  f64, // KB sent to the GPU in each frame, median
 	memory, memory_metal:                    f64, // highest, MB: what the engine made, and all that Metal holds
 	memory_program:                          f64, // highest, MB: all of the program, which on this kind of Mac includes the GPU's
 	memory_forecast:                         f64, // MB for Metal, as told before the size was tried; 0 for small sizes
 	start:                                   f64, // seconds to make the renderer, with its shaders
 	passes:                                  []Pass_Time,
 	targets:                                 []Target, // textures of the engine, largest first
+}
+
+// Of the made-up places, at the end of the path.
+@(private = "file")
+Crowd_Result :: struct {
+	scene:     string,
+	steps:     Crowd_Steps,
+	members:   int,
+	drawn, triangles: int,
+	levels:    [render.MAX_CROWD_LEVELS]int,
+	outside, hidden, small, late: int,
+	kb_each:   f64, // GPU memory per member, KB
 }
 
 // Textures of the same label and size.
@@ -189,7 +204,7 @@ measure_frames :: proc(r: ^render.Renderer, target: gpu.Texture, frames: int, ca
 	}
 	gpu.wait_idle()
 
-	List :: enum { Wall, GPU, CPU, Wait, Shadows, Temporal, Post, Calls }
+	List :: enum { Wall, GPU, CPU, Wait, Shadows, Temporal, Post, Calls, Upload }
 	lists: [List][dynamic]f64
 	for &l in lists do l.allocator = context.temp_allocator
 	for &f in profile.state.frames {
@@ -210,7 +225,10 @@ measure_frames :: proc(r: ^render.Renderer, target: gpu.Texture, frames: int, ca
 		append(&lists[.Shadows], shadows)
 		append(&lists[.Temporal], temporal)
 		append(&lists[.Post], post)
-		for c in f.counters[:f.counter_count] do if c.name == "draw calls" do append(&lists[.Calls], c.value)
+		for c in f.counters[:f.counter_count] {
+			if c.name == "draw calls" do append(&lists[.Calls], c.value)
+			if c.name == "upload" do append(&lists[.Upload], c.value)
+		}
 	}
 	walls := lists[.Wall][:]
 	if len(walls) == 0 do return
@@ -226,6 +244,7 @@ measure_frames :: proc(r: ^render.Renderer, target: gpu.Texture, frames: int, ca
 	out.waiting, out.waiting_p95 = at_share(lists[.Wait][:], 0.5), at_share(lists[.Wait][:], 0.95)
 	out.shadows, out.temporal, out.post = at_share(lists[.Shadows][:], 0.5), at_share(lists[.Temporal][:], 0.5), at_share(lists[.Post][:], 0.5)
 	out.draw_calls = at_share(lists[.Calls][:], 0.5)
+	out.upload = at_share(lists[.Upload][:], 0.5) / 1e3
 	out.memory, out.memory_metal, out.memory_program = f64(peak) / 1e6, f64(peak_metal) / 1e6, f64(peak_program) / 1e6
 	passes := make([dynamic]Pass_Time)
 	for row in profile.summarize() do if row.key.source == .GPU do append(&passes, Pass_Time{strings.clone(row.key.name), row.median, row.p95})
@@ -248,15 +267,23 @@ measure :: proc(o: Options, settings: render.Settings, env: environment.Environm
 	settings := settings
 	settings.anti_aliasing, settings.upscaler, settings.render_scale = mode.aa, mode.upscaler, mode.scale
 	settings.frame_budget, settings.lowest_scale = 0, 0 // the resolution inside stays what the mode says
+	ground := render.make_ground(settings)
+	start := make_camera(o, &ground)
+	crowds: Crowds
+	defer crowds_end(&crowds)
+	if o.crowd != .None {
+		crowds_start(&crowds, o.crowd, o.crowd_count, &start, &ground, mode.steps == .Bodies)
+		if mode.steps == .Bodies do settings.things = &crowds.things
+		else do settings.crowd = &crowds.crowd
+	}
 	began := time.tick_now()
 	r := new(render.Renderer)
 	defer free(r)
 	if !render.init(r, settings, env, anchor) do return {}, "the shaders could not be loaded"
 	defer render.destroy(r)
+	crowds_look(r, mode.steps)
 	start_time := time.duration_seconds(time.tick_since(began))
 	if mode.upscaler != "" && r.settings.upscaler != mode.upscaler do return {}, "not available on this GPU"
-	ground := render.make_ground(settings)
-	start := make_camera(o, &ground)
 	first := path_camera(path, start, 0, &ground)
 
 	// A large size is only tried after a small one has told how much memory it takes.
@@ -278,21 +305,32 @@ measure :: proc(o: Options, settings: render.Settings, env: environment.Environm
 	// Let everything load, and every pipeline be made.
 	for i in 0 ..< 900 {
 		draw_offscreen(r, first, target)
-		if i > 60 && r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0 do break
+		if i > 60 && r.terrain.planet.pending == 0 && len(r.terrain.planet.new_tiles) == 0 && render.scatter_pending(r) == 0 && render.shadows_pending(r) == 0 && render.crowd_pending(r) == 0 do break
 	}
 	if held := gpu.allocated(); held > limit do return {}, fmt.tprintf("took %.1f GB, the limit is %.1f GB", f64(held) / 1e9, f64(limit) / 1e9)
 	count := render.scatter_count(r, first.position)
-	Way :: struct { path: Path, start: Fly_Camera, ground: ^planet.Ground }
-	way := Way{path, start, &ground}
+	Way :: struct { path: Path, start: Fly_Camera, ground: ^planet.Ground, crowds: ^Crowds }
+	way := Way{path, start, &ground, &crowds}
 	ok: bool
 	out, ok = measure_frames(r, target, SUITE_FRAMES, proc(data: rawptr, frame: int) -> render.Camera {
 		w := (^Way)(data)
+		crowds_step(w.crowds, frame)
 		return path_camera(w.path, w.start, frame, w.ground)
 	}, &way)
 	if !ok do return {}, "no frame was measured"
 	if mode.scale == 1 && out.inside != size do return {}, "was not drawn in its full size" // a mistake in the engine
 	out.mode, out.path, out.start = mode.name, strings.clone(fmt.tprint(path)), start_time
 	out.memory_forecast = f64(forecast) / 1e6
+	if o.crowd != .None {
+		k := &out.crowd
+		k.scene, k.steps, k.members = fmt.aprint(o.crowd), mode.steps, mode.steps == .Bodies ? len(crowds.things.bodies) : crowds.crowd.count
+		n, seen := render.crowd_count(r), r.crowd.numbers
+		k.drawn, k.triangles, k.levels = n.drawn, n.triangles, n.levels
+		k.outside, k.hidden, k.small, k.late = seen.outside, seen.hidden, seen.small, seen.late
+		bytes := 0
+		for m in gpu.memory() do if m.label == "crowd" || m.label == "crowd view" do bytes += m.bytes
+		k.kb_each = f64(bytes) / 1e3 / f64(max(k.members, 1))
+	}
 	out.trees, out.rocks, out.grass = count.standing[.Trees], count.standing[.Shrubs], count.standing[.Herbs]
 
 	// Counting copies buffers, so it comes after the clock has stopped: the same path once more, at a few places.
@@ -411,7 +449,7 @@ parse_size :: proc(text: string) -> (size: [2]int, ok: bool) {
 run_suite :: proc(o: Options, settings: render.Settings, env: environment.Environment, anchor: [3]f64) -> bool {
 	m := describe_machine()
 	if o.memory_limit > 0 do m.memory_limit_gb = o.memory_limit
-	m.note = o.forest > 0 ? "The forest is made up by a program (engine/forest), to load the engine. It says nothing about a forest made by artists." : "Bare ground and sky, no plants."
+	m.note = o.crowd != .None ? fmt.aprintf("A made-up place (app/crowds.odin) called %v with %d members, to load the engine.", o.crowd, o.crowd_count) : o.forest > 0 ? "The forest is made up by a program (engine/forest), to load the engine. It says nothing about a forest made by artists." : "Bare ground and sky, no plants."
 	fmt.printfln("%s, %v, %.0f GB (%.1f GB advised), %s, display %s", m.gpu, m.families, m.memory_gb, m.working_set_gb, m.system, m.display)
 	fmt.println(m.note)
 	sizes := make([dynamic][2]int, context.temp_allocator)
@@ -428,7 +466,20 @@ run_suite :: proc(o: Options, settings: render.Settings, env: environment.Enviro
 	fmt.printfln("%-26s %-6s %-9s %-9s %6s %6s %7s %7s %7s %7s %7s %7s %6s %7s %7s", "", "path", "output", "inside", "fps", "1% low", "frame", "95%", "99%", "GPU", "95%", "99%", "CPU", "plants", "MB")
 	for size in sizes do for path in Path {
 		if o.suite_path != "" && !strings.equal_fold(o.suite_path, fmt.tprint(path)) do continue
-		for mode in MODES {
+		modes := make([dynamic]Mode, context.temp_allocator)
+		for m in MODES {
+			if o.crowd == .None || o.suite_steps == "" {
+				append(&modes, m)
+				continue
+			}
+			for steps in Crowd_Steps {
+				if steps == .All || (!strings.equal_fold(o.suite_steps, "all") && !strings.contains(o.suite_steps, fmt.tprint(steps))) do continue
+				k := m
+				k.steps, k.name = steps, fmt.aprintf("%s, %v", m.name, steps)
+				append(&modes, k)
+			}
+		}
+		for mode in modes {
 			if o.suite_mode != "" && !strings.contains(strings.to_lower(mode.name, context.temp_allocator), strings.to_lower(o.suite_mode, context.temp_allocator)) do continue
 			n, problem := measure(o, settings, env, anchor, mode, path, size)
 			if problem != "" {

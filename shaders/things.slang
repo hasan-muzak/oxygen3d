@@ -2,6 +2,9 @@
 // where it was in the last frame, whatever moved it: the thing as a whole, its bones, a wave, or a new shape.
 #include "things_common.slang"
 #include "lighting_common.slang"
+#if CROWD
+#include "crowd_common.slang"
+#endif
 
 struct Shadow_View {
     float4x4 view_proj;  // from positions relative to the camera to the map
@@ -12,11 +15,35 @@ ConstantBuffer<Frame>          frame;
 ConstantBuffer<Shadow_View>    view;
 #endif
 StructuredBuffer<Thing_Vertex> vertices;
+#if CROWD
+// Places that stay on the GPU; see crowd_common.slang. They are stiff.
+ConstantBuffer<Crowd_Eye>      eye;
+StructuredBuffer<Chunk>        chunks;
+StructuredBuffer<Placed>       placed;
+StructuredBuffer<Placed>       before;
+StructuredBuffer<Paint>        paints;
+StructuredBuffer<uint>         state;
+StructuredBuffer<uint2>        list;
+StructuredBuffer<Lot>          lot;
+
+// What a fragment needs to know about the thing it belongs to.
+Body body_of(uint place) {
+    Paint  p = paints[place];
+    Body   b = {};
+    b.color = float4(f16tof32(p.color.x), f16tof32(p.color.x >> 16), f16tof32(p.color.y), f16tof32(p.color.y >> 16));
+    b.info.w = p.info;
+    b.own = p.own;
+    return b;
+}
+#else
 #if MOVING
 StructuredBuffer<Thing_Vertex> vertices_before;
 #endif
 StructuredBuffer<Bone>         bones;
 StructuredBuffer<Body>         bodies;
+
+Body body_of(uint place) { return bodies[place]; }
+#endif
 
 struct Varyings {
     float4 position : SV_Position;
@@ -30,8 +57,47 @@ struct Varyings {
 #if MOVING
     float4 was      : TEXCOORD3;  // on the screen, in the last frame
 #endif
+#if FADE
+    nointerpolation uint fade : TEXCOORD7;
+#endif
 #endif
 };
+
+#if CROWD
+[shader("vertex")]
+Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    uint2  chosen = list[state[OFFSETS + lot[0].lot] + instance];
+    Placed p = placed[chosen.x];
+    int3   cell = chunks[chosen.x / CHUNK].cell;
+    Thing_Vertex v = vertices[vertex];
+    float4 turn = placed_turn(p.turn);
+    float3 stretch = placed_stretch(p), at = float3(v.x, v.y, v.z);
+    float3 world = from_cell(cell, p.at + turned(turn, at * stretch), eye.cell, eye.spot);
+    Varyings o;
+#if SHADOW
+    o.position = mul(view.view_proj, float4(world, 1));
+#else
+    o.position = mul(frame.view_proj, float4(world, 1));
+#if SIDE
+    o.clip = dot(frame.clip.xyz, world) + frame.clip.w;
+#endif
+    o.world = world;
+    o.normal = turned(turn, octahedral(v.normal) / stretch);
+    o.body = chosen.x;
+#if FADE
+    o.fade = chosen.y;
+#endif
+#if MOVING
+    if (eye.spot.w > 0) {
+        Placed q = before[chosen.x];
+        // One that was not there before has kind 0; the fragments ask for that.
+        o.was = (q.kind & 4095u) == 0 ? float4(0) : mul(frame.previous_view_proj, float4(from_cell(cell, q.at + turned(placed_turn(q.turn), at * placed_stretch(q)), eye.cell_before, eye.spot_before), 1));
+    } else o.was = mul(frame.previous_view_proj, float4(world + frame.camera_step.xyz, 1));
+#endif
+#endif
+    return o;
+}
+#else
 
 [shader("vertex")]
 Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
@@ -58,6 +124,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 #endif
     return o;
 }
+#endif
 
 #if !SHADOW
 struct Target {
@@ -69,7 +136,13 @@ struct Target {
 
 [shader("fragment")]
 Target fragment_main(Varyings i) {
-    Body b = bodies[i.body];
+#if FADE
+    // Two levels of detail that change over cover each other's holes.
+    float noise = pixel_noise(i.position.xy, frame.size.z);
+    if ((i.fade & 256u) != 0) noise = 1 - noise;
+    if (float(i.fade & 255u) / 255 <= noise) discard;
+#endif
+    Body b = body_of(i.body);
     Surface s;
     s.albedo = b.color.rgb;
     s.roughness = b.color.a;

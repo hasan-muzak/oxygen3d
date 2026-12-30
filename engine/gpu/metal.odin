@@ -780,6 +780,13 @@ end_compute :: proc() {
 }
 
 // Fills the mips of textures from their full size.
+// In the frame that is being recorded.
+copy_buffer :: proc(from, to: Buffer, bytes: int) {
+	e := frame().cmd->blitCommandEncoder()
+	e->copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size((^MTL.Buffer)(from.native), 0, (^MTL.Buffer)(to.native), 0, NS.UInteger(bytes))
+	e->endEncoding()
+}
+
 generate_mips :: proc(textures: ..Texture) {
 	e := frame().cmd->blitCommandEncoder()
 	for t in textures do e->generateMipmapsForTexture((^MTL.Texture)(t.native))
@@ -788,7 +795,7 @@ generate_mips :: proc(textures: ..Texture) {
 
 // `more_colors` are drawn to together with `color`. `layer` is the one to draw to in
 // every target that is an array.
-begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0) {
+begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := Load.Clear, more_colors: []Texture = nil, layer := 0, keep_depth := false) {
 	d := MTL.RenderPassDescriptor.renderPassDescriptor()
 	for i in 0 ..= len(more_colors) {
 		texture := i == 0 ? color : more_colors[i - 1]
@@ -808,7 +815,7 @@ begin_render :: proc(name: string, color: Texture, depth: Texture = {}, load := 
 		z := d->depthAttachment()
 		z->setTexture((^MTL.Texture)(depth.native))
 		z->setSlice(NS.UInteger(layer))
-		z->setLoadAction(.Clear)
+		z->setLoadAction(keep_depth ? .Load : .Clear)
 		z->setStoreAction(.Store)
 		z->setClearDepth(0) // reversed-Z: 0 is infinitely far
 	}

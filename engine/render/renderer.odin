@@ -22,6 +22,7 @@ Settings :: struct {
 	models:       ^Models, // what stands on the ground; nil for nothing
 	scatter:      bool,  // draw the models; needs the terrain
 	things:       ^Things, // what moves by itself; nil for nothing
+	crowd:        ^Crowd, // many stiff things that live on the GPU; nil for nothing
 	outdoors:     bool,  // sun, sky and air; off shows plain colours before black
 	shadows:      bool,  // of the sun; needs outdoors and the terrain
 	glare:        bool,  // around bright things; needs outdoors
@@ -94,6 +95,7 @@ Renderer :: struct {
 	near:        Near_Look,
 	reflections: Local_Reflections, // mirrors and probes, placed by the app
 	smaa:        Smaa_Look, // with Anti_Aliasing.SMAA
+	crowd_look:  Crowd_Look,
 	debug:       Debug_View,
 	debug_layer: int,
 
@@ -111,6 +113,7 @@ Renderer :: struct {
 	shadows:    Shadows,
 	glare:      Glare,
 	things:     Things_Draw,
+	crowd:      Crowd_Draw,
 	temporal:   Temporal,
 	upscaling:  Upscaling,
 	past:       Past,
@@ -161,6 +164,8 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
 	if with_things(settings) do things_init(&r.things, settings) or_return
+	if with_crowd(settings) do crowd_init(&r.crowd, settings) or_return
+	r.crowd_look = DEFAULT_CROWD_LOOK
 	if with_history(settings) do temporal_init(&r.temporal, settings) or_return
 	light_init(r) or_return
 	develop_init(&r.develop) or_return
@@ -178,6 +183,7 @@ destroy :: proc(r: ^Renderer) {
 	terrain_destroy(&r.terrain)
 	scatter_destroy(&r.scatter)
 	things_destroy(&r.things)
+	crowd_destroy(&r.crowd)
 	temporal_destroy(&r.temporal)
 	upscaling_destroy(&r.upscaling)
 	reflections_destroy(&r.reflections)
@@ -411,6 +417,11 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 	}
 
+	if with_shadows && (with_things(r.settings) || with_crowd(r.settings)) do r.things.cascade = place_cascade(camera.position, sun.direction, THING_SHADOWS)
+	if with_crowd(r.settings) {
+		crowd_update(r, camera.position, past.eye)
+		crowd_look(r, view.planes)
+	}
 	if with_things(r.settings) do things_prepare(r, view.planes, camera.position, past.eye, sun.direction, with_shadows)
 
 	air, shadows: gpu.Buffer_Slice
@@ -430,7 +441,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		sky_light_update(&r.sky_light, r, frame, air, sun.direction, above, altitude)
 		if with_shadows do shadows_draw(&r.shadows, r, frame, camera.position)
-		if with_shadows && with_things(r.settings) do things_draw_shadows(r, frame, camera.position)
+		if with_shadows && (with_things(r.settings) || with_crowd(r.settings)) do things_draw_shadows(r, frame, camera.position)
 		constants_of_shadows := with_shadows ? shadow_constants(&r.shadows, camera.position, sun.angular_radius, &r.things.cascade) : Shadow_Constants{}
 		shadows = gpu.upload(&constants_of_shadows)
 		if with_relief(r.settings) && altitude < SPACE_HEIGHT do indirect_update(&r.indirect, r, frame, air, shadows, camera.position)
@@ -445,10 +456,12 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = targets[:t.moving ? 2 : 1])
 	// What the models hide of the ground need not be drawn.
 	if with_things(r.settings) do things_draw(r, &r.things.view, r.things.solid, frame, {}, t.moving)
+	if with_crowd(r.settings) do crowd_draw(r, &r.crowd.picture, r.crowd.solid, r.crowd.fading, frame)
 	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.holes, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.solid, frame)
 	gpu.end_render()
+	if crowd_asks_depth(r) do crowd_draw_late(r, view.planes, frame, targets[:t.moving ? 2 : 1])
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
 	if with_pyramid(r.settings) do occlusion_draw(r, frame)
 	// Before the light, because what is mirrored comes from the last picture.

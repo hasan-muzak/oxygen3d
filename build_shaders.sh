@@ -29,7 +29,8 @@ for side in "" _side; do
 	# Models on the ground, and things that move by themselves.
 	compile scatter "scatter_holes$side" -DHOLES=1 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 	compile scatter "scatter$side" -DHOLES=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
-	compile things "things$side" -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
+	compile things "things$side" -DCROWD=0 -DFADE=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
+	compile things "crowd$side" -DCROWD=1 -DFADE=0 -DSHADOW=0 -DMOVING=0 -DSIDE="$x"
 done
 compile terrain_shadow terrain_shadow
 # Models on the ground: where they stand, what is in view, and the drawing.
@@ -38,8 +39,18 @@ compile scatter_plant scatter_plant_maps -DMAPS=1
 compile scatter_select scatter_select
 compile scatter scatter_shadow -DHOLES=1 -DSHADOW=1 -DMOVING=0 -DSIDE=0
 compile scatter scatter_moving -DHOLES=0 -DSHADOW=0 -DMOVING=1 -DSIDE=0
-compile things things_moving -DSHADOW=0 -DMOVING=1 -DSIDE=0
-compile things things_shadow -DSHADOW=1 -DMOVING=0 -DSIDE=0
+compile things things_moving -DCROWD=0 -DFADE=0 -DSHADOW=0 -DMOVING=1 -DSIDE=0
+compile things things_shadow -DCROWD=0 -DFADE=0 -DSHADOW=1 -DMOVING=0 -DSIDE=0
+# Many stiff things: what is seen of them, and the drawing.
+compile crowd_apply crowd_apply
+compile crowd_tell crowd_tell
+compile crowd_select crowd_select -DLATE=0
+compile crowd_select crowd_select_late -DLATE=1
+compile farthest farthest
+compile things crowd_shadow -DCROWD=1 -DFADE=0 -DSHADOW=1 -DMOVING=0 -DSIDE=0
+compile things crowd_fade -DCROWD=1 -DFADE=1 -DSHADOW=0 -DMOVING=0 -DSIDE=0
+compile things crowd_moving -DCROWD=1 -DFADE=0 -DSHADOW=0 -DMOVING=1 -DSIDE=0
+compile things crowd_moving_fade -DCROWD=1 -DFADE=1 -DSHADOW=0 -DMOVING=1 -DSIDE=0
 # Air, sky and light.
 compile atmosphere_tables atmosphere_tables
 for weather in "" _weather; do
@@ -109,7 +120,7 @@ for out in scatter scatter_moving scatter_holes scatter_side scatter_holes_side;
 	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"
 done
 # Slang (2026) knows clip distances but writes them without their name, and hands them to the fragments, where Metal has none.
-for out in terrain_side terrain_layers_side things_side scatter_side scatter_holes_side; do
+for out in terrain_side terrain_layers_side things_side crowd_side scatter_side scatter_holes_side; do
 	sed -e 's/^\(    float clip_[0-9]*\) \[\[\]\];/\1 [[clip_distance]];/' -e '/^\[\[fragment\]\]/s/ float clip_[0-9]*,//' "build/shaders/$out.metal" > "build/shaders/$out.tmp"
 	grep -q "clip_distance" "build/shaders/$out.tmp"
 	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"
