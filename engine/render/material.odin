@@ -43,6 +43,7 @@ Input :: enum {
 Layer_Info :: struct {
 	average: [4]f32, // rgb: mean colour, w: 1 / size (1/m)
 	offset:  [4]f32, // xyz: the camera's place in the texture, w: strength of the normals
+	more:    [4]f32, // x: how softly it meets the others
 }
 
 // Must match Rule in shaders/material.slang.
@@ -71,6 +72,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 			size:   f64,
 			tint:   Maybe([3]f32),
 			bump:   Maybe(f32),
+			soft:   Maybe(f32), // 0.02 for stones that stick out with hard edges, 0.25 as usual, 1 for snow or sand that blows over
 		},
 		rules: []struct {
 			layer:   string,
@@ -143,7 +145,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 			details[i][p * 4 + 3] = arm[from]
 		}
 		mean := sum / (N * N)
-		m.layers[i] = {{f32(mean.x), f32(mean.y), f32(mean.z), f32(1 / layer.size)}, {0, 0, 0, layer.bump.? or_else 1}}
+		m.layers[i] = {{f32(mean.x), f32(mean.y), f32(mean.z), f32(1 / layer.size)}, {0, 0, 0, layer.bump.? or_else 1}, {clamp(layer.soft.? or_else 0.25, 0.01, 2), 0, 0, 0}}
 		m.sizes[i] = layer.size
 	}
 

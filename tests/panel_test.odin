@@ -172,6 +172,24 @@ landscape_panel_shapes_the_land :: proc(t: ^testing.T) {
 	painted := 0
 	for p in l.paint do if p.amount > 200 do painted += 1
 	testing.expectf(t, len(o.land.points) == 3 && painted > 5, "the road has %d points and covers %d samples", len(o.land.points), painted)
+	overlay.landscape_key(o, .Finish)
+	// A piece of land with a hill, copied and put down elsewhere, in one step that can be taken back.
+	o.land.work = .Brush
+	for i in 0 ..< 12 do hand(&h, 900 - f32(i) * 8, 500, true)
+	hand(&h, 800, 500, false)
+	o.land.work = .Copy
+	hand(&h, 500, 500, true)
+	hand(&h, 1200, 85, true)
+	hand(&h, 1200, 85, false)
+	steps := len(l.undo)
+	testing.expectf(t, o.land.work == .Paste && len(o.land.piece.heights) >= 64 && len(l.undo) == steps, "nothing was copied: %s", o.land.message)
+	had := slice.clone(l.height)
+	defer delete(had)
+	for _ in 0 ..< 3 do hand(&h, 900, 120, true) // held for three frames, but pasted once
+	hand(&h, 900, 120, false)
+	testing.expectf(t, len(l.undo) == steps + 1 && !slice.equal(l.height, had), "pasting made %d steps", len(l.undo) - steps)
+	overlay.landscape_key(o, .Undo)
+	testing.expect(t, slice.equal(l.height, had), "Undo did not take the pasted piece away")
 	layers := len(l.layers)
 	testing.expect(t, click(&h, "New layer"))
 	testing.expect(t, len(l.layers) == layers + 1, "no new layer")

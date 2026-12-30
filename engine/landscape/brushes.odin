@@ -232,6 +232,11 @@ Piece :: struct {
 	heights:    []f32,
 }
 
+destroy_piece :: proc(p: ^Piece) {
+	delete(p.heights)
+	p^ = {}
+}
+
 copy_region :: proc(l: ^Landscape, area: Region, allocator := context.allocator) -> (p: Piece) {
 	r := overlap(area, whole(l))
 	if is_empty(r) do return

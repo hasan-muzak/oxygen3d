@@ -112,6 +112,11 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
         else if (s > share.z) { share.z = s; best.z = i; }
     }
 
+    // Between a hard edge and a soft one the wish of the stronger layer counts more, so nothing jumps where they change places.
+    float soft = 0, all = 0;
+    for (int a = 0; a < 3; a++) if (best[a] >= 0) { soft += ground.layers[best[a]].more.x * share[a]; all += share[a]; }
+    soft = max(soft / max(all, 1e-4), 0.01);
+
     float3 colors[3];
     Turned turns[3];
     float3 high = -1;
@@ -119,7 +124,7 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
     for (int k = 0; k < 3; k++) {
         colors[k] = 0;
         // Even with its highest stones this layer would stay below the others.
-        if (share[k] * 1.5 + 1 <= top - 0.25 || (k > 0 && share[k] < 0.12)) continue;
+        if (share[k] * 1.5 + 1 <= top - soft || (k > 0 && share[k] < 0.12)) continue;
         Layer  l = ground.layers[best[k]];
         float  scale = l.average.w * shrink;
         float2 uv = float2(l.offset[axes.x], l.offset[axes.y]) * shrink + float2(p[axes.x], p[axes.y]) * scale;
@@ -135,7 +140,7 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
         top = max(top, high[k]);
     }
     // Stones stick out of the grass instead of fading into it.
-    float3 blend = max(high - (top - 0.25), 0);
+    float3 blend = max(high - (top - soft), 0);
     blend /= blend.x + blend.y + blend.z;
 
     Detail o = {float3(0), float3(0), 0, 0};

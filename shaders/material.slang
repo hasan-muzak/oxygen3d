@@ -13,6 +13,7 @@ struct Rule {
 struct Layer {
     float4 average;  // rgb: mean colour, w: 1 / size (1/m)
     float4 offset;   // xyz: the camera's place in the texture, w: strength of the normals
+    float4 more;     // x: how softly it meets others: over which difference in height, 0 to 1 being the height of its picture
 };
 
 struct Ground_Rules {

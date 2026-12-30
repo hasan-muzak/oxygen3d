@@ -18,6 +18,8 @@ Work :: enum {
 	Brush,
 	Road,
 	River,
+	Copy,  // drag from one corner to the other
+	Paste, // press where the middle goes
 }
 
 @(private)
@@ -54,6 +56,9 @@ Landscape_Panel :: struct {
 	points:  [dynamic]landscape.Path_Point,
 	way:     ^landscape.Layer, // of the path that is being laid
 	width:   f64,
+	corner:  [2]f64, // where the piece to copy begins
+	piece:   landscape.Piece,
+	tall:    f32, // how many times as high it is pasted
 	aim:     Maybe([2]f64), // where the pointer meets the land, in its metres
 	asked:   render.Ground_Answer, // about that place
 	ring:    [dynamic][2]f32, // of the brush on the screen, in interface units; pairs of ends
@@ -68,7 +73,7 @@ Landscape_Panel :: struct {
 start_landscape :: proc(p: ^Landscape_Panel) {
 	if p.started do return
 	p.started = true
-	p.brush, p.width = landscape.DEFAULT_BRUSH, 14
+	p.brush, p.width, p.tall = landscape.DEFAULT_BRUSH, 14, 1
 	p.brush.tool = .Raise
 }
 
@@ -78,6 +83,7 @@ destroy_landscape :: proc(p: ^Landscape_Panel) {
 	delete(p.pixels)
 	delete(p.points)
 	delete(p.ring)
+	landscape.destroy_piece(&p.piece)
 	for a in p.alphas do delete(a)
 }
 
@@ -144,8 +150,7 @@ landscape_hand :: proc(o: ^Overlay, r: ^render.Renderer, camera: render.Camera, 
 		if !there do break
 		if down && !p.busy && !over_panel {
 			layer := work_layer(p)
-			if layer.locked || !layer.visible do p.message = layer.locked ? "This layer is locked." : "This layer is hidden."
-			else {
+			if can_work(p, layer) {
 				p.brush.alpha = alpha_picture(p)
 				p.brush.seed += 1
 				p.stroke = landscape.start_stroke(l, layer, p.brush, at)
@@ -163,7 +168,41 @@ landscape_hand :: proc(o: ^Overlay, r: ^render.Renderer, camera: render.Camera, 
 		if !down do p.busy = false
 		if there do draw_ring(p, camera, size, {tx, ty}, at, p.width / 2)
 		for q in p.points do draw_ring(p, camera, size, {tx, ty}, q.at, max(p.width / 4, 1))
+	case .Copy:
+		if there && down && !p.busy && !over_panel do p.busy, p.corner = true, at
+		if there && p.busy do draw_box(p, camera, size, {tx, ty}, p.corner, at)
+		if !down && p.busy {
+			p.busy = false
+			if !there do break
+			a, z := linalg.min(p.corner, at) / l.spacing, linalg.max(p.corner, at) / l.spacing
+			area := landscape.overlap({{int(a.x + 0.5), int(a.y + 0.5)}, {int(z.x + 0.5) + 1, int(z.y + 0.5) + 1}}, landscape.whole(l))
+			if area.high.x - area.low.x < 8 || area.high.y - area.low.y < 8 do p.message = "Too small to copy."
+			else {
+				landscape.destroy_piece(&p.piece)
+				p.piece = landscape.copy_region(l, area)
+				p.work, p.message = .Paste, "copied"
+			}
+		}
+	case .Paste:
+		half := [2]f64{f64(p.piece.wide - 1), f64(p.piece.tall - 1)} * l.spacing / 2
+		if there && half.x > 0 {
+			draw_box(p, camera, size, {tx, ty}, at - half, at + half)
+			if layer := work_layer(p); down && !p.busy && !over_panel && can_work(p, layer) {
+				low := (at - half) / l.spacing
+				landscape.begin_stroke(l)
+				landscape.paste_region(l, layer, p.piece, {int(math.round(low.x)), int(math.round(low.y))}, p.tall)
+				landscape.end_stroke(l)
+				p.done = true
+			}
+		}
+		p.busy = down && (p.busy || !over_panel)
 	}
+}
+
+@(private)
+can_work :: proc(p: ^Landscape_Panel, layer: ^landscape.Layer) -> bool {
+	p.message = layer.locked ? "This layer is locked." : !layer.visible ? "This layer is hidden." : ""
+	return !layer.locked && layer.visible
 }
 
 @(private)
@@ -203,11 +242,32 @@ end_path :: proc(p: ^Landscape_Panel) {
 draw_ring :: proc(p: ^Landscape_Panel, camera: render.Camera, size: [2]f32, t: [2]f64, at: [2]f64, radius: f64) {
 	if radius <= 0 do return
 	STEPS :: 48
+	places: [STEPS + 1][2]f64
+	for &q, i in places {
+		s, c := math.sincos(f64(i) * math.TAU / STEPS)
+		q = at + [2]f64{c, s} * radius
+	}
+	draw_line(p, camera, size, t, places[:])
+}
+
+// The same for a box from one corner to the other.
+@(private)
+draw_box :: proc(p: ^Landscape_Panel, camera: render.Camera, size: [2]f32, t: [2]f64, a, z: [2]f64) {
+	STEPS :: 16 // on each side
+	corners := [5][2]f64{a, {z.x, a.y}, z, {a.x, z.y}, a}
+	places: [4 * STEPS + 1][2]f64
+	for &q, i in places {
+		k := min(i / STEPS, 3)
+		q = linalg.lerp(corners[k], corners[k + 1], f64(i - k * STEPS) / STEPS)
+	}
+	draw_line(p, camera, size, t, places[:])
+}
+
+@(private)
+draw_line :: proc(p: ^Landscape_Panel, camera: render.Camera, size: [2]f32, t: [2]f64, places: [][2]f64) {
 	last: [2]f32
 	seen := false
-	for i in 0 ..= STEPS {
-		s, c := math.sincos(f64(i) * math.TAU / STEPS)
-		q := at + [2]f64{c, s} * radius
+	for q in places {
 		foot := render.landscape_position(p.shown, q)
 		d := foot * (1 + (f64(landscape.height_at(p.shown.ground, q)) + 0.3) / render.EARTH_RADIUS) - camera.position
 		z := linalg.dot(d, camera.forward)
@@ -288,7 +348,8 @@ landscape_panel :: proc(o: ^Overlay, p: ^Landscape_Panel, r: ^render.Renderer) {
 		before := p.work
 		choose_one(ui, "Work with", &p.work)
 		if before != p.work do end_path(p)
-		if p.work == .Brush {
+		switch p.work {
+		case .Brush:
 			b := &p.brush
 			choose_one(ui, "Tool", &b.tool)
 			slide(ui, "Radius", &b.radius, l.spacing, 1500, "m", .Powers, format = "%.0f")
@@ -312,7 +373,15 @@ landscape_panel :: proc(o: ^Overlay, p: ^Landscape_Panel, r: ^render.Renderer) {
 				kind := f64(b.kind)
 				if slide(ui, "Layer of the ground", &kind, 0, render.MAX_LAYERS - 1, format = "%.0f") do b.kind = u8(kind + 0.5)
 			}
-		} else {
+		case .Copy:
+			mu.layout_row(ui, {-1})
+			mu.label(ui, "Drag from one corner of a piece to the other.")
+		case .Paste:
+			mu.layout_row(ui, {-1})
+			if len(p.piece.heights) == 0 do mu.label(ui, "Nothing was copied yet.")
+			else do mu.label(ui, fmt.tprintf("%.0f x %.0f m; press where its middle goes.", f64(p.piece.wide - 1) * l.spacing, f64(p.piece.tall - 1) * l.spacing))
+			slide32(ui, "Times as high", &p.tall, -2, 2)
+		case .Road, .River:
 			slide(ui, "Width", &p.width, l.spacing, 200, "m", .Powers, format = "%.0f")
 			mu.layout_row(ui, {150, 110, -1})
 			mu.label(ui, fmt.tprintf("%d points", len(p.points)))
