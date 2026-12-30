@@ -109,16 +109,18 @@ cascade_radius :: proc "contextless" (first, distance: f64, count, i: int) -> f6
 }
 
 // Where a map should lie. The middle moves in steps of an eighth of the width, which
-// are whole texels, so edges of shadows fall on the same texels again.
-place_cascade :: proc "contextless" (camera, sun: [3]f64, radius: f64) -> (c: Cascade) {
+// are whole texels, so edges of shadows fall on the same texels again. The steps count from the middle of the `last` map
+// in this place. From the middle of the planet, the least turn of the sun would shift them by metres.
+place_cascade :: proc "contextless" (camera, sun: [3]f64, radius: f64, last := [3]f64{}) -> (c: Cascade) {
 	c.sun = sun
 	c.right = linalg.normalize(linalg.cross(abs(sun.z) < 0.99 ? [3]f64{0, 0, 1} : [3]f64{1, 0, 0}, sun))
 	c.up = linalg.cross(sun, c.right)
 	c.radius = radius
 	step := radius / 4
-	x := math.round(linalg.dot(camera, c.right) / step) * step
-	y := math.round(linalg.dot(camera, c.up) / step) * step
-	c.center = c.right * x + c.up * y + sun * linalg.dot(camera, sun)
+	d := camera - last
+	x := math.round(linalg.dot(d, c.right) / step) * step
+	y := math.round(linalg.dot(d, c.up) / step) * step
+	c.center = last + c.right * x + c.up * y + sun * linalg.dot(d, sun)
 	return
 }
 
@@ -161,7 +163,7 @@ shadows_plan :: proc(s: ^Shadows, t: ^Terrain, view: ^planet.View, sun: [3]f64, 
 		}
 		if urgency[i] == 0 do continue
 		s.pending += 1
-		s.wanted[i] = place_cascade(view.position, sun, radius)
+		s.wanted[i] = place_cascade(view.position, sun, radius, c.center)
 	}
 	clear(&s.chosen)
 	for len(s.chosen) < s.quality.shadow_updates {

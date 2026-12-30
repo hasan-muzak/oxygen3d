@@ -64,6 +64,7 @@ settle :: proc(t: ^testing.T, b: ^Bench) {
 			break
 		}
 	}
+	stage_settle(&b.stage) // the ground behind them loads over several frames, too
 	stage_draw(&b.stage, 4)
 }
 

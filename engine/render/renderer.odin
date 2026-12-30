@@ -421,7 +421,11 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 	}
 
-	if with_shadows && (with_things(r.settings) || with_crowd(r.settings)) do r.things.cascade = place_cascade(camera.position, sun.direction, THING_SHADOWS)
+	if with_shadows && (with_things(r.settings) || with_crowd(r.settings)) {
+		// Drawn in every frame, but in the same place for as long as it fits: edges would crawl with the sun otherwise.
+		c := &r.things.cascade
+		if place, light := cascade_fits(c, camera.position, sun.direction, THING_SHADOWS); !place || !light do c^ = place_cascade(camera.position, sun.direction, THING_SHADOWS, c.center)
+	}
 	if r.settings.materials != nil && (with_things(r.settings) || with_crowd(r.settings)) do materials_frame(r.settings.materials, r, sun_height)
 	if with_crowd(r.settings) {
 		crowd_materials(r)

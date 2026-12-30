@@ -1,5 +1,6 @@
 package tests
 
+import "../engine/environment"
 import "../engine/gpu"
 import "../engine/render"
 import "base:runtime"
@@ -359,4 +360,59 @@ moving_things_cast_shadows :: proc(t: ^testing.T) {
 	after := [2]f64{dark(&s, under_left), dark(&s, under_right)}
 	log.infof("dark below the ball and beside it: %.2f %.2f, and after a jump to the other side %.2f %.2f", before.x, before.y, after.x, after.y)
 	testing.expect(t, before.x > 0.9 && before.y < 0.1 && after.x < 0.1 && after.y > 0.9)
+}
+
+// The sun moves in every frame, by next to nothing. Edges of shadows under a camera that stands still must not notice.
+@(test)
+shadows_of_things_stand_still :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	W, H :: 640, 360
+	things: render.Things
+	defer render.destroy_things(&things)
+	s: Stage
+	settings := plain_settings(&things)
+	settings.weather = false
+	if !testing.expect(t, stage_start(&s, settings, W, H, .Clear, hours = 10)) do return
+	defer stage_end(&s)
+	stage_look(&s, 0, -60)
+	up := linalg.normalize(s.camera.position)
+	under := s.camera.position + s.camera.forward * (4 / -linalg.dot(s.camera.forward, up))
+	append(&things.bodies, render.make_body(render.add_ball(&things), under + s.r.sun.direction * 3))
+	things.bodies[0].size = 1
+	stage_settle(&s)
+	things.bodies[0].place = under + s.r.sun.direction * 3 // the sun is known now
+	restless: [2]f64
+	for &most, i in restless {
+		s.r.env.clock.speed = f64(i)
+		stage_draw(&s, 40)
+		before := stage_picture(&s)
+		for _ in 0 ..< 45 {
+			environment.advance(&s.r.env.clock, 1.0 / 60)
+			stage_draw(&s, 1)
+			now := stage_picture(&s)
+			sum := 0
+			for p, k in now do sum += abs(int(p.g) - int(before[k].g))
+			most = max(most, f64(sum) / (W * H))
+			delete(before)
+			before = now
+		}
+		delete(before)
+	}
+	log.infof("the largest change from one picture to the next: %.4f with a standing sun, %.4f with a moving one", restless[0], restless[1])
+	testing.expect(t, restless[1] < restless[0] * 1.3 + 0.002)
+
+	// Later maps continue the texels of the one before, however the sun has turned.
+	sun := s.r.sun.direction
+	c := render.place_cascade(s.camera.position, sun, 60)
+	for _ in 0 ..< 20 {
+		sun = linalg.normalize(sun + s.camera.right * 0.0008)
+		n := render.place_cascade(s.camera.position, sun, 60, c.center)
+		texel := 2 * n.radius / 2048
+		for axis in ([?][3]f64{n.right, n.up}) {
+			texels := linalg.dot(n.center - c.center, axis) / texel
+			testing.expectf(t, abs(texels - math.round(texels)) < 1e-3, "the map moved by %v texels", texels)
+		}
+		c = n
+	}
 }
