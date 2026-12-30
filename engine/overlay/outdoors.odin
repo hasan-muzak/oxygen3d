@@ -33,17 +33,19 @@ slide :: proc(ui: ^mu.Context, label: string, value: ^f64, low, high: f64, unit 
 	defer mu.pop_id(ui)
 	mu.layout_row(ui, {150, -120, -1})
 	mu.label(ui, label)
+	// The limits are in the unit of the value, not in the one that is shown.
+	least, most := low * factor, high * factor
 	x := f32(value^ * factor)
 	// The value stands beside the slider with its unit, so the slider's own number is hidden.
 	shown := ui.style.colors[.TEXT]
 	ui.style.colors[.TEXT].a = 0
 	switch scale {
 	case .Even:
-		if .CHANGE in mu.slider(ui, &x, f32(low), f32(high)) do changed = true
+		if .CHANGE in mu.slider(ui, &x, f32(least), f32(most)) do changed = true
 		if changed do value^ = f64(x) / factor
 	case .Powers:
-		p := f32(math.log10(max(value^ * factor, low * 0.1)))
-		if .CHANGE in mu.slider(ui, &p, f32(math.log10(low)), f32(math.log10(high))) {
+		p := f32(math.log10(max(value^ * factor, least * 0.1)))
+		if .CHANGE in mu.slider(ui, &p, f32(math.log10(least)), f32(math.log10(most))) {
 			changed = true
 			value^ = math.pow(10, f64(p)) / factor
 		}

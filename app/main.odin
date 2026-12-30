@@ -15,6 +15,7 @@ import "core:math"
 import "core:math/linalg"
 import "core:os"
 import "core:reflect"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -86,6 +87,7 @@ Options :: struct {
 	tone:          string `usage:"How light becomes display colours: AgX (default), ACES, Neutral, Filmic or Clipped."`,
 	show:          render.Debug_View `usage:"Show a part of the light instead of the picture, such as Cascades or Tables."`,
 	show_layer:    int    `usage:"Shadow map for --show=Shadow_Map, level for --show=Depth_Pyramid."`,
+	fresh:         bool   `usage:"Start the window with the usual settings instead of those of last time, and keep none."`,
 	settings:      bool   `usage:"Show the settings of the outdoors (F5)."`,
 	show_picture:  bool   `usage:"Show the settings of the picture (F6)."`,
 	no_outdoors:   bool   `usage:"Plain colours before black: no sun, sky, air or light."`,
@@ -267,6 +269,42 @@ make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera) {
 		turn(&camera, math.to_radians(o.yaw))
 	}
 	return
+}
+
+// What the window was left with, for the next start. Options on the command line go before it, and pictures and
+// measurements never read it.
+LAST_CHOICES :: "captures/last_settings.json"
+LAST_PICTURE :: "captures/last_picture.json"
+
+Kept :: struct {
+	choices: render.Choices,
+	picture: render.Picture,
+	tone:    render.Tone,
+	probes:  f64, // a sum that changes with any of their numbers
+	still:   f64, // seconds since the last change
+	saved:   bool,
+}
+
+what_is_set :: proc(r: ^render.Renderer) -> (k: Kept) {
+	k.choices, k.picture, k.tone = render.choices_of(r), r.picture, r.tone
+	for p, i in r.reflections.probes {
+		numbers := [?]f64{1, p.place.x, p.place.y, p.place.z, p.size.x, p.size.y, p.size.z, p.eye.x, p.eye.y, p.eye.z, p.fade, p.priority, f64(int(p.ball)), f64(int(p.moving)), f64(int(p.off))}
+		for x, j in numbers do k.probes += x * f64(i * len(numbers) + j + 1)
+	}
+	return
+}
+
+// Writes what was changed once it has rested for a moment, so nothing is lost if the program does not end well.
+keep_settings :: proc(k: ^Kept, r: ^render.Renderer, compared: bool, dt: f64, at_once := false) {
+	if compared do return // the panel shows the picture without its settings
+	now := what_is_set(r)
+	if now.choices != k.choices || now.picture != k.picture || now.tone != k.tone || now.probes != k.probes do k^ = now
+	k.still += dt
+	if k.saved || !(at_once || k.still > 1) do return
+	k.saved = true
+	_ = os.make_directory("captures")
+	if problem := render.save_choices(LAST_CHOICES, k.choices); problem != "" do fmt.eprintln(problem)
+	if problem := render.save_picture_file(LAST_PICTURE, {k.tone, k.picture, r.volumes, r.reflections.probes}); problem != "" do fmt.eprintln(problem)
 }
 
 // Marks options that were not given.
@@ -457,6 +495,8 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 	previous := time.tick_now()
 	title_time: f64
 	title_frames: int
+	kept := what_is_set(r)
+	kept.saved = true
 
 	for running {
 		gpu.autorelease_scope()
@@ -561,9 +601,15 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			// The picture stays as it was set, and its volumes change owner.
 			picture, tone, volumes := r.picture, r.tone, r.volumes
 			r.volumes = {}
+			choices := render.choices_of(r)
+			mirrors, probes := slice.clone_to_dynamic(r.reflections.mirrors[:]), slice.clone(r.reflections.probes[:], context.temp_allocator)
 			render.destroy(r)
 			if !render.init(r, settings, env, anchor) do return
 			r.picture, r.tone, r.volumes = picture, tone, volumes
+			render.apply_choices(r, choices)
+			delete(r.reflections.mirrors)
+			r.reflections.mirrors = mirrors
+			render.replace_probes(r, probes)
 			if o.look != "" do _ = render.load_look(r, o.look)
 			profile.reset(60)
 		}
@@ -576,6 +622,8 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 		settings.frame_budget, settings.lowest_scale = r.settings.frame_budget, r.settings.lowest_scale
 		settings.anti_aliasing, settings.upscaler, settings.render_scale = r.settings.anti_aliasing, r.settings.upscaler, r.settings.render_scale
 
+		if !o.fresh do keep_settings(&kept, r, panel.picture.apart, dt)
+
 		title_time += dt
 		title_frames += 1
 		if title_time >= 0.5 {
@@ -585,6 +633,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window, movers
 			title_time, title_frames = 0, 0
 		}
 	}
+	if !o.fresh do keep_settings(&kept, r, panel.picture.apart, 0, true)
 	gpu.wait_idle()
 }
 
@@ -614,6 +663,19 @@ main :: proc() {
 	settings.occlusion = !o.no_occlusion
 	settings.render_scale = o.scale > 0 ? f32(clamp(o.scale, 0.25, 1)) : o.aa != .Temporal && o.upscaler == "" ? 1 : settings.render_scale
 
+	last: Maybe(render.Choices)
+	if o.shot == "" && o.bench == 0 && o.suite == "" && !o.fresh && os.exists(LAST_CHOICES) {
+		c := render.Choices{settings.anti_aliasing, settings.upscaler, settings.render_scale, settings.frame_budget, settings.lowest_scale, settings.quality, settings.custom, {}, render.DEFAULT_REFLECTIONS, environment.DEFAULT.exposure.white}
+		given := c
+		if problem := render.load_choices(LAST_CHOICES, &c); problem != "" do fmt.eprintfln("%s; starting with the usual settings", problem)
+		else {
+			last = c
+			if o.aa != .Temporal || o.upscaler != "" || o.scale > 0 do c.anti_aliasing, c.upscaler, c.render_scale = given.anti_aliasing, given.upscaler, given.render_scale
+			if o.budget > 0 do c.frame_budget, c.lowest_scale = given.frame_budget, given.lowest_scale
+			if o.quality != .High || o.custom != "" do c.quality, c.custom = given.quality, given.custom
+			render.choose_settings(&settings, c)
+		}
+	}
 	headless := o.shot != "" || o.bench > 0 || o.suite != ""
 	window: ^sdl3.Window
 	layer: rawptr
@@ -700,11 +762,13 @@ main :: proc() {
 	place_reflections(r, &movers.things, o.mirrors, o.probes, &first, &start, settings.terrain)
 	if o.mirror_scale > 0 do r.reflections.look.mirror_scale = o.mirror_scale
 	if o.mirror_every > 0 do r.reflections.look.mirror_every = o.mirror_every
-	if o.picture != "" && os.exists(o.picture) {
+	if c, there := last.?; there do render.apply_choices(r, c)
+	picture_path := o.picture != "" ? o.picture : headless || o.fresh ? "" : LAST_PICTURE
+	if picture_path != "" && os.exists(picture_path) {
 		file := render.Picture_File{tone = r.tone, picture = r.picture}
-		if problem := render.load_picture_file(o.picture, &file); problem != "" {
+		if problem := render.load_picture_file(picture_path, &file); problem != "" {
 			fmt.eprintln(problem)
-			os.exit(1)
+			if o.picture != "" do os.exit(1)
 		}
 		r.tone, r.picture, r.volumes = file.tone, file.picture, file.volumes
 		if len(file.probes) > 0 do render.replace_probes(r, file.probes[:])

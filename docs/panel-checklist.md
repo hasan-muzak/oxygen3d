@@ -1,0 +1,23 @@
+# The panels, by hand
+
+Tests click every slider of grading, wheels, mixer, local exposure, lens and depth of field, and compare the picture beside the panel
+(`tests/controls_test.odin`). They also go through all ways to scale up, all kinds of edges, the resolution, one step of the quality, undo, redo
+and *Neutral*, and check that open panels alone change nothing. What is kept from one start to the next was tried in the real window.
+
+What needs eyes or a moving camera is left. Start with `./build/oxygen --forest=10000 --altitude=3 --fresh`, press F6:
+
+| Do | See |
+|----|-----|
+| *Motion blur*: both to 1, shutter 180, then turn with the mouse (click into the world, Esc gives the pointer back) | The world smears while turning, and is sharp the moment it stops |
+| *Motion blur*, *Longest* | Fast turns smear less far |
+| *Depth of field*: strength 4, focus 0, walk up to a tree | The focus follows within a second; *Focus speed* changes how fast |
+| *Lens*: grain 1, then *Grain size* and *Grain colour* | Coarser grain; coloured grain |
+| *Lens*: *Reflections of the sun* 1, look at the sun | Ghosts opposite the sun, gone when a hill hides it |
+| *Resolution and edges*: every *Way* while walking | No trails behind trees, no black frame at the change |
+| *GPU per frame* 6 ms, *May go down to* 50 % | "now ... inside" shrinks within seconds, no flashes |
+| *Reflections*: *Add here*, *Show probes* | A ball stands where the camera was; its picture comes within a second |
+| F5, *Show*: every debug view, then None | Each shows something; the picture comes back without trails |
+| F5, *Quality*: Low to Cinematic | A short halt, then the picture; no errors in the terminal |
+| *Save*, change something, *Load* | The saved look is back |
+| Close the window and start again without `--fresh` | Everything as it was left |
+| Esc twice | Panels close; the program stays |

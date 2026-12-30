@@ -21,6 +21,8 @@ hand_frame :: proc(h: ^Hand) {
 		h := (^Hand)(data)
 		overlay.draw(h.o, h.s.r, h.s.target, {})
 	}, h)
+	// As the program does.
+	if q := h.o.outdoors.quality; h.o.outdoors.visible && q != h.s.r.settings.quality do render.set_quality(h.s.r, q, h.o.outdoors.custom)
 }
 
 // Where the interface wrote a text in the last frame, inside what is visible.
@@ -50,6 +52,9 @@ click :: proc(h: ^Hand, text: string, right: i32 = 4) -> bool {
 			hand_frame(h)
 			if at, ok = find_text(h, text); ok do break
 		}
+		// The panel moves one frame after the wheel.
+		hand_frame(h)
+		at, ok = find_text(h, text)
 	}
 	if !ok do return false
 	x, y := at.x + right, at.y + 6

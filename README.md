@@ -67,6 +67,8 @@ so the same moment always has the same weather. It can also be chosen; it then c
 
 F6 has the picture: tone curve, grading, local exposure, lens, depth of field and motion blur, with undo
 and a switch to compare. All effects are off until a number asks for them.
+The window starts with the settings it was left with, kept in `captures/`; `--fresh` starts without them.
+[docs/panel-checklist.md](docs/panel-checklist.md) lists what to look at by hand.
 [docs/image-formation.md](docs/image-formation.md) explains the way from light to picture,
 [docs/image-status.md](docs/image-status.md) says what is done, tested and measured.
 

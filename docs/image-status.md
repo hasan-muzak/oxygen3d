@@ -24,7 +24,7 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | Reflections in the picture             | yes | yes | yes | yes | no  | Only wet ground is smooth enough |
 | Planar reflections (mirrors, still water) | yes | yes | yes | yes | yes | 35 dB against a camera behind the mirror; the engine has no water of its own, so a pond is a flat thing |
 | Local reflection probes, boxes and balls | yes | yes | yes | yes | yes | 97 % of a ball's pixels show the right wall of a room; no fog in the pictures; no blending from an old picture to a new one |
-| Editor for probes (F6), kept in the picture file | yes | yes | file | no | - | |
+| Editor for probes (F6), kept in the picture file | yes | yes | file, opening | no | - | |
 | Exposure from a camera's settings      | yes | yes | formula | no | - | |
 | Tone curves, grading, table            | yes | yes | yes | yes | yes | ACES is a fit, AgX a polynomial fit, not the full transforms |
 | Looks from .cube files                 | yes | yes | no  | yes | with post | |
@@ -35,7 +35,8 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | Motion blur                            | yes | yes | yes | part | yes | |
 | Vignette, fringes, distortion, grain   | yes | yes | roughly | part | with post | |
 | Lens flare                             | yes | yes | yes | yes | with post | |
-| Panel (F6): undo, files, times, compare | yes | yes | clicks, undo, files | yes | - | One slider was also clicked in the real window |
+| Panel (F6): undo, files, times, compare | yes | yes | every slider, ways, undo, files | yes | - | Clicks in the real window, too; what needs eyes is in panel-checklist.md |
+| Settings kept from one start to the next | yes | yes | yes | yes | - | `--fresh` starts without them |
 | Debug views                            | yes | yes | some run | most | - | Motion, Trust and Depth_Pyramid ran, but were not looked at |
 | Quality presets                        | yes | yes | existing test | no | Low, High | |
 
