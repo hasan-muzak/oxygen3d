@@ -21,7 +21,9 @@ Texture2D<float2>     places;
 Texture2D<float2>     moved;
 #endif
 RWTexture2D<float2>   motion;  // previous minus current position, in screen widths and heights
-RWTexture2D<float>    trust;   // 1 where the last frame showed the same thing, 0 where something stood in front of it
+RWTexture2D<float>    doubt;   // 0 where the last frame showed the same thing, HIDDEN where something stood in front of it, 1 where it says nothing
+
+static const float HIDDEN = 0.25;
 
 // Whether any of the last picture's pixels around a place lies as far away as this thing did then. `slack` is
 // the relative difference allowed. Fewer than sixteen pixels fail where leaves and gaps take turns.
@@ -76,5 +78,5 @@ void build_motion(uint3 id : SV_DispatchThreadID) {
 #endif
     motion[id.xy] = step;
     // On a slope seen from the side, neighbours are far apart without anything between them.
-    trust[id.xy] = same_thing(uv + step, z == 0 ? -1 : before.w, z == 0 ? 0 : 0.02 + 1.5 * min(steepness(int2(id.xy), z), 1));
+    doubt[id.xy] = HIDDEN * (1 - same_thing(uv + step, z == 0 ? -1 : before.w, z == 0 ? 0 : 0.02 + 1.5 * min(steepness(int2(id.xy), z), 1)));
 }

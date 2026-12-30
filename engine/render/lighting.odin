@@ -133,7 +133,8 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 	if weather {
 		append(&buffers, w.constants)
 		last := l.colors
-		if t := &r.temporal; t.motion.native != nil do last = t.resolved[t.mode == .Temporal ? t.current : 0]
+		if t := &r.temporal; t.motion.native != nil do last = own_filter(r.settings) ? t.resolved[t.current] : r.upscaling.large
+		if last.native == nil do last = l.colors
 		append(&textures, c.history[c.current][0], c.history[c.current][1], w.map_, c.detail, r.fog.sum, last)
 		samplers_of_light = samplers[:2]
 	}

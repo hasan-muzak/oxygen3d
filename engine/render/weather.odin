@@ -299,7 +299,7 @@ weather_update :: proc(w: ^Weather_Field, r: ^Renderer, camera: [3]f64, dt: f64)
 		l = {f32(q.x - math.floor(q.x)), f32(q.y - math.floor(q.y)), f32(1 / size), f32(size)}
 	}
 	q := &r.quality
-	if r.temporal.motion.native != nil && !r.temporal.restart do c.fog.w = r.temporal.mode == .Temporal ? 2 : 1
+	if r.temporal.motion.native != nil && !r.temporal.restart do c.fog.w = own_filter(r.settings) ? 2 : 1
 	c.steps = {f32(math.round(f64(q.cloud_steps) * r.work)), f32(q.cloud_near), f32(q.cloud_share), f32(q.light_slices)}
 	w.constants = gpu.upload(&c)
 	c.drift.w = 1

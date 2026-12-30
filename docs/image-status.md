@@ -9,7 +9,9 @@ fails when it breaks. **Seen**: someone or something looked at pictures of it. *
 | Motion of camera, clouds, plants       | yes | yes | yes | yes | part | Not timed with plants |
 | Histories, cuts, jitter, disocclusion  | yes | yes | yes | yes | yes | Trust by depth lowers the weight of the history |
 | Own temporal filter with upscaling     | yes | yes | yes | yes | yes | |
-| MetalFX                                | yes | yes | no  | no  | part | Was there before; ran for 60 frames |
+| MetalFX Temporal                       | yes | yes | yes | yes | yes | With HDR colour, depth, motion, jitter, a mask, restart, and a resolution that changes; exposure is in the colour |
+| MetalFX Spatial                        | yes | yes | yes | yes | yes | Takes the finished picture; grain and sharpening come before it |
+| Interface for other upscalers          | yes | yes | falling back | - | - | Only MetalFX is behind it; nothing pretends to be another |
 | Dynamic resolution                     | yes | yes | yes | no  | yes | Controller tested with simulated load, pictures across changes |
 | FXAA                                   | yes | yes | no  | yes | yes | |
 | Sharpening                             | yes | yes | yes | yes | with post | |

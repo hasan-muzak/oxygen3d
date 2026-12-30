@@ -103,6 +103,13 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	t.gen_height = gpu.create_compute_pipeline(generator, "gen_height", {11, 11, 1}) or_return
 	t.gen_surface_height = gpu.create_compute_pipeline(generator, "gen_surface_height", {8, 8, 1}) or_return
 	t.gen_surface = gpu.create_compute_pipeline(generator, "gen_surface", {8, 8, 1}) or_return
+	return terrain_pipelines(t, settings)
+}
+
+// What draws the ground. Depends on whether movement is recorded.
+@(private)
+terrain_pipelines :: proc(t: ^Terrain, settings: Settings) -> bool {
+	gpu.destroy_render_pipeline(&t.pipeline)
 	targets := [2]gpu.Format{GBUFFER_NORMALS, MOTION}
 	moving := with_moving(settings)
 	t.pipeline = gpu.create_render_pipeline({

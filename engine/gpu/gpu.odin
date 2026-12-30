@@ -10,6 +10,7 @@ MAX_PASSES       :: 48
 Format :: enum {
 	None,
 	R8,
+	RG8,
 	RGBA8,
 	BGRA8,
 	RGB10A2,
@@ -102,11 +103,6 @@ Render_Pipeline :: struct {
 	depth_state: rawptr,
 	cull:        Cull,
 	depth_clamp: bool,
-}
-
-// Rebuilds a sharp image from jittered frames. A backend may not have one.
-Upscaler :: struct {
-	native: rawptr,
 }
 
 Bindings :: struct {

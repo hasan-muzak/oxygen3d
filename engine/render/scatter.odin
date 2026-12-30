@@ -112,6 +112,14 @@ scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 	s.select = gpu.create_compute_pipeline("scatter_select", "select_visible", {64, 1, 1}) or_return
 	s.arrange = gpu.create_compute_pipeline("scatter_select", "arrange", {1, 1, 1}) or_return
 	s.sort = gpu.create_compute_pipeline("scatter_select", "sort", {64, 1, 1}) or_return
+	return scatter_pipelines(s, settings)
+}
+
+// What draws the models. Depends on whether movement is recorded.
+@(private)
+scatter_pipelines :: proc(s: ^Scatter, settings: Settings) -> bool {
+	gpu.destroy_render_pipeline(&s.holes)
+	gpu.destroy_render_pipeline(&s.solid)
 	desc := gpu.Render_Pipeline_Desc {
 		shader = "scatter_holes", vertex = "vertex_main", fragment = "fragment_main",
 		color = GBUFFER_COLORS, more_colors = {GBUFFER_NORMALS}, depth = .D32F, depth_write = true,

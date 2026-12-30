@@ -30,6 +30,7 @@ void inspect(uint3 id : SV_DispatchThreadID) {
         break;
     }
     case 1: c = float3(s.x); break;                          // one number
+    case 6: c = float3(1 - s.x); break;                      // how far something can be trusted, from the doubt
     case 2: c = float3(uv.x < 0.5 ? saturate(other.Load(p).z * 1.6) : s.z); break;  // left before the filter, right after it
     case 3: c = depth.Load(int3(int2(uv * float2(frame.size.xy)), 0)) > 0 ? from_octahedron(s.xy * 2 - 1) * 0.5 + 0.5 : float3(0); break;
     case 4: {  // distance, one colour cycle per power of two

@@ -113,9 +113,19 @@ need :: proc(p: ^gpu.Compute_Pipeline, shader, entry: string, group := [3]int{8,
 	return p^
 }
 
+// The same for one that draws a triangle over the whole picture.
+@(private)
+need_draw :: proc(p: ^gpu.Render_Pipeline, shader: string, color: gpu.Format) -> gpu.Render_Pipeline {
+	if p.native == nil {
+		ok: bool
+		if p^, ok = gpu.create_render_pipeline({shader = shader, vertex = "vertex_main", fragment = "fragment_main", color = color}); !ok do fmt.panicf("cannot load the shader %s", shader)
+	}
+	return p^
+}
+
 @(private)
 fit :: proc(t: ^gpu.Texture, label: string, w, h: int, format: gpu.Format, usage := bit_set[gpu.Usage]{.Sampled, .Storage}) {
-	if t.native != nil && t.desc.width == w && t.desc.height == h do return
+	if t.native != nil && t.desc.width == w && t.desc.height == h && t.desc.format == format do return
 	gpu.destroy_texture(t)
 	t^ = gpu.create_texture({label = label, width = w, height = h, format = format, usage = usage})
 }
@@ -318,7 +328,7 @@ inspect :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) -> (picture: gpu.Texture,
 	k := [4]u32{0, u32(clamp(r.debug_layer, 0, max(r.occlusion.count - 1, 0))), 0, 0}
 	#partial switch r.debug {
 	case .Motion:         source = r.temporal.motion
-	case .Trust:          source, k.x = r.temporal.trust, 1
+	case .Trust:          source, k.x = r.temporal.doubt, 6
 	case .Near_Occlusion: source, other, k.x = r.occlusion.out, r.occlusion.raw, 2
 	case .Bent_Normals:   source, k.x = r.occlusion.out, 3
 	case .Depth_Pyramid:  source, k.x = r.occlusion.pyramid, 4
@@ -402,22 +412,28 @@ develop_draw :: proc(r: ^Renderer, picture: gpu.Texture, packed: bool, camera: C
 		})
 		if !ok do panic("cannot load the shader of the last step")
 	}
-	smooth := r.settings.anti_aliasing == .FXAA && !raw
-	target := output
+	// The picture is finished in the resolution inside if an upscaler for finished pictures comes after it.
+	last := output
+	small := upscales(r.settings, .Spatial)
+	if small do last = upscaling_small(r)
+	smooth := r.settings.anti_aliasing == .FXAA && !with_history(r.settings) && !raw
+	target := last
 	if smooth {
-		fit(&d.before_aa, "fxaa", output.desc.width, output.desc.height, .BGRA8, {.Sampled, .Target})
+		fit(&d.before_aa, "fxaa", last.desc.width, last.desc.height, .BGRA8, {.Sampled, .Target})
 		target = d.before_aa
-	}
+	} else do gpu.destroy_texture(&d.before_aa)
 	gpu.begin_render("post", target, load = .Discard)
 	gpu.draw(post^, {buffers[:], textures[:], {r.sampler}}, 3)
 	if smooth {
 		gpu.end_render()
-		if d.fxaa.native == nil {
-			ok: bool
-			if d.fxaa, ok = gpu.create_render_pipeline({shader = "fxaa", vertex = "vertex_main", fragment = "fragment_main", color = .BGRA8}); !ok do panic("cannot load the shader fxaa")
-		}
-		gpu.begin_render("fxaa", output, load = .Discard)
-		gpu.draw(d.fxaa, {{}, {d.before_aa}, {r.sampler}}, 3)
+		gpu.begin_render("fxaa", last, load = .Discard)
+		gpu.draw(need_draw(&d.fxaa, "fxaa", .BGRA8), {{}, {d.before_aa}, {r.sampler}}, 3)
+	}
+	if small {
+		gpu.end_render()
+		large := upscale_picture(r, output)
+		gpu.begin_render("show", output, load = .Discard)
+		gpu.draw(need_draw(&r.upscaling.show, "show", .BGRA8), {{}, {large}, {r.sampler}}, 3)
 	}
 	finish(r, data)
 	gpu.end_render()

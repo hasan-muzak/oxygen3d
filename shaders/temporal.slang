@@ -11,7 +11,7 @@ StructuredBuffer<Exposure> exposure;
 Texture2D<float4>       color;
 Texture2D<float>        depth;
 Texture2D<float2>       motion;
-Texture2D<float>        trust;    // see motion.slang
+Texture2D<float>        doubt;    // see motion.slang
 Texture2D<float4>       history;  // rgb: compressed color, a: how much it has gathered
 RWTexture2D<float4>     output;
 SamplerState            linear_clamp;
@@ -26,7 +26,9 @@ float3 to_rgb(float3 c) {
 
 // Sharp history lookup: a Catmull-Rom filter from five bilinear reads.
 float4 sample_history(float2 uv) {
-    float2 size = r.size.zw, p = uv * size;
+    uint w, h;
+    history.GetDimensions(w, h);  // that of the last frame, which may have been another one
+    float2 size = float2(w, h), p = uv * size;
     float2 c = floor(p - 0.5) + 0.5, f = p - c;
     float2 w0 = f * (-0.5 + f * (1 - 0.5 * f));
     float2 w1 = 1 + f * f * (-2.5 + 1.5 * f);
@@ -81,7 +83,8 @@ void resolve(uint3 id : SV_DispatchThreadID) {
     old.rgb = compress(expand(old.rgb) * (exposure[0].now / max(exposure[0].before, 1e-20)));
     bool lost = r.jitter.z > 0 || any(before < 0) || any(before > 1);
     // Where something stood in front before, most of the history is about that.
-    if (trust.Load(int3(clamp(center, 0, top), 0)) < 0.5) gathered *= 0.25;
+    float unsure = doubt.Load(int3(clamp(center, 0, top), 0));
+    if (unsure > 0.1) gathered *= 0.25;
 
     // Pull the history towards what this frame shows nearby. A still picture may
     // keep more of it, which is where the detail beyond the input comes from.
@@ -98,7 +101,7 @@ void resolve(uint3 id : SV_DispatchThreadID) {
     // Beside an edge the spread reaches past both sides of it. Without this, old sky that was
     // brighter stays as a pale outline when the light changes.
     h = clamp(h, low, high);
-    if (lost) gathered = 0;
+    if (lost || unsure > 0.9) gathered = 0;
 
     float limit = lerp(24, 3, moving);
     float total = min(gathered, limit) + best;

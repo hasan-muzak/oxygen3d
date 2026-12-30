@@ -84,9 +84,11 @@ The engine only runs on Metal. None of these can be linked into it:
 | FSR    | Direct3D 12 or Vulkan               | Not integrated                           |
 | DLSS   | Windows or Linux, NVIDIA RTX        | Not integrated                           |
 | XeSS   | Windows, Direct3D or Vulkan         | Not integrated                           |
-| MetalFX | macOS 13                           | `--aa=Vendor`; without it, our own filter |
+| MetalFX | macOS 13                           | `--upscaler=MetalFX-Temporal` or `MetalFX-Spatial`; without them, our own filter |
 
-They would go behind `gpu.create_upscaler`, whose inputs (colour, depth, motion, jitter, reset) are what all of them ask for.
+They would go behind the interface in `engine/gpu/upscale.odin`. The renderer asks the backend for a list of what works on this
+computer, and gives every upscaler the same inputs: colour, depth, motion, jitter, how much the past is in doubt, and restart. A temporal
+one takes the place of our filter; a spatial one takes the finished picture. The list only holds what the backend can do.
 
 ## Order of the passes
 

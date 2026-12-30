@@ -78,6 +78,7 @@ compile areas areas
 compile defocus defocus
 compile motion_blur motion_blur
 compile fxaa fxaa
+compile show show
 for extra in "" _extra; do for glare in "" _glare; do
 	compile post "post$extra$glare" -DEXTRA="$([ -n "$extra" ] && echo 1 || echo 0)" -DGLARE="$([ -n "$glare" ] && echo 1 || echo 0)"
 done; done

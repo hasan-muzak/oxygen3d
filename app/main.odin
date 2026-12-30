@@ -80,7 +80,8 @@ Options :: struct {
 	seed:          int    `usage:"Another number gives other natural weather (default 1)."`,
 	cover:         f64    `usage:"Share of the sky under clouds, 0 to 1; with --weather."`,
 	strike:        f64    `usage:"Lightning strikes this many metres ahead, on the 10th frame of --frames."`,
-	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, FXAA, Temporal (default) or Vendor, which is MetalFX."`,
+	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, FXAA or Temporal (default), which also upscales."`,
+	upscaler:      string `usage:"An upscaler of the platform instead of our own: MetalFX-Temporal or MetalFX-Spatial."`,
 }
 
 // A camera that walks around a sphere: heading stays tangent to the ground.
@@ -420,7 +421,6 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	panel.outdoors.path = o.environment != "" ? o.environment : "captures/environment.json"
 	panel.picture.path = o.picture != "" ? o.picture : "captures/picture.json"
 	terrain := settings.terrain
-	temporal := settings.anti_aliasing != .Off
 	captured, running := false, true
 	previous := time.tick_now()
 	title_time: f64
@@ -517,7 +517,6 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				{"indirect", &settings.indirect},
 				{"occlusion", &settings.occlusion},
 				{"weather", &settings.weather},
-				{"temporal AA", &temporal},
 			})
 		}
 		gpu.end_frame()
@@ -525,7 +524,6 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 		case .Save_Trace: save_trace(panel)
 		case .Switches_Changed:
 			terrain = settings.terrain
-			settings.anti_aliasing = temporal ? (o.aa == .Off ? .Temporal : o.aa) : .Off
 			env, anchor := r.env, r.anchor
 			// The picture stays as it was set, and its volumes change owner.
 			picture, tone, volumes := r.picture, r.tone, r.volumes
@@ -543,6 +541,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 			profile.reset(60)
 		}
 		settings.frame_budget, settings.lowest_scale = r.settings.frame_budget, r.settings.lowest_scale
+		settings.anti_aliasing, settings.upscaler, settings.render_scale = r.settings.anti_aliasing, r.settings.upscaler, r.settings.render_scale
 
 		title_time += dt
 		title_frames += 1
@@ -563,7 +562,7 @@ main :: proc() {
 	settings := render.DEFAULT_SETTINGS
 	settings.terrain = !o.no_terrain
 	settings.procedural = !o.only_map && o.world == ""
-	settings.anti_aliasing = o.aa
+	settings.anti_aliasing, settings.upscaler = o.aa, o.upscaler
 	settings.outdoors = !o.no_outdoors
 	settings.shadows = !o.no_shadows
 	settings.quality = o.quality
@@ -580,7 +579,7 @@ main :: proc() {
 	settings.weather = !o.no_weather
 	settings.indirect = !o.no_indirect
 	settings.occlusion = !o.no_occlusion
-	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off || o.aa == .FXAA ? 1 : settings.render_scale
+	settings.render_scale = o.scale > 0 ? f32(clamp(o.scale, 0.25, 1)) : o.aa != .Temporal && o.upscaler == "" ? 1 : settings.render_scale
 
 	headless := o.shot != "" || o.bench > 0
 	window: ^sdl3.Window

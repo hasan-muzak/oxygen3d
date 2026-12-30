@@ -1,5 +1,6 @@
 package overlay
 
+import "../gpu"
 import "../render"
 import "core:fmt"
 import "core:os"
@@ -18,6 +19,8 @@ Picture_Panel :: struct {
 	started: bool,
 	apart:   bool, // shows the picture without any of this, to compare
 	kept:    Look, // while it does
+	pulled:  f64, // resolution on its slider, which only counts once it is let go
+	pulling: bool,
 }
 
 Look :: struct {
@@ -100,6 +103,7 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 		return true
 	}
 
+	if section(o, "Resolution and edges", true, "resolve", "upscale", "fxaa", "show") do sharpness_panel(ui, p, r)
 	if section(o, "Grading and film", true, "color table", "post") {
 		choose_one(ui, "Tone", &now.tone)
 		if now.tone == .Filmic {
@@ -162,7 +166,7 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 		slide(ui, "Of things", &k.object_blur, 0, 1)
 		slide(ui, "Shutter", &k.shutter, 0, 360, "deg", format = "%.0f")
 		slide(ui, "Longest", &k.longest_blur, 0, 0.1, "% of the height", factor = 100, format = "%.1f")
-		if r.settings.anti_aliasing != .Temporal && r.settings.anti_aliasing != .Vendor {
+		if !render.with_history(r.settings) {
 			mu.layout_row(ui, {-1})
 			mu.label(ui, "needs temporal anti-aliasing, which knows how things move")
 		}
@@ -180,4 +184,50 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	if !stepped do p.holding = .LEFT in ui.mouse_down_bits && (p.holding || now != p.last)
 	p.last = now
 	r.picture, r.tone = now.picture, now.tone
+}
+
+// The ways from the resolution inside to that of the display. Only those that work here are in the list.
+@(private)
+OWN_WAYS := [?]struct {
+	name:  string,
+	scale: f32,
+}{{"Native", 1}, {"Native TAA", 1}, {"Own temporal upscaling", 0.67}}
+
+@(private)
+sharpness_panel :: proc(ui: ^mu.Context, p: ^Picture_Panel, r: ^render.Renderer) {
+	s := &r.settings
+	aa, upscaler, scale := s.anti_aliasing, s.upscaler, s.render_scale
+	vendors := gpu.upscalers()
+	way := aa != .Temporal ? 0 : scale >= 1 ? 1 : 2
+	for v, i in vendors do if v.name == upscaler do way = len(OWN_WAYS) + i
+	count := len(OWN_WAYS) + len(vendors)
+
+	mu.layout_row(ui, {150, 24, 170, 24})
+	mu.label(ui, "Way")
+	mu.push_id(ui, "way")
+	turn := 0
+	if .SUBMIT in mu.button(ui, "<") do turn = count - 1
+	mu.label(ui, way < len(OWN_WAYS) ? OWN_WAYS[way].name : vendors[way - len(OWN_WAYS)].name)
+	if .SUBMIT in mu.button(ui, ">") do turn = 1
+	mu.pop_id(ui)
+	if turn != 0 {
+		way = (way + turn) % count
+		if way < len(OWN_WAYS) do aa, upscaler, scale = way == 0 ? .FXAA : .Temporal, "", OWN_WAYS[way].scale
+		else do aa, upscaler, scale = .Temporal, vendors[way - len(OWN_WAYS)].name, 0.67
+	}
+	vendor, there := gpu.find_upscaler(upscaler)
+	if !there || vendor.kind == .Spatial do choose_one(ui, "Edges", &aa)
+
+	if !p.pulling do p.pulled = f64(scale)
+	if slide(ui, "Resolution inside", &p.pulled, 0.25, 1, "%", factor = 100, format = "%.0f") do p.pulling = true
+	if p.pulling && .LEFT not_in ui.mouse_down_bits do scale, p.pulling = f32(p.pulled), false
+	ms, lowest := s.frame_budget, f64(s.lowest_scale)
+	slide(ui, "GPU per frame", &ms, 0, 33, "ms", format = "%.1f")
+	slide(ui, "May go down to", &lowest, 0, 1, "%", factor = 100, format = "%.0f")
+	s.frame_budget, s.lowest_scale = ms, f32(lowest)
+	mu.layout_row(ui, {-1})
+	mu.label(ui, fmt.tprintf("now %d x %d inside", r.scene.desc.width, r.scene.desc.height))
+	if aa != s.anti_aliasing || upscaler != s.upscaler || scale != s.render_scale {
+		if !render.set_sharpness(r, aa, upscaler, scale) do mu.label(ui, "that did not work; see the terminal")
+	}
 }

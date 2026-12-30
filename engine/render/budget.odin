@@ -74,7 +74,9 @@ resolution_step :: proc "contextless" (s: ^Resolution, ms, target, low, high: f6
 budget_update :: proc(r: ^Renderer) {
 	ms, s := gpu.gpu_ms(), &r.settings
 	low := f64(s.lowest_scale)
-	if low <= 0 || s.frame_budget <= 0 || s.anti_aliasing != .Temporal {
+	upscaler, vendor := gpu.find_upscaler(s.upscaler)
+	if vendor do low = max(low, f64(upscaler.smallest))
+	if s.lowest_scale <= 0 || s.frame_budget <= 0 || (s.anti_aliasing != .Temporal && !vendor) {
 		r.resolution = {}
 		r.scale = s.render_scale
 		r.work = budget_step(&r.budget, ms, s.frame_budget)

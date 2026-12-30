@@ -30,9 +30,10 @@ Settings :: struct {
 	quality:      Quality, // of light, air and shadows
 	custom:       Quality_Settings, // with Quality.Custom; zero stands for those of High
 	frame_budget: f64,   // milliseconds of the GPU per frame to stay below, by doing less in clouds, light and rain; 0 for no limit
-	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
+	anti_aliasing: Anti_Aliasing,
+	upscaler:     string, // one of gpu.upscalers(); empty for our own ways, which work everywhere
 	render_scale: f32, // internal resolution relative to the output
-	lowest_scale: f32, // with a frame_budget and Anti_Aliasing.Temporal, the resolution may go down to this; 0 keeps it
+	lowest_scale: f32, // with a frame_budget and Anti_Aliasing.Temporal or an upscaler, the resolution may go down to this; 0 keeps it
 }
 
 DEFAULT_SETTINGS :: Settings {
@@ -103,6 +104,7 @@ Renderer :: struct {
 	shadows:    Shadows,
 	glare:      Glare,
 	temporal:   Temporal,
+	upscaling:  Upscaling,
 	past:       Past,
 	debug_before: Debug_View,
 	lighting:   Lighting,
@@ -135,7 +137,7 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	settings.weather &&= settings.outdoors
 	settings.occlusion &&= settings.outdoors
 	settings.indirect &&= settings.outdoors && settings.terrain
-	if settings.anti_aliasing == .Vendor && !gpu.has_upscaler() do settings.anti_aliasing = .Temporal
+	check_upscaler(&settings)
 	if settings.custom == {} do settings.custom = QUALITY[.High]
 	validate_quality(&settings.custom)
 	r.settings = settings
@@ -163,6 +165,7 @@ destroy :: proc(r: ^Renderer) {
 	terrain_destroy(&r.terrain)
 	scatter_destroy(&r.scatter)
 	temporal_destroy(&r.temporal)
+	upscaling_destroy(&r.upscaling)
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
 	develop_destroy(&r.develop)
@@ -258,12 +261,7 @@ resize_targets :: proc(r: ^Renderer, output: gpu.Texture) {
 		if r.settings.weather do clouds_resize(&r.clouds, w, h)
 		if with_pyramid(r.settings) do occlusion_resize(&r.occlusion, r.settings, w, h)
 	}
-	if with_history(r.settings) {
-		out := r.temporal.resolved[0].desc
-		if !fits || out.width != output.desc.width || out.height != output.desc.height {
-			if !temporal_resize(&r.temporal, r.scene, output.desc.width, output.desc.height) do panic("cannot create the upscaler")
-		}
-	}
+	if with_history(r.settings) do temporal_resize(&r.temporal, w, h)
 }
 
 @(private)
@@ -292,6 +290,7 @@ air_reach :: proc "contextless" (height: f64) -> f64 {
 render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60) {
 	profile.zone("render")
 	budget_update(r)
+	upscaling_prepare(r, output)
 	resize_targets(r, output)
 	r.frame += 1
 	r.seconds += dt
@@ -316,12 +315,14 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	// Shift the image by part of a pixel, a different part every frame.
 	shift, clip_shift: [2]f32
 	history := with_history(r.settings)
+	// Our filter in front of a spatial upscaler works at the resolution inside.
+	gain := own_filter(r.settings) && upscales(r.settings, .Spatial) ? 1 : r.scale
 	if history {
-		shift = jitter(r.frame, r.scale)
+		shift = jitter(r.frame, gain)
 		clip_shift = {2 * shift.x / f32(r.scene.desc.width), -2 * shift.y / f32(r.scene.desc.height)}
 	}
 	r.look_scale = 0.5 / ty
-	finer := history ? math.log2(r.scale) * f32(r.quality.texture_detail) : 0
+	finer := history ? math.log2(gain) * f32(r.quality.texture_detail) : 0
 	// No sunlight worth a shadow reaches the ground once the sun is well below the horizon.
 	with_shadows := r.settings.shadows && casts_shadows(altitude, elevation)
 	t := &r.temporal
@@ -455,11 +456,14 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 			append(&inputs, r.clouds.history[r.clouds.current][0], r.clouds.history[r.clouds.current][1])
 		}
 		if t.moving do append(&inputs, t.moved)
-		append(&inputs, t.motion, t.trust)
+		append(&inputs, t.motion, t.doubt)
 		gpu.begin_compute("motion")
 		gpu.dispatch(t.build_motion, {buffers[:], inputs[:], {}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
 		gpu.end_compute()
-		picture = temporal_resolve(t, r.scene, r.depth, r.exposure.state, r.sampler, shift)
+		if own_filter(r.settings) {
+			size := gain == r.scale ? output.desc : r.scene.desc
+			picture = temporal_resolve(t, r.scene, r.depth, r.exposure.state, r.sampler, shift, size.width, size.height)
+		} else do picture = upscale_scene(r, shift, output)
 	}
 	if r.settings.outdoors && r.debug == .None do exposure_update(&r.exposure, &r.env.exposure, r.shown.f_stop, dt, elevation, r.weather.white, r.scene)
 
@@ -470,7 +474,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		output:              gpu.Texture,
 	}
 	over := Over{frame, air, shadows, camera.position, camera.position - r.camera.position, altitude, dt, output}
-	packed := r.settings.anti_aliasing == .Temporal
+	packed := own_filter(r.settings)
 	if shown, there := inspect(r, frame); there do picture, packed = shown, false
 	develop_draw(r, picture, packed, camera, output, frame, dt, cut, proc(r: ^Renderer, data: rawptr) {
 		o := (^Over)(data)
