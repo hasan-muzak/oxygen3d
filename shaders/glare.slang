@@ -14,8 +14,7 @@ SamplerState          linear_clamp;
 
 float3 read(float2 uv) {
     float3 c = source.SampleLevel(linear_clamp, uv, 0).rgb;
-    if (glare.info.x > 0) c /= max(1 - max(c.r, max(c.g, c.b)), 1.0 / 4000);
-    return c;
+    return glare.info.x > 0 ? expand(c) : c;
 }
 
 [shader("compute")]

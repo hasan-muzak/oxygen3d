@@ -31,11 +31,18 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	Fog,           // left the light it adds, right what it lets through
 	Probes,        // of indirect light, as balls; `debug_layer` picks the grid
 	Relief,        // light that the ground sends up, as the probes see it
+	// From here on, textures between the passes; see inspect.slang.
+	Motion,        // since the last frame: colour is the direction, brightness the length
+	Trust,         // black where the last frame showed something else
+	Near_Occlusion, // left before the spatial filter, right after it
+	Bent_Normals,  // where most of the open part is
+	Depth_Pyramid, // `debug_layer` says which level
+	Focus,         // red what is blurred in front of the focus, blue-green behind it
 }
 
 // These are shown as they are, without exposure and tone mapping.
 @(private)
-RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds}
+RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus}
 
 @(private)
 Lighting :: struct {
@@ -63,7 +70,7 @@ lighting_init :: proc(l: ^Lighting, s: Settings) -> bool {
 @(private)
 lighting_shader :: proc(s: Settings, debug: bool) -> string {
 	if !s.outdoors do return "lighting_unlit"
-	return fmt.tprintf("lighting%s%s%s", debug ? "_debug" : "", s.weather ? "_weather" : "", s.indirect ? "_indirect" : "")
+	return fmt.tprintf("lighting%s%s%s%s", debug ? "_debug" : "", s.weather ? "_weather" : "", s.indirect ? "_indirect" : "", s.occlusion ? "_occlusion" : "")
 }
 
 @(private)
@@ -119,7 +126,7 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 	// Same order as the declarations in shaders/lighting.slang; the last ones are for debug views.
 	samplers_of_light := samplers[:1]
 	buffers: [dynamic; 8]gpu.Buffer_Slice
-	textures: [dynamic; 28]gpu.Texture
+	textures: [dynamic; 32]gpu.Texture
 	append(&buffers, frame, air, gpu.Buffer_Slice{buffer = r.exposure.state}, gpu.Buffer_Slice{buffer = s.harmonics})
 	append(&textures, r.depth, l.colors, l.normals, r.scene, l.sun_visible, a.transmittance, a.multiple, a.irradiance, a.sky_view,
 		s.mirror, a.light, a.through)
@@ -130,6 +137,8 @@ lighting_draw :: proc(r: ^Renderer, frame, air, shadows: gpu.Buffer_Slice) {
 		append(&textures, c.history[c.current][0], c.history[c.current][1], w.map_, c.detail, r.fog.sum, last)
 		samplers_of_light = samplers[:2]
 	}
+	if with_pyramid(r.settings) do append(&textures, r.occlusion.pyramid)
+	if r.settings.occlusion do append(&textures, r.occlusion.out)
 	if r.settings.indirect {
 		n := &r.indirect
 		append(&buffers, n.constants)

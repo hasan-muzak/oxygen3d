@@ -42,11 +42,14 @@ Atmosphere :: struct {
 Metering :: enum {
 	Automatic, // the eye or camera adapts to what it sees
 	Manual,
+	Camera, // from the f-stop, the time the shutter is open, and the ISO value
 }
 
 Exposure :: struct {
 	metering:     Metering,
 	ev:           f64, // manual exposure, EV at ISO 100
+	iso:          f64, // for Metering.Camera, with the f-stop of the picture
+	shutter:      f64, // the same, seconds
 	compensation: f64, // stops added to either
 	low, high:    f64, // limits of the automatic exposure, EV at ISO 100
 	brighten:     f64, // stops per second when it gets darker
@@ -85,7 +88,7 @@ DEFAULT :: Environment {
 		ground_albedo = {0.12, 0.13, 0.09},
 		haze = 0, haze_height = 150, haze_base = 0,
 	},
-	exposure = {metering = .Automatic, ev = 14.5, low = -4, high = 17, brighten = 1.5, darken = 3, mood = 1, white = 5772},
+	exposure = {metering = .Automatic, ev = 14.5, iso = 100, shutter = 1.0 / 4000, low = -4, high = 17, brighten = 1.5, darken = 3, mood = 1, white = 5772},
 	shadow_distance = 20_000,
 	weather = DEFAULT_WEATHER,
 }
@@ -138,6 +141,8 @@ validate :: proc(e: ^Environment) -> (changed: []string) {
 	fix(&out, "compensation", &x.compensation, -10, 10)
 	fix(&out, "low", &x.low, -10, 22)
 	fix(&out, "high", &x.high, x.low, 22)
+	fix(&out, "iso", &x.iso, 1, 1_000_000)
+	fix(&out, "shutter", &x.shutter, 1e-6, 60)
 	fix(&out, "brighten", &x.brighten, 0.01, 100)
 	fix(&out, "darken", &x.darken, 0.01, 100)
 	fix(&out, "mood", &x.mood, 0, 1)

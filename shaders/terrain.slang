@@ -139,7 +139,7 @@ GBuffer fragment_main(Varyings i) {
     w.high = weights_high.Sample(linear_clamp, uvw);
     // The tiles know the light and dark of the land, the textures the rest.
     float3 land = s.albedo / max(average_color(ground.layers, w), 1e-3);
-    Detail d = ground_detail(w, i.world, s.normal, ddx(i.world), ddy(i.world), pixel_noise(i.position.xy, frame.size.z));
+    Detail d = ground_detail(w, i.world, s.normal, ddx(i.world) * frame.jitter.w, ddy(i.world) * frame.jitter.w, pixel_noise(i.position.xy, frame.size.z));
     s.albedo = land * d.color;
     s.normal = d.normal;
     s.roughness = d.roughness;

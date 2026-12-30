@@ -14,15 +14,15 @@ struct Frame {
     uint4    size;          // xy: render size, z: noise step, w: frame number
     float4x4 previous_view_proj; // last frame's view_proj without jitter
     float4   camera_step;   // xyz: camera movement since the last frame (m)
-    float4   jitter;        // xy: shift of this frame in clip space
+    float4   jitter;        // xy: shift of this frame in clip space, z: levels by which textures are read finer than the pixels ask for, w: the same as a factor of gradients
     float4   up;            // xyz: away from the planet's centre at the camera
     float4   sun;           // xyz: towards the sun, w: its angular radius
     float4   sun_color;     // rgb: illuminance above the air (lux), w: 1 / its solid angle
     float4   air;           // x: reach of the air volume (m), y: 1 to march every pixel, z: steps of that
-    uint4    debug;         // x: Debug_View, y: layer or cascade to show
-    float4   white;         // rgb: what the camera multiplies colours with, so that its white is white
+    uint4    debug;         // x: Debug_View, y: layer or cascade to show, z: 1 to leave out tone mapping, w: steps of a reflected ray
     float4   wind;          // xyz: near the ground (m/s), w: seconds, starting again every hour
     float4   place;         // xyz: camera in tiles of 512 m that lie still in the world
+    float4   wind_before;   // `wind` of the last frame
 };
 
 // What the exposure pass leaves behind. Colours in the scene are luminance times `now`.
@@ -32,6 +32,12 @@ struct Exposure {
     float ev;       // at ISO 100
     float metered;  // luminance it saw (cd/m2)
 };
+
+// How a picture is stored between passes. The temporal filter compresses it, so that one bright pixel cannot
+// outweigh its neighbours; whatever adds up light has to open it first.
+float3 compress(float3 c) { return c / (1 + max(c.r, max(c.g, c.b))); }
+
+float3 expand(float3 c) { return c / max(1 - max(c.r, max(c.g, c.b)), 1.0 / 4000); }
 
 float3 view_ray(Frame f, float2 uv) {
     float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);

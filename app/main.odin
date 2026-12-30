@@ -63,18 +63,24 @@ Options :: struct {
 	quality:       render.Quality `usage:"Low, Medium, High (default), Ultra, Cinematic or Custom."`,
 	custom:        string `usage:"File with the numbers of --quality=Custom, as saved in the F5 panel."`,
 	budget:        f64    `usage:"Milliseconds of the GPU per frame to stay below; clouds, light and rain give way."`,
+	lowest_scale:  f64    `usage:"With --budget, the internal resolution may go down to this, such as 0.5; it gives way before the rest."`,
+	picture:       string `usage:"File with camera, grading, film and lens, as saved in the F6 panel."`,
+	look:          string `usage:"Table of colours in the .cube format, laid over the graded picture."`,
+	tone:          string `usage:"How light becomes display colours: AgX (default), ACES, Neutral, Filmic or Clipped."`,
 	show:          render.Debug_View `usage:"Show a part of the light instead of the picture, such as Cascades or Tables."`,
-	show_layer:    int    `usage:"Shadow map for --show=Shadow_Map."`,
+	show_layer:    int    `usage:"Shadow map for --show=Shadow_Map, level for --show=Depth_Pyramid."`,
 	settings:      bool   `usage:"Show the settings of the outdoors (F5)."`,
+	show_picture:  bool   `usage:"Show the settings of the picture (F6)."`,
 	no_outdoors:   bool   `usage:"Plain colours before black: no sun, sky, air or light."`,
 	no_shadows:    bool   `usage:"Turn the sun's shadows off."`,
 	no_indirect:   bool   `usage:"No light that bounces off the ground."`,
+	no_occlusion:  bool   `usage:"No near occlusion of the light from sky and ground."`,
 	no_weather:    bool   `usage:"No clouds, rain, fog or snow."`,
 	weather:       string `usage:"Fixed weather: Clear, Fair, Broken, Overcast, Drizzle, Heavy_Rain, Thunderstorm, Mist, Dense_Fog, Snow or Dusty. Without it, the weather follows from place and date."`,
 	seed:          int    `usage:"Another number gives other natural weather (default 1)."`,
 	cover:         f64    `usage:"Share of the sky under clouds, 0 to 1; with --weather."`,
 	strike:        f64    `usage:"Lightning strikes this many metres ahead, on the 10th frame of --frames."`,
-	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, Temporal (default) or Vendor, which is MetalFX."`,
+	aa:            render.Anti_Aliasing `usage:"Anti-aliasing: Off, FXAA, Temporal (default) or Vendor, which is MetalFX."`,
 }
 
 // A camera that walks around a sphere: heading stays tangent to the ground.
@@ -341,9 +347,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options) -> bool {
 
 	profile.reset(gpu.FRAMES_IN_FLIGHT)
 	panel := new(overlay.Overlay)
-	if (o.profiler || o.settings) && !overlay.init(panel, 1) do return false
-	panel.visible, panel.outdoors.visible = o.profiler, o.settings
-	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
+	if (o.profiler || o.settings || o.show_picture) && !overlay.init(panel, 1) do return false
+	panel.visible, panel.outdoors.visible, panel.picture.visible = o.profiler, o.settings, o.show_picture
+	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
 		gpu.autorelease_scope()
 		profile.begin_frame()
 		gpu.begin_frame()
@@ -410,8 +416,9 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 	camera := make_camera(o, &surface)
 	panel := new(overlay.Overlay)
 	if !overlay.init(panel, max(1, sdl3.GetWindowPixelDensity(window))) do return
-	panel.visible, panel.outdoors.visible = o.profiler, o.settings
+	panel.visible, panel.outdoors.visible, panel.picture.visible = o.profiler, o.settings, o.show_picture
 	panel.outdoors.path = o.environment != "" ? o.environment : "captures/environment.json"
+	panel.picture.path = o.picture != "" ? o.picture : "captures/picture.json"
 	terrain := settings.terrain
 	temporal := settings.anti_aliasing != .Off
 	captured, running := false, true
@@ -430,14 +437,12 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 			case .QUIT:
 				running = false
 			case .MOUSE_BUTTON_DOWN:
-				if !captured && overlay.wants_mouse(panel) {
-					mu.input_mouse_down(&panel.ui, i32(event.button.x), i32(event.button.y), .LEFT)
-				} else {
-					captured = true
-					_ = sdl3.SetWindowRelativeMouseMode(window, true)
-				}
+				if captured do continue
+				if overlay.mouse_down(panel, i32(event.button.x), i32(event.button.y)) do continue
+				captured = true
+				_ = sdl3.SetWindowRelativeMouseMode(window, true)
 			case .MOUSE_BUTTON_UP:
-				mu.input_mouse_up(&panel.ui, i32(event.button.x), i32(event.button.y), .LEFT)
+				if !captured do mu.input_mouse_up(&panel.ui, i32(event.button.x), i32(event.button.y), .LEFT)
 			case .MOUSE_MOTION:
 				if captured {
 					turn(&camera, -f64(event.motion.xrel) * 0.002)
@@ -446,26 +451,38 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 					mu.input_mouse_move(&panel.ui, i32(event.motion.x), i32(event.motion.y))
 				}
 			case .MOUSE_WHEEL:
-				if !captured && overlay.wants_mouse(panel) {
+				if !captured && overlay.wants_mouse(panel, i32(event.wheel.mouse_x), i32(event.wheel.mouse_y)) {
 					mu.input_scroll(&panel.ui, 0, i32(event.wheel.y * -30))
 				} else do camera.speed = clamp(camera.speed * math.pow(1.15, f64(event.wheel.y)), 0.01, 50)
 			case .KEY_DOWN:
 				#partial switch event.key.scancode {
 				case .ESCAPE:
-					if !captured do running = false
+					// First the pointer, then the panels. It never closes the program: that would lose everything set in them.
+					if !captured do panel.visible, panel.outdoors.visible, panel.picture.visible = false, false, false
 					captured = false
-					_ = sdl3.SetWindowRelativeMouseMode(window, false)
 				case .F1: panel.visible = !panel.visible
 				case .F2: profile.toggle_pause()
 				case .F3: save_trace(panel)
 				case .F5: panel.outdoors.visible = !panel.outdoors.visible
+				case .F6: panel.picture.visible = !panel.picture.visible
 				case .F4:
 					copy_view(window, panel, camera)
 					title_time, title_frames = -3, 0 // leave the message up for a while
 				}
+				// A panel is of no use without the pointer.
+				#partial switch event.key.scancode {
+				case .F1, .F5, .F6: if overlay.any_panel(panel) do captured = false
+				}
+				_ = sdl3.SetWindowRelativeMouseMode(window, captured)
 			}
 		}
 
+		if !captured {
+			// Where the pointer is, even if it has not moved since it came back.
+			x, y: f32
+			_ = sdl3.GetMouseState(&x, &y)
+			mu.input_mouse_move(&panel.ui, i32(x), i32(y))
+		}
 		profile.end_zone(events)
 
 		dt := min(time.duration_seconds(time.tick_lap_time(&previous)), 0.1)
@@ -498,6 +515,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 				{"shadows", &settings.shadows},
 				{"glare", &settings.glare},
 				{"indirect", &settings.indirect},
+				{"occlusion", &settings.occlusion},
 				{"weather", &settings.weather},
 				{"temporal AA", &temporal},
 			})
@@ -509,8 +527,13 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 			terrain = settings.terrain
 			settings.anti_aliasing = temporal ? (o.aa == .Off ? .Temporal : o.aa) : .Off
 			env, anchor := r.env, r.anchor
+			// The picture stays as it was set, and its volumes change owner.
+			picture, tone, volumes := r.picture, r.tone, r.volumes
+			r.volumes = {}
 			render.destroy(r)
 			if !render.init(r, settings, env, anchor) do return
+			r.picture, r.tone, r.volumes = picture, tone, volumes
+			if o.look != "" do _ = render.load_look(r, o.look)
 			profile.reset(60)
 		}
 		if panel.outdoors.visible && (panel.outdoors.quality != r.settings.quality || panel.outdoors.apply) {
@@ -519,7 +542,7 @@ run_window :: proc(r: ^render.Renderer, o: Options, window: ^sdl3.Window) {
 			settings.quality, settings.custom = r.settings.quality, r.settings.custom
 			profile.reset(60)
 		}
-		settings.frame_budget = r.settings.frame_budget
+		settings.frame_budget, settings.lowest_scale = r.settings.frame_budget, r.settings.lowest_scale
 
 		title_time += dt
 		title_frames += 1
@@ -545,6 +568,7 @@ main :: proc() {
 	settings.shadows = !o.no_shadows
 	settings.quality = o.quality
 	settings.frame_budget = o.budget
+	settings.lowest_scale = o.lowest_scale > 0 ? f32(clamp(o.lowest_scale, 0.35, 1)) : 0
 	if o.custom != "" {
 		settings.custom = render.quality_settings(render.DEFAULT_SETTINGS)
 		if problem := render.load_quality(o.custom, &settings.custom); problem != "" {
@@ -555,7 +579,8 @@ main :: proc() {
 	}
 	settings.weather = !o.no_weather
 	settings.indirect = !o.no_indirect
-	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off ? 1 : settings.render_scale
+	settings.occlusion = !o.no_occlusion
+	settings.render_scale = o.scale > 0 ? f32(o.scale) : o.aa == .Off || o.aa == .FXAA ? 1 : settings.render_scale
 
 	headless := o.shot != "" || o.bench > 0
 	window: ^sdl3.Window
@@ -624,6 +649,28 @@ main :: proc() {
 	start := render.make_ground(settings)
 	env, anchor := make_environment(o, make_camera(o, &start).position)
 	if !render.init(r, settings, env, anchor) do os.exit(1)
+	if o.picture != "" && os.exists(o.picture) {
+		file := render.Picture_File{tone = r.tone, picture = r.picture}
+		if problem := render.load_picture_file(o.picture, &file); problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		r.tone, r.picture, r.volumes = file.tone, file.picture, file.volumes
+	}
+	if o.tone != "" {
+		known: bool
+		if r.tone, known = reflect.enum_from_name(render.Tone, o.tone); !known {
+			fmt.eprintfln("--tone=%s is unknown; see --help", o.tone)
+			os.exit(1)
+		}
+	}
+	if o.look != "" {
+		if problem := render.load_look(r, o.look); problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		if r.picture.look == 0 do r.picture.look = 1
+	}
 	r.debug, r.debug_layer = o.show, o.show_layer
 	if headless {
 		if !run_headless(r, o) do os.exit(1)

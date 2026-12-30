@@ -27,9 +27,10 @@ compile terrain_shadow terrain_shadow
 compile scatter_plant scatter_plant
 compile scatter_plant scatter_plant_maps -DMAPS=1
 compile scatter_select scatter_select
-compile scatter scatter_holes -DHOLES=1 -DSHADOW=0
-compile scatter scatter_shadow -DHOLES=1 -DSHADOW=1
-compile scatter scatter -DHOLES=0 -DSHADOW=0
+compile scatter scatter_holes -DHOLES=1 -DSHADOW=0 -DMOVING=0
+compile scatter scatter_shadow -DHOLES=1 -DSHADOW=1 -DMOVING=0
+compile scatter scatter -DHOLES=0 -DSHADOW=0 -DMOVING=0
+compile scatter scatter_moving -DHOLES=0 -DSHADOW=0 -DMOVING=1
 # Air, sky and light.
 compile atmosphere_tables atmosphere_tables
 for weather in "" _weather; do
@@ -40,13 +41,19 @@ for weather in "" _weather; do
 	compile sun_shadows "sun_shadows$weather" -DWEATHER="$w"
 	for indirect in "" _indirect; do
 		i=$([ -n "$indirect" ] && echo 1 || echo 0)
-		compile lighting "lighting$weather$indirect" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i"
-		compile lighting "lighting_debug$weather$indirect" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i"
+		for occlusion in "" _occlusion; do
+			o=$([ -n "$occlusion" ] && echo 1 || echo 0)
+			compile lighting "lighting$weather$indirect$occlusion" -DUNLIT=0 -DDEBUG=0 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o"
+			compile lighting "lighting_debug$weather$indirect$occlusion" -DUNLIT=0 -DDEBUG=1 -DWEATHER="$w" -DINDIRECT="$i" -DOCCLUSION="$o"
+		done
 	done
 	compile indirect "indirect_light$weather" -DPROBES=0 -DWEATHER="$w"
-	compile motion "motion$weather" -DWEATHER="$w"
+	compile motion "motion$weather" -DWEATHER="$w" -DMOVING=0
+	compile motion "motion_moving$weather" -DWEATHER="$w" -DMOVING=1
 done
-compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0 -DWEATHER=0 -DINDIRECT=0
+compile lighting lighting_unlit -DUNLIT=1 -DDEBUG=0 -DWEATHER=0 -DINDIRECT=0 -DOCCLUSION=0
+compile occlusion occlusion
+compile inspect inspect
 compile relief relief
 compile indirect indirect_probes -DPROBES=1 -DWEATHER=0
 # Weather and clouds.
@@ -64,15 +71,19 @@ compile exposure exposure
 compile test_reflection test_reflection
 compile glare glare
 compile temporal temporal
-# Without temporal filtering the picture arrives as it is; the filter compresses it.
-for glare in "" _glare; do
-	share=$([ -n "$glare" ] && echo 1 || echo 0)
-	compile post "post$glare" -DCOMPRESSED=0 -DGLARE="$share" -DGLARE_SHARE=0.06
-	compile post "post_compressed$glare" -DCOMPRESSED=1 -DGLARE="$share" -DGLARE_SHARE=0.06
-done
+# From light to the picture on the display.
+compile grade grade
+compile lens lens
+compile areas areas
+compile defocus defocus
+compile motion_blur motion_blur
+compile fxaa fxaa
+for extra in "" _extra; do for glare in "" _glare; do
+	compile post "post$extra$glare" -DEXTRA="$([ -n "$extra" ] && echo 1 || echo 0)" -DGLARE="$([ -n "$glare" ] && echo 1 || echo 0)"
+done; done
 for p in $pids; do wait "$p"; done
 # Both passes over the models must find the same depth to the last bit. Slang has no word for that.
-for out in scatter scatter_holes; do
+for out in scatter scatter_moving scatter_holes; do
 	sed '/^    float4 position_[0-9]* \[\[position\]\];/s/\[\[position\]\]/[[position, invariant]]/' "build/shaders/$out.metal" > "build/shaders/$out.tmp"
 	grep -q "position, invariant" "build/shaders/$out.tmp"
 	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"

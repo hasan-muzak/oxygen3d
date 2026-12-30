@@ -169,6 +169,16 @@ float3 bounced_occlusion(float ao, float3 albedo) {
     return max(ao, ((ao * a + b) * ao + c) * ao);
 }
 
+// Share of what a surface mirrors that the open cone around `open` lets through. After Jimenez et al. 2016: the overlap of
+// that cone with the one that holds most of the reflection.
+float seen_by_mirror(float share, float roughness, float3 open, float3 r) {
+    float a = acos(sqrt(saturate(1 - share))), b = acos(clamp(exp2(-3.32193 * roughness * roughness), 0, 1));
+    float between = acos(clamp(dot(open, r), -1, 1)), least = min(a, b);
+    // 1 when the smaller cone lies in the larger one, 0 when they are apart. Relative to all of the reflection.
+    float overlap = smoothstep(0, 1, 1 - saturate((between - abs(a - b)) / max(a + b - abs(a - b), 1e-3)));
+    return saturate(overlap * (1 - cos(least)) / max(1 - cos(b), 1e-4));
+}
+
 // Radiance reflected from the sky. `plane` is its light on the surface and on the back of it,
 // `mirror` what the surface mirrors.
 float3 reflect_sky(Surface s, float3 v, float3 plane, float3 back, float3 mirror) {

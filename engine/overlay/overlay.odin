@@ -34,6 +34,7 @@ Overlay :: struct {
 	hitch:    int, // hitch shown instead, plus one; 0 is none
 	message:  string,
 	outdoors: Outdoors_Panel,
+	picture:  Picture_Panel,
 
 	// Tables are refreshed a few times per second so they can be read.
 	rows:     []profile.Row,
@@ -72,9 +73,37 @@ init :: proc(o: ^Overlay, scale: f32) -> bool {
 	return true
 }
 
-// True when the mouse belongs to the overlay and not to the game.
-wants_mouse :: proc(o: ^Overlay) -> bool {
-	return (o.visible || o.outdoors.visible) && (o.ui.hover_root != nil || o.ui.focus_id != 0)
+PROFILER_TITLE :: "Profiler   F1 hide   F2 freeze   F3 save trace"
+OUTDOORS_TITLE :: "Outdoors   F5 hide"
+PICTURE_TITLE  :: "Picture   F6 hide"
+
+// Whether any panel is on the screen, so the pointer is needed.
+any_panel :: proc(o: ^Overlay) -> bool {
+	return o.visible || o.outdoors.visible || o.picture.visible
+}
+
+// Whether a panel lies under a place, which then gets the mouse instead of the game. Asks for the areas themselves:
+// what the interface remembers about the pointer is one frame old, and nothing before the pointer has moved.
+wants_mouse :: proc(o: ^Overlay, x, y: i32) -> bool {
+	if o.ui.focus_id != 0 && any_panel(o) do return true
+	panels := [?]struct {
+		visible: bool,
+		title:   string,
+	}{{o.visible, PROFILER_TITLE}, {o.outdoors.visible, OUTDOORS_TITLE}, {o.picture.visible, PICTURE_TITLE}}
+	for p in panels {
+		if !p.visible do continue
+		c := mu.get_container(&o.ui, p.title)
+		if c != nil && c.open && x >= c.rect.x && y >= c.rect.y && x < c.rect.x + c.rect.w && y < c.rect.y + c.rect.h do return true
+	}
+	return false
+}
+
+// A press of the left button. False when it belongs to the game.
+mouse_down :: proc(o: ^Overlay, x, y: i32) -> bool {
+	if !wants_mouse(o, x, y) do return false
+	mu.input_mouse_move(&o.ui, x, y)
+	mu.input_mouse_down(&o.ui, x, y, .LEFT)
+	return true
 }
 
 @(private)
@@ -230,7 +259,7 @@ timeline :: proc(o: ^Overlay, f: ^profile.Frame) {
 @(private)
 panel :: proc(o: ^Overlay, switches: []Switch) -> (action: Action) {
 	ui := &o.ui
-	if !mu.begin_window(ui, "Profiler   F1 hide   F2 freeze   F3 save trace", {10, 10, 600, 640}, {.NO_CLOSE}) do return
+	if !mu.begin_window(ui, PROFILER_TITLE, {10, 10, 600, 640}, {.NO_CLOSE}) do return
 	defer mu.end_window(ui)
 	refresh_tables(o)
 	f := shown_frame(o)
@@ -316,11 +345,12 @@ panel :: proc(o: ^Overlay, switches: []Switch) -> (action: Action) {
 draw :: proc(o: ^Overlay, r: ^render.Renderer, target: gpu.Texture, switches: []Switch) -> (action: Action) {
 	profiler := o.visible && profile.ENABLED
 	settings := o.outdoors.visible && r.settings.outdoors
-	if !profiler && !settings do return
+	if !profiler && !settings && !o.picture.visible do return
 	profile.zone("overlay")
 	mu.begin(&o.ui)
 	if profiler do action = panel(o, switches)
 	if settings do outdoors_panel(o, &o.outdoors, r)
+	if o.picture.visible do picture_panel(o, &o.picture, r)
 	mu.end(&o.ui)
 
 	clear(&o.rects)

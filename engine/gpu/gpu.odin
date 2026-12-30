@@ -5,7 +5,7 @@
 package gpu
 
 FRAMES_IN_FLIGHT :: 3
-MAX_PASSES       :: 32
+MAX_PASSES       :: 48
 
 Format :: enum {
 	None,
@@ -81,6 +81,7 @@ Render_Pipeline_Desc :: struct {
 	fragment:     string, // empty for depth only
 	color:        Format,
 	more_colors:  []Format, // of the targets after the first
+	untouched:    int,      // that many of the last targets are bound but keep their content
 	depth:        Format,
 	depth_write:  bool, // depth test is reversed-Z (greater or equal)
 	depth_equal:  bool, // only what an earlier draw left as the nearest

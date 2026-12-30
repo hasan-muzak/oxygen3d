@@ -33,6 +33,7 @@ Texture2D<float4>             transmittance;
 Texture2DArray<float>         shadow_maps;
 Texture2DArray<float>         relief_heights;
 Texture2DArray<float4>        relief_colors;
+Texture3D<float4>             table;
 SamplerState                  linear_clamp;
 SamplerState                  tiling;
 
@@ -133,7 +134,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     o.position = mul(frame.view_proj, float4(world, 1));
     o.position.xy -= frame.jitter.xy * o.position.w;
     o.more.x = o.position.w;
-    o.color = float4(to_display(drop_light(p, snow) * exposure[0].now * frame.white.rgb), saturate(alpha));
+    o.color = float4(to_display(table, linear_clamp, drop_light(p, snow) * exposure[0].now), saturate(alpha));
     return o;
 }
 

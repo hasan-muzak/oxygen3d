@@ -25,11 +25,11 @@ SamplerState               tiling;
 
 #if !SHADOW
 // How far the wind moves a point of a plant. Gusts run over the land with the wind.
-float3 sway(Spread s, Instance o, float3 foot, float height, float3 v, bool leaf) {
-    float speed = length(frame.wind.xyz);
+float3 sway(Spread s, Instance o, float3 foot, float height, float3 v, bool leaf, float4 wind) {
+    float speed = length(wind.xyz);
     bool  tree = s.chance.y == 0;
     if (speed < 0.2 || height <= 0 || !(tree || leaf) || dot(foot, foot) > 1e6) return 0;
-    float  t = frame.wind.w, own = random_of(o.info);
+    float  t = wind.w, own = random_of(o.info);
     float3 q = frame.place.xyz + foot / 512;
     // All of these repeat with the tiles and with the hour.
     float  gust = 0.55 + 0.3 * sin(2 * PI * (dot(q, float3(3, 5, 2)) - 0.11 * t)) + 0.25 * sin(2 * PI * (dot(q, float3(-7, 4, 9)) - 0.19 * t));
@@ -37,7 +37,7 @@ float3 sway(Spread s, Instance o, float3 foot, float height, float3 v, bool leaf
     float  push = min(speed * speed, 400) * gust;
     // Tall trees bend farther and more slowly.
     float  lean = push * tall * 1.1e-4 * x * x * (1 + 0.5 * sin(2 * PI * ((tree ? 0.22 : 0.9) * t + own)));
-    float3 move = frame.wind.xyz / speed * lean;
+    float3 move = wind.xyz / speed * lean;
     if (leaf) {
         float a = 2 * PI * (1.3 * t + own + dot(v, float3(0.9, 0.7, 1.1)));
         move += float3(sin(a), cos(a * 2 + 1), sin(a + 2)) * 0.012 * min(speed * gust * 0.2, 2) * (tree ? 1 : x);
@@ -56,6 +56,9 @@ struct Varyings {
     float3 world    : TEXCOORD4;
     float3 normal   : TEXCOORD5;
     float  sky      : TEXCOORD6;  // share of the sky that the plants around leave free
+#if MOVING
+    float2 moved    : TEXCOORD7;
+#endif
 #endif
 };
 
@@ -69,7 +72,8 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float3 world = centers[chosen.x / CELL_SPOTS].xyz + (o.place.xyz + rotate(turn, float3(v.x, v.y, v.z) * o.place.w));
 #if !SHADOW
     // Shadow maps are kept, so they show plants as if they stood still.
-    world += sway(spreads[o.info & 255u], o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0);
+    float3 still = world;
+    world += sway(spreads[o.info & 255u], o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind);
 #endif
 
     Varyings r;
@@ -93,6 +97,12 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     r.sky = canopy_light(o.shelter, tree ? v.y / s.size.x : 0);
     // Deep inside a crown, its own leaves hide the sky.
     if (tree && draw[0].cutoff > 0) r.sky *= lerp(0.55, 1, saturate(length(float2(v.x, v.z)) / s.size.y));
+#if MOVING
+    // Only its own movement; the motion pass adds that of the camera.
+    float3 old = still + sway(s, o, foot, v.y * o.place.w, float3(v.x, v.y, v.z), draw[0].cutoff > 0, frame.wind_before);
+    float4 a = mul(frame.previous_view_proj, float4(old + frame.camera_step.xyz, 1)), b = mul(frame.previous_view_proj, float4(world + frame.camera_step.xyz, 1));
+    r.moved = min(a.w, b.w) > 0.05 ? (a.xy / a.w - b.xy / b.w) * float2(0.5, -0.5) : float2(0);
+#endif
 #endif
     return r;
 }
@@ -103,7 +113,11 @@ void fragment_main(Varyings i) {
     Draw d = draw[0];
     float shown = float(i.fade & 255u) / 255;
     if (d.cutoff > 0) {
+#if SHADOW
         float a = colors.Sample(tiling, float3(i.uv, d.layer)).a;
+#else
+        float a = colors.SampleBias(tiling, float3(i.uv, d.layer), frame.jitter.z).a;
+#endif
         // Soft edges: the temporal filter averages the noise.
         shown *= saturate((a - d.cutoff) / max(fwidth(a), 1e-3) + 0.5);
     }
@@ -126,12 +140,19 @@ float3 bend_normal(float3 n, float3 dx, float3 dy, float2 ux, float2 uy, float2 
     return normalize((t * bump.x - u * bump.y) * scale + n * z); // pictures start at the top
 }
 
+struct Target {
+    GBuffer surface;
+#if MOVING
+    float2 moved : SV_Target2;  // before minus now, as in motion.slang
+#endif
+};
+
 [shader("fragment")]
-GBuffer fragment_main(Varyings i) {
+Target fragment_main(Varyings i) {
     Draw d = draw[0];
-    float4 color = colors.Sample(tiling, float3(i.uv, d.layer));
-    float4 detail = details.Sample(tiling, float3(i.uv, d.layer));
-    float2 ux = ddx(i.uv), uy = ddy(i.uv), ux2 = ddx(i.uv2), uy2 = ddy(i.uv2);
+    float4 color = colors.SampleBias(tiling, float3(i.uv, d.layer), frame.jitter.z);
+    float4 detail = details.SampleBias(tiling, float3(i.uv, d.layer), frame.jitter.z);
+    float2 ux = ddx(i.uv), uy = ddy(i.uv), ux2 = ddx(i.uv2) * frame.jitter.w, uy2 = ddy(i.uv2) * frame.jitter.w;
     float3 dx = ddx(i.world), dy = ddy(i.world);
     Surface s;
     s.albedo = color.rgb * color.rgb;
@@ -157,6 +178,11 @@ GBuffer fragment_main(Varyings i) {
     s.albedo *= lerp(float3(0.82, 0.86, 0.8), float3(1.14, 1.06, 1.0), i.tint);
     s.roughness = detail.b;
     s.occlusion = detail.r * i.sky;
-    return pack_surface(s);
+    Target o;
+    o.surface = pack_surface(s);
+#if MOVING
+    o.moved = i.moved;
+#endif
+    return o;
 }
 #endif

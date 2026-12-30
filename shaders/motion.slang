@@ -1,5 +1,9 @@
 // How far each pixel moved since the last frame, from depth and camera motion.
-// Objects that move by themselves will have to write their own.
+// What moves by itself writes its own part while it is drawn; it is added here.
+//
+// The convention, everywhere: position in the last frame minus position now, x to the right and y down, in shares of
+// the screen, so it holds at any resolution. The shift of the anti-aliasing is not in it. The nearest thing a
+// pixel shows counts; the sky moves as if it were infinitely far away.
 #include "common.slang"
 
 ConstantBuffer<Frame> frame;
@@ -8,11 +12,39 @@ ConstantBuffer<Frame> frame;
 ConstantBuffer<Weather> weather;
 #endif
 Texture2D<float>      depth;
+Texture2D<float>      depth_before;  // of the last frame, which may have had another size
 #if WEATHER
 Texture2D<float4>     clouds;
 Texture2D<float2>     places;
 #endif
+#if MOVING
+Texture2D<float2>     moved;
+#endif
 RWTexture2D<float2>   motion;  // previous minus current position, in screen widths and heights
+RWTexture2D<float>    trust;   // 1 where the last frame showed the same thing, 0 where something stood in front of it
+
+// Whether any of the last picture's pixels around a place lies as far away as this thing did then. `slack` is
+// the relative difference allowed. Fewer than sixteen pixels fail where leaves and gaps take turns.
+float same_thing(float2 uv, float distance, float slack) {
+    if (any(uv < 0) || any(uv > 1)) return 0;
+    uint w, h;
+    depth_before.GetDimensions(w, h);
+    int2 at = int2(floor(uv * float2(w, h) - 0.5));
+    for (int i = 0; i < 16; i++) {
+        float z = depth_before.Load(int3(clamp(at + int2(i & 3, i >> 2) - 1, 0, int2(w, h) - 1), 0));
+        if (distance < 0 ? z == 0 : z > 0 && abs(frame.view.y / z - distance) < distance * slack) return 1;
+    }
+    return 0;
+}
+
+// How much the distance changes from this pixel to the next, on the smoother side of it, relative to the distance.
+float steepness(int2 p, float z) {
+    int2 last = int2(frame.size.xy) - 1;
+    float4 n = float4(depth.Load(int3(max(p - int2(1, 0), 0), 0)), depth.Load(int3(min(p + int2(1, 0), last), 0)),
+                      depth.Load(int3(max(p - int2(0, 1), 0), 0)), depth.Load(int3(min(p + int2(0, 1), last), 0)));
+    float4 d = abs(z / max(n, 1e-12) - 1);
+    return min(d.x, d.y) + min(d.z, d.w);
+}
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
@@ -38,5 +70,11 @@ void build_motion(uint3 id : SV_DispatchThreadID) {
 #endif
     float2 now = float2(uv.x * 2 - 1, 1 - uv.y * 2) - frame.jitter.xy;
     float2 step = before.w > 0 ? before.xy / before.w - now : float2(0);
-    motion[id.xy] = step * float2(0.5, -0.5);
+    step *= float2(0.5, -0.5);
+#if MOVING
+    step += moved.Load(int3(int2(id.xy), 0));
+#endif
+    motion[id.xy] = step;
+    // On a slope seen from the side, neighbours are far apart without anything between them.
+    trust[id.xy] = same_thing(uv + step, z == 0 ? -1 : before.w, z == 0 ? 0 : 0.02 + 1.5 * min(steepness(int2(id.xy), z), 1));
 }

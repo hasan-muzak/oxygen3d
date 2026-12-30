@@ -43,6 +43,13 @@ Quality_Settings :: struct {
 	probe_rays:      int,
 	fog:             [3]int, // cells of the fog volume
 	drops:           int,    // of rain or snow close to the camera, at most
+	color_table:     int,    // colours along each side of the table for grading: 16, 32 or 64
+	defocus_rings:   int,    // of samples in a blurred point
+	blur_samples:    int,    // along the way of what moves
+	occlusion_planes: int,   // of near occlusion, through each pixel
+	occlusion_steps: int,    // on both sides of each
+	texture_detail:  f64,    // 0: textures as fine as the pixels inside, 1: as fine as those of the output, more: sharper still
+	mirror_steps:    int,    // of a ray that is reflected through the picture; 0 for only the maps and the sky
 }
 
 @(private)
@@ -54,6 +61,8 @@ QUALITY := #partial [Quality]Quality_Settings {
 		cloud_share = 2, cloud_steps = 28, cloud_near = 0, light_width = 64, light_slices = 16,
 		probes = 24, probe_rays = 24,
 		fog = {64, 36, 40}, drops = 4000,
+		color_table = 32, defocus_rings = 3, blur_samples = 7,
+		occlusion_planes = 1, occlusion_steps = 3, mirror_steps = 24, texture_detail = 0,
 	},
 	.Medium = {
 		transmittance = {256, 64}, multiple = 32, irradiance = {64, 16}, sky_view = {192, 108}, sky_steps = 24,
@@ -62,6 +71,8 @@ QUALITY := #partial [Quality]Quality_Settings {
 		cloud_share = 2, cloud_steps = 40, cloud_near = 1, light_width = 96, light_slices = 24,
 		probes = 32, probe_rays = 32,
 		fog = {96, 54, 48}, drops = 9000,
+		color_table = 32, defocus_rings = 4, blur_samples = 9,
+		occlusion_planes = 1, occlusion_steps = 4, mirror_steps = 32, texture_detail = 0.5,
 	},
 	.High = {
 		transmittance = {256, 64}, multiple = 32, irradiance = {64, 16}, sky_view = {256, 144}, sky_steps = 32,
@@ -70,6 +81,8 @@ QUALITY := #partial [Quality]Quality_Settings {
 		cloud_share = 1, cloud_steps = 64, cloud_near = 2, light_width = 128, light_slices = 32,
 		probes = 32, probe_rays = 48,
 		fog = {128, 72, 64}, drops = 18000,
+		color_table = 32, defocus_rings = 5, blur_samples = 13,
+		occlusion_planes = 2, occlusion_steps = 4, mirror_steps = 48, texture_detail = 0.5,
 	},
 	.Ultra = {
 		transmittance = {256, 64}, multiple = 48, irradiance = {96, 24}, sky_view = {320, 180}, sky_steps = 40,
@@ -78,6 +91,8 @@ QUALITY := #partial [Quality]Quality_Settings {
 		cloud_share = 1, cloud_steps = 64, cloud_near = 3, light_width = 160, light_slices = 40,
 		probes = 48, probe_rays = 64,
 		fog = {160, 90, 80}, drops = 32000,
+		color_table = 64, defocus_rings = 6, blur_samples = 17,
+		occlusion_planes = 3, occlusion_steps = 5, mirror_steps = 64, texture_detail = 1,
 	},
 	.Cinematic = {
 		transmittance = {512, 128}, multiple = 64, irradiance = {128, 32}, sky_view = {512, 288}, sky_steps = 64,
@@ -86,6 +101,8 @@ QUALITY := #partial [Quality]Quality_Settings {
 		cloud_share = 1, cloud_steps = 128, cloud_near = 5, light_width = 256, light_slices = 64,
 		probes = 64, probe_rays = 128,
 		fog = {240, 135, 128}, drops = 64000,
+		color_table = 64, defocus_rings = 8, blur_samples = 31,
+		occlusion_planes = 6, occlusion_steps = 8, mirror_steps = 128, texture_detail = 1.8,
 	},
 }
 
@@ -161,9 +178,19 @@ validate_quality :: proc(q: ^Quality_Settings) -> (changed: []string) {
 	fix(&out, "fog.y", &q.fog.y, 18, 180)
 	fix(&out, "fog.z", &q.fog.z, 16, 128, 4)
 	fix(&out, "drops", &q.drops, 0, 200_000)
+	fix(&out, "color_table", &q.color_table, 16, 64, 16)
+	fix(&out, "defocus_rings", &q.defocus_rings, 2, 10)
+	fix(&out, "blur_samples", &q.blur_samples, 3, 63)
+	fix(&out, "occlusion_planes", &q.occlusion_planes, 1, 16)
+	fix(&out, "occlusion_steps", &q.occlusion_steps, 1, 16)
+	fix(&out, "mirror_steps", &q.mirror_steps, 0, 256)
 	if !(q.first_radius >= 4 && q.first_radius <= 200) {
 		append(&out, fmt.tprintf("first_radius: %v has to be from 4 to 200", q.first_radius))
 		q.first_radius = clamp(q.first_radius, 4, 200)
+	}
+	if !(q.texture_detail >= 0 && q.texture_detail <= 2) {
+		append(&out, fmt.tprintf("texture_detail: %v has to be from 0 to 2", q.texture_detail))
+		q.texture_detail = clamp(q.texture_detail, 0, 2)
 	}
 	return out[:]
 }

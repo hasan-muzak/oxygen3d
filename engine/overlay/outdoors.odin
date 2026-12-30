@@ -1,6 +1,7 @@
 package overlay
 
 import "../environment"
+import "../gpu"
 import "../render"
 import "core:fmt"
 import "core:math"
@@ -66,7 +67,7 @@ choose_one :: proc(ui: ^mu.Context, label: string, value: ^$T) {
 
 outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 	ui := &o.ui
-	if !mu.begin_window(ui, "Outdoors   F5 hide", {620, 10, 460, 680}, {.NO_CLOSE}) do return
+	if !mu.begin_window(ui, OUTDOORS_TITLE, {620, 10, 460, 680}, {.NO_CLOSE}) do return
 	defer mu.end_window(ui)
 	e := &r.env
 	p.quality = r.settings.quality
@@ -149,6 +150,13 @@ outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 		mu.label(ui, fmt.tprintf("EV %.1f, metered %.3g cd/m2", state.ev, state.metered))
 		choose_one(ui, "Metering", &x.metering)
 		if x.metering == .Manual do slide(ui, "EV (ISO 100)", &x.ev, -6, 18)
+		if x.metering == .Camera {
+			slide(ui, "F-stop", &r.picture.f_stop, 0.7, 32, "", .Powers, format = "f/%.1f")
+			slide(ui, "Shutter time", &x.shutter, 0.1, 1000, "ms", .Powers, 1000, "%.3f")
+			slide(ui, "ISO", &x.iso, 25, 25_600, "", .Powers, format = "%.0f")
+			mu.layout_row(ui, {-1})
+			mu.label(ui, fmt.tprintf("EV %.1f at ISO 100", render.camera_ev(r.picture.f_stop, x.shutter, x.iso)))
+		}
 		slide(ui, "Compensation", &x.compensation, -4, 4, "stops")
 		slide(ui, "White", &x.white, 2500, 12_000, "K", format = "%.0f")
 		if x.metering == .Automatic {
@@ -162,14 +170,22 @@ outdoors_panel :: proc(o: ^Overlay, p: ^Outdoors_Panel, r: ^render.Renderer) {
 		slide(ui, "GPU budget (0: none)", &r.settings.frame_budget, 0, 33, "ms", format = "%.1f")
 		if r.settings.frame_budget > 0 {
 			mu.layout_row(ui, {-1})
-			mu.label(ui, fmt.tprintf("%.1f ms, doing %.0f%% of what may vary", r.budget.mean, r.work * 100))
+			mu.label(ui, fmt.tprintf("%.1f ms, doing %.0f%% of what may vary", gpu.gpu_ms(), r.work * 100))
+			lowest := f64(r.settings.lowest_scale)
+			if slide(ui, "Lowest resolution (0: fixed)", &lowest, 0, 1, "%", factor = 100, format = "%.0f") do r.settings.lowest_scale = f32(lowest < 0.05 ? 0 : clamp(lowest, 0.35, 1))
+			mu.layout_row(ui, {-1})
+			mu.label(ui, fmt.tprintf("resolution %.0f%%, %d x %d", r.scale * 100, r.scene.desc.width, r.scene.desc.height))
 		}
 		if p.quality == .Custom do custom_quality(ui, p)
 		slide(ui, "Shadow distance", &e.shadow_distance, 200, 60_000, "m", .Powers, format = "%.0f")
 	}
 	if .ACTIVE in mu.header(ui, "Look inside", {.EXPANDED}) {
+		if r.settings.occlusion {
+			slide(ui, "Near occlusion reaches", &r.near.reach, 0.2, 5, "m")
+			slide(ui, "Near occlusion strength", &r.near.strength, 0, 2)
+		}
 		choose_one(ui, "Show", &r.debug)
-		if r.debug == .Shadow_Map || r.debug == .Probes {
+		if r.debug == .Shadow_Map || r.debug == .Probes || r.debug == .Depth_Pyramid {
 			mu.layout_row(ui, {150, 90, 90})
 			mu.label(ui, fmt.tprintf("%s %d", r.debug == .Probes ? "grid" : "map", r.debug_layer))
 			if .SUBMIT in mu.button(ui, "finer") do r.debug_layer = max(0, r.debug_layer - 1)
@@ -243,6 +259,13 @@ custom_quality :: proc(ui: ^mu.Context, p: ^Outdoors_Panel) {
 	whole(ui, "Fog rows", &q.fog.y, 18, 180)
 	whole(ui, "Fog slices", &q.fog.z, 16, 128)
 	whole(ui, "Drops of rain", &q.drops, 0, 100_000)
+	whole(ui, "Occlusion planes", &q.occlusion_planes, 1, 16)
+	whole(ui, "Occlusion steps", &q.occlusion_steps, 1, 16)
+	whole(ui, "Reflection steps", &q.mirror_steps, 0, 256)
+	slide(ui, "Texture detail", &q.texture_detail, 0, 2)
+	whole(ui, "Color table", &q.color_table, 16, 64)
+	whole(ui, "Defocus rings", &q.defocus_rings, 2, 10)
+	whole(ui, "Motion blur samples", &q.blur_samples, 3, 63)
 	whole(ui, "Reflected sky size", &q.mirror, 16, 256)
 	mu.layout_row(ui, {90, 90, 90, -1})
 	path := "captures/quality.json"

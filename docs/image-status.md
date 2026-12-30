@@ -1,0 +1,47 @@
+# From light to picture: status
+
+What each word means: **Implemented**: in the engine, not a sketch. **Compiled**: engine and shaders build. **Tested**: an automated test
+fails when it breaks. **Seen**: someone or something looked at pictures of it. **Measured**: timed on an Apple M4, see
+[image-formation.md](image-formation.md). Nothing here was tried on another machine.
+
+| Part                                   | Implemented | Compiled | Tested | Seen | Measured | Remarks |
+|----------------------------------------|-----|-----|-----|-----|-----|---------|
+| Motion of camera, clouds, plants       | yes | yes | yes | yes | part | Not timed with plants |
+| Histories, cuts, jitter, disocclusion  | yes | yes | yes | yes | yes | Trust by depth lowers the weight of the history |
+| Own temporal filter with upscaling     | yes | yes | yes | yes | yes | |
+| MetalFX                                | yes | yes | no  | no  | part | Was there before; ran for 60 frames |
+| Dynamic resolution                     | yes | yes | yes | no  | yes | Controller tested with simulated load, pictures across changes |
+| FXAA                                   | yes | yes | no  | yes | yes | |
+| Sharpening                             | yes | yes | yes | yes | with post | |
+| Depth pyramid                          | yes | yes | through its users | yes | yes | Above its goal |
+| GTAO, bent normals                     | yes | yes | yes | yes | yes | |
+| Specular occlusion                     | yes | yes | no  | no  | with lighting | |
+| Reflections in the picture             | yes | yes | yes | yes | no  | Only wet ground is smooth enough |
+| Exposure from a camera's settings      | yes | yes | formula | no | - | |
+| Tone curves, grading, table            | yes | yes | yes | yes | yes | ACES is a fit, AgX a polynomial fit, not the full transforms |
+| Looks from .cube files                 | yes | yes | no  | yes | with post | |
+| Local exposure                         | yes | yes | yes | part | yes | |
+| Volumes                                | yes | yes | yes | no  | - | From files; the panel only lists them |
+| Depth of field                         | yes | yes | yes | yes | yes | Blur in front only seen on ground, not on things that stand before others |
+| Autofocus                              | yes | yes | yes | no  | yes | The way to a new distance was not looked at |
+| Motion blur                            | yes | yes | yes | part | yes | |
+| Vignette, fringes, distortion, grain   | yes | yes | roughly | part | with post | |
+| Lens flare                             | yes | yes | yes | yes | with post | |
+| Panel (F6): undo, files, times, compare | yes | yes | clicks, undo, files | yes | - | One slider was also clicked in the real window |
+| Debug views                            | yes | yes | some run | most | - | Motion, Trust and Depth_Pyramid ran, but were not looked at |
+| Quality presets                        | yes | yes | existing test | no | Low, High | |
+
+## Not started
+
+| Part                          | Why |
+|-------------------------------|-----|
+| SMAA                          | Needs two lookup textures; FXAA covers the mode without a history |
+| Local and planar reflection probes | Nothing in the engine would use them: no interiors, mirrors or water |
+| Motion of rigid and skinned objects, masks for transparent things | The engine has neither |
+| Local exposure and lens effects on rain | Rain is drawn after them |
+
+## Blocked
+
+| Part            | Why |
+|-----------------|-----|
+| FSR, DLSS, XeSS | Their SDKs do not support Metal, the only backend of the engine |

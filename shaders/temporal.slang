@@ -11,12 +11,10 @@ StructuredBuffer<Exposure> exposure;
 Texture2D<float4>       color;
 Texture2D<float>        depth;
 Texture2D<float2>       motion;
+Texture2D<float>        trust;    // see motion.slang
 Texture2D<float4>       history;  // rgb: compressed color, a: how much it has gathered
 RWTexture2D<float4>     output;
 SamplerState            linear_clamp;
-
-// Bright pixels are compressed, so one of them cannot outweigh its neighbours.
-float3 compress(float3 c) { return c / (1 + max(c.r, max(c.g, c.b))); }
 
 float3 to_ycocg(float3 c) {
     return float3(dot(c, float3(0.25, 0.5, 0.25)), 0.5 * (c.r - c.b), dot(c, float3(-0.25, 0.5, -0.25)));
@@ -80,16 +78,17 @@ void resolve(uint3 id : SV_DispatchThreadID) {
     float4 old = sample_history(before);
     float gathered = old.a * 32;
     // The history was exposed like the last frame.
-    old.rgb /= max(1 - max(old.r, max(old.g, old.b)), 1.0 / 4000);
-    old.rgb = compress(old.rgb * (exposure[0].now / max(exposure[0].before, 1e-20)));
+    old.rgb = compress(expand(old.rgb) * (exposure[0].now / max(exposure[0].before, 1e-20)));
     bool lost = r.jitter.z > 0 || any(before < 0) || any(before > 1);
+    // Where something stood in front before, most of the history is about that.
+    if (trust.Load(int3(clamp(center, 0, top), 0)) < 0.5) gathered *= 0.25;
 
     // Pull the history towards what this frame shows nearby. A still picture may
     // keep more of it, which is where the detail beyond the input comes from.
     // Under motion every frame resamples the history, which blurs it a little more
     // each time, so even slow motion has to forget quickly.
     float moving = saturate(length(step * r.size.zw) * 10);
-    float3 h = to_ycocg(old.rgb), reach = spread * lerp(2.2, 1.1, moving) + 1e-4;
+    float3 h = to_ycocg(old.rgb), reach = spread * lerp(2.2, 0.8, moving) + 1e-4;
     float3 away = abs(h - mean) / reach;
     float outside = max(away.x, max(away.y, away.z));
     if (outside > 1) {

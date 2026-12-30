@@ -38,7 +38,8 @@ float3 flat_normal(int2 p, float3 here) {
     int2 last = int2(frame.size.xy) - 1;
     float3 r = world_at(min(p + int2(1, 0), last)) - here, l = here - world_at(max(p - int2(1, 0), 0));
     float3 d = world_at(min(p + int2(0, 1), last)) - here, u = here - world_at(max(p - int2(0, 1), 0));
-    float3 x = dot(r, r) < dot(l, l) ? r : l, y = dot(d, d) < dot(u, u) ? d : u;
+    // At the border one neighbour is the pixel itself, which says nothing about the plane.
+    float3 x = p.x < last.x && (p.x == 0 || dot(r, r) < dot(l, l)) ? r : l, y = p.y < last.y && (p.y == 0 || dot(d, d) < dot(u, u)) ? d : u;
     float3 n = normalize(cross(y, x));
     return dot(n, here) > 0 ? -n : n;
 }

@@ -19,6 +19,7 @@ Clouds :: struct {
 	depths:   gpu.Texture, // of cloud, towards the sun and upwards
 	fresh:    [2]gpu.Texture, // light, and distances
 	history:  [2][2]gpu.Texture,
+	outgrown: [2]gpu.Texture, // the last history from before a change of size, for one frame
 	current:  int, // of the history
 	quality:  Quality_Settings,
 	fill, trace, gather: gpu.Compute_Pipeline,
@@ -68,9 +69,14 @@ clouds_init :: proc(c: ^Clouds, q: Quality_Settings) -> bool {
 	return true
 }
 
+// What the clouds looked like stays valid when only the number of pixels changes.
 @(private)
 clouds_resize :: proc(c: ^Clouds, width, height: int) {
+	last := c.outgrown
+	c.outgrown = {}
+	if last[0].native == nil do last, c.history[c.current] = c.history[c.current], {}
 	clouds_free_targets(c)
+	c.outgrown = last
 	share := c.quality.cloud_share
 	w, h := (width + 2 * share - 1) / (2 * share), (height + 2 * share - 1) / (2 * share)
 	pair :: proc(w, h: int) -> [2]gpu.Texture {
@@ -81,13 +87,14 @@ clouds_resize :: proc(c: ^Clouds, width, height: int) {
 	}
 	c.fresh = pair(w, h)
 	for &t in c.history do t = pair(w * share, h * share)
-	c.restart = true
+	if last[0].native == nil do c.restart = true
 }
 
 @(private)
 clouds_free_targets :: proc(c: ^Clouds) {
 	for &t in c.fresh do gpu.destroy_texture(&t)
 	for &pair in c.history do for &t in pair do gpu.destroy_texture(&t)
+	for &t in c.outgrown do gpu.destroy_texture(&t)
 }
 
 @(private)
@@ -134,7 +141,8 @@ clouds_draw :: proc(c: ^Clouds, r: ^Renderer, frame, air: gpu.Buffer_Slice) {
 		{w.map_, c.shape, c.detail, c.depths, a.transmittance, a.irradiance, r.depth, c.fresh[0], c.fresh[1]}, {r.tiling, r.sampler}},
 		{groups(size.width), groups(size.height), 1})
 	gpu.end_compute()
-	old := c.history[c.current]
+	old := c.outgrown[0].native != nil ? c.outgrown : c.history[c.current]
+	defer for &t in c.outgrown do gpu.destroy_texture(&t)
 	c.current = 1 - c.current
 	new := c.history[c.current]
 	gpu.begin_compute("cloud history")

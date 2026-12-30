@@ -8,7 +8,6 @@ import "../environment"
 import "../gpu"
 import "../planet"
 import "../profile"
-import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 
@@ -26,12 +25,14 @@ Settings :: struct {
 	shadows:      bool,  // of the sun; needs outdoors and the terrain
 	glare:        bool,  // around bright things; needs outdoors
 	indirect:     bool,  // light that bounces off the ground; needs outdoors and the terrain
+	occlusion:    bool,  // of light from all around by what stands close; needs outdoors
 	weather:      bool,  // clouds and what comes with them; needs outdoors
 	quality:      Quality, // of light, air and shadows
 	custom:       Quality_Settings, // with Quality.Custom; zero stands for those of High
 	frame_budget: f64,   // milliseconds of the GPU per frame to stay below, by doing less in clouds, light and rain; 0 for no limit
 	anti_aliasing: Anti_Aliasing, // also upscales when render_scale is below 1
 	render_scale: f32, // internal resolution relative to the output
+	lowest_scale: f32, // with a frame_budget and Anti_Aliasing.Temporal, the resolution may go down to this; 0 keeps it
 }
 
 DEFAULT_SETTINGS :: Settings {
@@ -42,6 +43,7 @@ DEFAULT_SETTINGS :: Settings {
 	shadows      = true,
 	glare        = true,
 	indirect     = true,
+	occlusion    = true,
 	weather      = true,
 	quality      = .High,
 	anti_aliasing = .Temporal,
@@ -52,6 +54,7 @@ Camera :: struct {
 	position:             [3]f64, // planet-centred, metres
 	forward, right, up:   [3]f64, // orthonormal
 	fov_y:                f64,    // radians
+	cut:                  bool, // shows something else than in the last frame, such as after a jump; nothing of that is kept
 }
 
 // Must match Frame in shaders/common.slang.
@@ -70,9 +73,9 @@ Frame_Constants :: struct {
 	sun_color:     [4]f32,
 	air:           [4]f32,
 	debug:         [4]u32,
-	white:         [4]f32,
 	wind:          [4]f32,
 	place:         [4]f32,
+	wind_before:   [4]f32,
 }
 
 Renderer :: struct {
@@ -81,13 +84,16 @@ Renderer :: struct {
 	// May change from frame to frame.
 	env:         environment.Environment,
 	anchor:      [3]f64, // the spot on the planet that lies at the latitude and longitude of the environment
+	picture:     Picture, // what the camera makes of the light
+	tone:        Tone,
+	volumes:     [dynamic]Volume, // places that change the picture
+	near:        Near_Look,
 	debug:       Debug_View,
 	debug_layer: int,
 
 	sun:        environment.Sun_State, // of this frame
 	sampler:    gpu.Sampler,
 	tiling:     gpu.Sampler,
-	post:       gpu.Render_Pipeline,
 	scene:      gpu.Texture, // luminance times exposure
 	depth:      gpu.Texture,
 	terrain:    Terrain,    // these are empty when off
@@ -97,8 +103,13 @@ Renderer :: struct {
 	shadows:    Shadows,
 	glare:      Glare,
 	temporal:   Temporal,
+	past:       Past,
+	debug_before: Debug_View,
 	lighting:   Lighting,
+	occlusion:  Occlusion,
 	exposure:   Exposure,
+	shown:      Picture, // of this frame, with the volumes around the camera
+	develop:    Develop,
 	indirect:   Indirect, // its maps of the ground serve the weather, too
 	fog:        Fog,
 	rain:       Precipitation,
@@ -108,6 +119,8 @@ Renderer :: struct {
 	look_scale: f64, // share of the screen's height that 1 m covers at 1 m
 	quality:    Quality_Settings, // in use
 	budget:     Budget,
+	resolution: Resolution,
+	scale:      f32, // internal resolution of this frame, relative to the output
 	work:       f64, // share of the work that may vary, see budget.odin
 	frame:      u32,
 	camera:     Camera, // of the last frame
@@ -120,7 +133,9 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	settings.shadows &&= settings.terrain && settings.outdoors
 	settings.glare &&= settings.outdoors
 	settings.weather &&= settings.outdoors
+	settings.occlusion &&= settings.outdoors
 	settings.indirect &&= settings.outdoors && settings.terrain
+	if settings.anti_aliasing == .Vendor && !gpu.has_upscaler() do settings.anti_aliasing = .Temporal
 	if settings.custom == {} do settings.custom = QUALITY[.High]
 	validate_quality(&settings.custom)
 	r.settings = settings
@@ -133,14 +148,11 @@ init :: proc(r: ^Renderer, settings: Settings, env := environment.DEFAULT, ancho
 	if settings.weather do weather_init(&r.weather) or_return
 	if settings.terrain do terrain_init(&r.terrain, settings) or_return
 	if settings.scatter do scatter_init(&r.scatter, settings) or_return
-	if settings.anti_aliasing != .Off do temporal_init(&r.temporal, settings.anti_aliasing, settings.weather) or_return
+	if with_history(settings) do temporal_init(&r.temporal, settings) or_return
 	light_init(r) or_return
-	r.post = gpu.create_render_pipeline({
-		shader   = fmt.tprintf("post%s%s", settings.anti_aliasing == .Temporal ? "_compressed" : "", settings.glare ? "_glare" : ""),
-		vertex   = "vertex_main",
-		fragment = "fragment_main",
-		color    = .BGRA8,
-	}) or_return
+	develop_init(&r.develop) or_return
+	r.near = {1.5, 1}
+	r.picture, r.shown = NEUTRAL_PICTURE, NEUTRAL_PICTURE
 	return true
 }
 
@@ -153,7 +165,8 @@ destroy :: proc(r: ^Renderer) {
 	temporal_destroy(&r.temporal)
 	gpu.destroy_texture(&r.scene)
 	gpu.destroy_texture(&r.depth)
-	gpu.destroy_render_pipeline(&r.post)
+	develop_destroy(&r.develop)
+	delete(r.volumes)
 	gpu.destroy_sampler(&r.sampler)
 	gpu.destroy_sampler(&r.tiling)
 	r^ = {}
@@ -183,6 +196,7 @@ light_init :: proc(r: ^Renderer) -> bool {
 		precipitation_init(&r.rain) or_return
 		lightning_init(&r.lightning) or_return
 	}
+	if with_pyramid(s) do occlusion_init(&r.occlusion, s) or_return
 	if s.shadows do shadows_init(&r.shadows, s, q) or_return
 	if s.glare do glare_init(&r.glare) or_return
 	return true
@@ -195,6 +209,7 @@ light_destroy :: proc(r: ^Renderer) {
 	shadows_destroy(&r.shadows)
 	glare_destroy(&r.glare)
 	lighting_destroy(&r.lighting)
+	occlusion_destroy(&r.occlusion)
 	exposure_destroy(&r.exposure)
 	clouds_destroy(&r.clouds)
 	indirect_destroy(&r.indirect)
@@ -220,24 +235,30 @@ set_quality :: proc(r: ^Renderer, quality: Quality, custom := Quality_Settings{}
 	if r.scene.native != nil {
 		lighting_resize(&r.lighting, r.scene.desc.width, r.scene.desc.height, r.settings.outdoors)
 		if r.settings.weather do clouds_resize(&r.clouds, r.scene.desc.width, r.scene.desc.height)
+		if with_pyramid(r.settings) do occlusion_resize(&r.occlusion, r.settings, r.scene.desc.width, r.scene.desc.height)
 	}
 	return true
 }
 
 @(private)
 resize_targets :: proc(r: ^Renderer, output: gpu.Texture) {
-	w := max(1, int(f32(output.desc.width) * r.settings.render_scale + 0.5))
-	h := max(1, int(f32(output.desc.height) * r.settings.render_scale + 0.5))
+	w := max(1, int(f32(output.desc.width) * r.scale + 0.5))
+	h := max(1, int(f32(output.desc.height) * r.scale + 0.5))
 	fits := r.scene.native != nil && r.scene.desc.width == w && r.scene.desc.height == h
+	// The depth of the last frame is kept, whatever its size, and the one before it drawn over.
+	if with_history(r.settings) do r.depth, r.temporal.depth_before = r.temporal.depth_before, r.depth
+	if r.depth.desc.width != w || r.depth.desc.height != h {
+		gpu.destroy_texture(&r.depth)
+		r.depth = gpu.create_texture({label = "depth", width = w, height = h, format = .D32F, usage = {.Sampled, .Target}})
+	}
 	if !fits {
 		gpu.destroy_texture(&r.scene)
-		gpu.destroy_texture(&r.depth)
 		r.scene = gpu.create_texture({label = "scene", width = w, height = h, format = .RGBA16F, usage = {.Sampled, .Storage, .Target}})
-		r.depth = gpu.create_texture({label = "depth", width = w, height = h, format = .D32F, usage = {.Sampled, .Target}})
 		lighting_resize(&r.lighting, w, h, r.settings.outdoors)
 		if r.settings.weather do clouds_resize(&r.clouds, w, h)
+		if with_pyramid(r.settings) do occlusion_resize(&r.occlusion, r.settings, w, h)
 	}
-	if r.settings.anti_aliasing != .Off {
+	if with_history(r.settings) {
 		out := r.temporal.resolved[0].desc
 		if !fits || out.width != output.desc.width || out.height != output.desc.height {
 			if !temporal_resize(&r.temporal, r.scene, output.desc.width, output.desc.height) do panic("cannot create the upscaler")
@@ -270,10 +291,10 @@ air_reach :: proc "contextless" (height: f64) -> f64 {
 // Records a whole frame into `output`, `dt` seconds after the last one.
 render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60) {
 	profile.zone("render")
+	budget_update(r)
 	resize_targets(r, output)
 	r.frame += 1
 	r.seconds += dt
-	budget_update(r)
 
 	altitude := linalg.length(camera.position) - EARTH_RADIUS
 	ground := 0.0
@@ -281,6 +302,8 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 
 	sun := environment.sun_state(&r.env, r.anchor)
 	r.sun = sun
+	r.shown = mix_picture(r.picture, r.volumes[:], camera.position)
+	validate_picture(&r.shown)
 	above := linalg.normalize(camera.position)
 	sun_height := linalg.dot(sun.direction, above)
 	elevation := math.to_degrees(math.asin(clamp(sun_height, -1, 1)))
@@ -292,16 +315,21 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 
 	// Shift the image by part of a pixel, a different part every frame.
 	shift, clip_shift: [2]f32
-	if r.settings.anti_aliasing != .Off {
-		shift = jitter(r.frame, r.settings.render_scale)
+	history := with_history(r.settings)
+	if history {
+		shift = jitter(r.frame, r.scale)
 		clip_shift = {2 * shift.x / f32(r.scene.desc.width), -2 * shift.y / f32(r.scene.desc.height)}
 	}
 	r.look_scale = 0.5 / ty
+	finer := history ? math.log2(r.scale) * f32(r.quality.texture_detail) : 0
 	// No sunlight worth a shadow reaches the ground once the sun is well below the horizon.
 	with_shadows := r.settings.shadows && casts_shadows(altitude, elevation)
 	t := &r.temporal
-	moved := camera.position - t.previous_eye
-	if linalg.length(moved) > max(100, (altitude - ground) * 0.5) do t.restart = true
+	past := r.past
+	cut := view_is_cut(past, camera, altitude - ground)
+	// Coming from a debug view, the history holds that instead of the picture.
+	if cut || r.debug != r.debug_before do t.restart = true
+	r.debug_before = r.debug
 
 	still := matrix[4, 4]f32{
 		f32(x.x), f32(x.y), f32(x.z), 0,
@@ -309,6 +337,10 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		0, 0, 0, NEAR,
 		f32(f.x), f32(f.y), f32(f.z), 0,
 	}
+	wind := vec4(r.settings.weather ? r.weather.wind : {}, wrap(r.seconds, 3600))
+	if cut do past = {view_proj = still, eye = camera.position, wind = wind}
+	r.past = {still, camera.position, camera.fov_y, wind, true}
+	moved := camera.position - past.eye
 	constants := Frame_Constants {
 		// Reversed infinite projection; the camera sits at the origin.
 		view_proj = still,
@@ -316,31 +348,28 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		ray_y         = vec4(camera.up * ty, 0),
 		ray_z         = vec4(camera.forward, 0),
 		view          = {f32(altitude), NEAR, f32(EARTH_RADIUS + ground), f32(2 * ty / f64(r.scene.desc.height))},
-		size          = {u32(r.scene.desc.width), u32(r.scene.desc.height), r.settings.anti_aliasing != .Off ? r.frame : 0, r.frame},
-		previous      = t.previous,
+		size          = {u32(r.scene.desc.width), u32(r.scene.desc.height), history ? r.frame : 0, r.frame},
+		previous      = past.view_proj,
 		camera_step   = vec4(moved, 0),
-		jitter        = {clip_shift.x, clip_shift.y, 0, 0},
+		// The filter over time puts back the detail that fewer pixels lose, but only if textures have it.
+		// Finer levels cost bandwidth, so the quality says how much of it.
+		jitter        = {clip_shift.x, clip_shift.y, finer, math.pow(2, finer)},
 		up            = vec4(above, 0),
 		sun           = vec4(sun.direction, sun.angular_radius),
 		// What the disc shows of the sphere around the camera.
 		sun_color     = vec4(sun.illuminance, 1 / (2 * math.PI * (1 - math.cos(sun.angular_radius)))),
 		air           = {f32(air_reach(altitude)), altitude > SPACE_HEIGHT ? 1 : 0, f32(r.quality.march_steps), 0},
-		debug         = {u32(r.debug), u32(r.debug_layer), !r.settings.outdoors || r.debug in RAW_VIEWS ? 1 : 0, 0},
-		white         = vec4(1 / environment.black_body_color(r.env.exposure.white), 0),
-		wind          = vec4(r.settings.weather ? r.weather.wind : {}, wrap(r.seconds, 3600)),
+		debug         = {u32(r.debug), u32(r.debug_layer), !r.settings.outdoors || r.debug in RAW_VIEWS ? 1 : 0, u32(r.quality.mirror_steps)},
+		wind          = wind,
+		wind_before   = past.wind,
 		place         = wrapped(camera.position, 512),
 	}
-	if r.settings.anti_aliasing != .Off {
+	if history {
 		for column in 0 ..< 3 {
 			constants.view_proj[0, column] += clip_shift.x * still[3, column]
 			constants.view_proj[1, column] += clip_shift.y * still[3, column]
 		}
 		constants.ray_z.xyz -= clip_shift.x * constants.ray_x.xyz + clip_shift.y * constants.ray_y.xyz
-		if t.restart {
-			constants.previous = still
-			constants.camera_step = 0
-		}
-		t.previous, t.previous_eye = still, camera.position
 	}
 	frame := gpu.upload(&constants)
 
@@ -400,38 +429,52 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		else do r.indirect.constants = relief_constants(&r.indirect, camera.position, 0)
 		if r.settings.weather do fog_update(&r.fog, r, frame, air, shadows)
 		air_update(&r.atmosphere, r, frame, air, shadows, with_shadows ? r.shadows.maps : {})
-		exposure_start(&r.exposure, &r.env.exposure, elevation, r.weather.white, r.scene)
+		exposure_start(&r.exposure, &r.env.exposure, r.shown.f_stop, elevation, r.weather.white, r.scene)
 	}
 
-	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = {r.lighting.normals})
+	targets := [2]gpu.Texture{r.lighting.normals, t.moved}
+	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = targets[:t.moving ? 2 : 1])
 	// What the models hide of the ground need not be drawn.
 	if r.settings.scatter do scatter_draw(r, frame, holes = true)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, frame, holes = false)
 	gpu.end_render()
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
+	if with_pyramid(r.settings) do occlusion_draw(r, frame)
 	lighting_draw(r, frame, air, shadows)
 	if r.settings.weather && r.debug == .None do lightning_draw(&r.lightning, r, frame, camera.position)
 
 	picture := r.scene
-	if r.settings.anti_aliasing != .Off {
-		gpu.begin_compute("motion")
-		size := [3]int{groups(r.scene.desc.width), groups(r.scene.desc.height), 1}
+	if history {
+		buffers: [dynamic; 2]gpu.Buffer_Slice
+		inputs: [dynamic; 7]gpu.Texture
+		append(&buffers, frame)
+		append(&inputs, r.depth, t.depth_before.native != nil ? t.depth_before : r.depth)
 		if r.settings.weather {
-			h := r.clouds.history[r.clouds.current]
-			gpu.dispatch(t.build_motion, {{frame, r.weather.constants}, {r.depth, h[0], h[1], t.motion}, {}}, size)
-		} else do gpu.dispatch(t.build_motion, {{frame}, {r.depth, t.motion}, {}}, size)
+			append(&buffers, r.weather.constants)
+			append(&inputs, r.clouds.history[r.clouds.current][0], r.clouds.history[r.clouds.current][1])
+		}
+		if t.moving do append(&inputs, t.moved)
+		append(&inputs, t.motion, t.trust)
+		gpu.begin_compute("motion")
+		gpu.dispatch(t.build_motion, {buffers[:], inputs[:], {}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
 		gpu.end_compute()
 		picture = temporal_resolve(t, r.scene, r.depth, r.exposure.state, r.sampler, shift)
 	}
-	if r.settings.outdoors && r.debug == .None do exposure_update(&r.exposure, &r.env.exposure, dt, elevation, r.weather.white, r.scene)
+	if r.settings.outdoors && r.debug == .None do exposure_update(&r.exposure, &r.env.exposure, r.shown.f_stop, dt, elevation, r.weather.white, r.scene)
 
-	textures: [dynamic; 2]gpu.Texture
-	append(&textures, picture)
-	if r.settings.glare do append(&textures, glare_draw(&r.glare, picture, r.settings.anti_aliasing == .Temporal, r.sampler))
-	gpu.begin_render("post", output, load = .Discard)
-	gpu.draw(r.post, {{frame}, textures[:], {r.sampler}}, 3)
-	if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, frame, air, shadows, camera.position, camera.position - r.camera.position, altitude, dt, output)
-	gpu.end_render()
+	Over :: struct {
+		frame, air, shadows: gpu.Buffer_Slice,
+		camera, moved:       [3]f64,
+		altitude, dt:        f64,
+		output:              gpu.Texture,
+	}
+	over := Over{frame, air, shadows, camera.position, camera.position - r.camera.position, altitude, dt, output}
+	packed := r.settings.anti_aliasing == .Temporal
+	if shown, there := inspect(r, frame); there do picture, packed = shown, false
+	develop_draw(r, picture, packed, camera, output, frame, dt, cut, proc(r: ^Renderer, data: rawptr) {
+		o := (^Over)(data)
+		if r.settings.weather && r.debug == .None do precipitation_draw(&r.rain, r, o.frame, o.air, o.shadows, o.camera, o.moved, o.altitude, o.dt, o.output)
+	}, &over)
 	r.camera = camera
 }

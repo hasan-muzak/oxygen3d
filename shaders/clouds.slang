@@ -99,10 +99,12 @@ void gather(uint3 id : SV_DispatchThreadID) {
     float  keep = 0;
     float4 kept = 0;
     if (weather.drift.w == 0 && before.w > 0 && all(was > 0) && all(was < 1)) {
-        float2 q = was * float2(w, h) - 0.5, f = frac(q);
+        uint ow, oh; // the picture may have had another size
+        old.GetDimensions(ow, oh);
+        float2 q = was * float2(ow, oh) - 0.5, f = frac(q);
         int2   c = int2(floor(q));
         for (int i = 0; i < 4; i++) {
-            int2 o = int2(i & 1, i >> 1), s = clamp(c + o, 0, int2(w, h) - 1);
+            int2 o = int2(i & 1, i >> 1), s = clamp(c + o, 0, int2(ow, oh) - 1);
             float k = (o.x == 1 ? f.x : 1 - f.x) * (o.y == 1 ? f.y : 1 - f.y);
             if (abs(log2(old_place.Load(int3(s, 0)).y / limit)) > 1) continue;
             kept += old.Load(int3(s, 0)) * k; keep += k;

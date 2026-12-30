@@ -51,6 +51,12 @@ Texture3D<float>        detail;
 Texture3D<float4>       fog;
 Texture2D<float4>       last_picture;
 #endif
+#if OCCLUSION || WEATHER
+Texture2D<float>        pyramid;  // see occlusion.slang
+#endif
+#if OCCLUSION
+Texture2D<float4>       near_open;
+#endif
 #if INDIRECT
 Texture2DArray<float>   relief_heights;
 Texture3D<float4>       probes[3];
@@ -127,40 +133,123 @@ float3 add_clouds(float3 color, float2 uv, float3 d, float distance, bool solid)
 #endif
 
 #if WEATHER
-// What a smooth surface mirrors: what stands in the picture, else the ground in the maps from above.
-// a: how much of the sky it hides. For a sun of 1 lux.
-float4 mirrored(float3 world, float distance, float3 r) {
-    float3 x = frame.ray_x.xyz / dot(frame.ray_x.xyz, frame.ray_x.xyz), y = frame.ray_y.xyz / dot(frame.ray_y.xyz, frame.ray_y.xyz);
-    float3 forward = normalize(cross(frame.ray_x.xyz, frame.ray_y.xyz));
-    forward *= sign(dot(forward, frame.ray_z.xyz));
-    float t = max(distance * 0.01, 0.05), last = 0;
-    if (weather.fog.w > 0) for (int i = 0; i < 26; i++) {
-        float3 q = world + r * t;
-        float  deep = dot(q, forward);
-        float2 ndc = float2(dot(q, x), dot(q, y)) / deep + frame.jitter.xy;
-        if (deep <= frame.view.y || any(abs(ndc) >= 1)) break;
-        float z = depth.Load(int3(int2(float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5) * float2(frame.size.xy)), 0));
-        float behind = deep - frame.view.y / max(z, 1e-12);
-        if (behind > 0 && behind < (t - last) * 1.5 + 0.1) {
+// A ray through the picture. In pixels and reversed depth it is a straight line, so it can skip whole cells of the pyramid
+// as long as it stays in front of the nearest thing in them. Returns where it hits, and how far that can be trusted.
+float3 walk_picture(float3 from, float3 r, int steps) {
+    float4 a = mul(frame.view_proj, float4(from, 1)), b = mul(frame.view_proj, float4(from + r * max(length(from), 1), 1));
+    if (a.w <= frame.view.y) return 0;
+    // Stop short of the eye.
+    if (b.w < frame.view.y * 2) {
+        float s = (a.w - frame.view.y * 2) / (a.w - b.w);
+        b = lerp(a, b, s * 0.99);
+    }
+    uint w, h, levels;
+    pyramid.GetDimensions(0, w, h, levels);
+    levels = min(levels, 7);
+    float2 size = float2(frame.size.xy) * 0.5;
+    float3 p = float3((a.xy / a.w * float2(0.5, -0.5) + 0.5) * size, a.z / a.w);
+    float3 d = float3((b.xy / b.w * float2(0.5, -0.5) + 0.5) * size, b.z / b.w) - p;
+    float  long_ = max(abs(d.x), abs(d.y));
+    if (long_ < 1e-3) return 0;
+    d /= long_;  // one pixel per unit of t
+    // Up to the edge of the picture, or to where the depth ends at infinity.
+    float2 out_ = select(d.xy > 0, (float2(w, h) - p.xy) / max(d.xy, 1e-6), p.xy / max(-d.xy, 1e-6));
+    float  end = min(out_.x, out_.y);
+    if (d.z < 0) end = min(end, -p.z / d.z);
+    float  t = 1.5;
+    int    level = 0;
+    float2 side = select(d.xy >= 0, float2(1), float2(0));
+    for (int i = 0; i < steps && t < end; i++) {
+        float  cell = float(1u << uint(level));
+        float3 q = p + d * t;
+        float2 c = floor(q.xy / cell);
+        float2 to = select(abs(d.xy) > 1e-6, ((c + side) * cell - p.xy) / select(abs(d.xy) > 1e-6, d.xy, float2(1)), float2(1e9));
+        float  leave = max(min(to.x, to.y), t) + 0.01;
+        float  nearest = pyramid.Load(int3(min(int2(c), max(int2(w, h) >> level, 1) - 1), level));
+        float  farthest = min(q.z, p.z + d.z * leave);
+        if (farthest > nearest) {  // in front of all of it
+            t = leave;
+            level = min(level + 1, int(levels) - 1);
+        } else if (level > 0) level--;
+        else {
+            float surface = frame.view.y / max(nearest, 1e-12), start = frame.view.y / max(max(q.z, p.z + d.z * leave), 1e-12);
+            // Behind the thing by more than it can be thick: go on behind it.
+            if (nearest > 0 && start < surface * 1.02 + 0.15) {
+                float at = d.z != 0 ? clamp((nearest - p.z) / d.z, t, leave) : t;
+                return float3((p.xy + d.xy * at) / size, 1);
+            }
+            t = leave;
+        }
+    }
+    return 0;
+}
+
+// What a smooth surface mirrors: what stands in the picture, else the ground in the maps from above; the sky is left
+// to the caller. Each only gets what the one before is not sure about. a: how much of the sky is hidden. For a sun of 1 lux.
+float4 mirrored(float3 world, float distance, float3 n, float3 r) {
+    float4 sum = 0;
+    if (weather.fog.w > 0 && frame.debug.w > 0) {
+        float3 hit = walk_picture(world + n * (0.01 + 0.002 * distance), r, int(frame.debug.w));
+        if (hit.z > 0) {
+            float2 at = hit.xy;
+            float  z = depth.Load(int3(int2(at * float2(frame.size.xy)), 0));
+            float3 q = view_ray(frame, at) * (frame.view.y / max(z, 1e-12));
             float4 before = mul(frame.previous_view_proj, float4(q + frame.camera_step.xyz, 1));
             float2 uv = before.xy / before.w * float2(0.5, -0.5) + 0.5;
-            if (before.w <= 0 || any(uv < 0) || any(uv > 1)) break;
-            float3 c = last_picture.SampleLevel(linear_clamp, uv, 0).rgb;
-            if (weather.fog.w > 1) c /= max(1 - max(c.r, max(c.g, c.b)), 0.01);
-            float2 edge = saturate((0.5 - abs(uv - 0.5)) * 12);
-            return float4(c / max(exposure[0].before, 1e-20) / frame.sun_color.rgb, edge.x * edge.y);
+            if (z > 0 && before.w > 0 && all(uv > 0) && all(uv < 1)) {
+                float3 c = last_picture.SampleLevel(linear_clamp, uv, 0).rgb;
+                if (weather.fog.w > 1) c = expand(c);
+                float2 edge = saturate((0.5 - abs(uv - 0.5)) * 12), edge2 = saturate((0.5 - abs(at - 0.5)) * 12);
+                // A ray that comes back towards the eye would see the side of things that the picture does not show.
+                float  sure = min(edge.x * edge.y, edge2.x * edge2.y) * saturate(1 + 2 * dot(r, world / distance));
+                sum = float4(min(c, 100) / max(exposure[0].before, 1e-20) / frame.sun_color.rgb * sure, sure);
+            }
         }
-        last = t;
-        t *= 1.28;
     }
 #if INDIRECT
-    Ground_Hit hit = find_ground(relief, relief_heights, linear_clamp, to_relief(relief, world), to_relief(relief, r), max(distance * 0.02, 1), 1.4, 18);
-    if (hit.map >= 0) {
-        float3 c = relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, hit.map, hit.at), hit.map), 0).rgb;
-        return float4(c * c, 1);
+    if (sum.a < 0.99) {
+        Ground_Hit hit = find_ground(relief, relief_heights, linear_clamp, to_relief(relief, world), to_relief(relief, r), max(distance * 0.02, 1), 1.4, 18);
+        if (hit.map >= 0) {
+            float3 c = relief_light.SampleLevel(linear_clamp, float3(relief_uv(relief, hit.map, hit.at), hit.map), 0).rgb;
+            sum += float4(c * c, 1) * (1 - sum.a);
+        }
     }
 #endif
-    return 0;
+    return sum;
+}
+
+// A direction out of the lobe of a rough mirror. The filter over time averages them.
+float3 rough_mirror(float3 d, float3 n, float roughness, float2 pixel) {
+    if (frame.size.z == 0) return reflect(d, n);  // nothing averages
+    float  u = 0.8 * pixel_noise(pixel, frame.size.z), a = 2 * PI * pixel_noise(pixel.yx + 71, frame.size.z);
+    float  spread = roughness * roughness * sqrt(u / (1 - u));
+    float3 x = normalize(cross(n, abs(n.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0))), y = cross(n, x);
+    float3 r = reflect(d, normalize(n + (x * cos(a) + y * sin(a)) * spread));
+    return dot(r, n) > 0.01 ? r : reflect(d, n);
+}
+#endif
+
+#if OCCLUSION
+// Occlusion was found at half size; the pixels around count as far as they lie on the same surface.
+// xyz: where most of the open part is, w: how much that is.
+float4 near_occlusion(float2 pixel, float3 world) {
+    uint w, h, n;
+    pyramid.GetDimensions(0, w, h, n);
+    float  z = depth.Load(int3(int2(pixel), 0));
+    float2 q = (pixel + 0.5) * 0.5 - 0.5;
+    int2   at = int2(floor(q));
+    float2 f = q - float2(at);
+    float4 sum = 0;
+    float  weight = 0;
+    for (int i = 0; i < 4; i++) {
+        int2   o = int2(i & 1, i >> 1), p = clamp(at + o, 0, int2(w, h) - 1);
+        float2 b = select(o == 1, f, 1 - f);
+        float  g = (b.x * b.y + 0.02) / (0.01 + abs(pyramid.Load(int3(p, 0)) / z - 1));
+        float4 s = near_open.Load(int3(p, 0));
+        sum += float4(from_octahedron(s.xy * 2 - 1), s.z) * g;
+        weight += g;
+    }
+    return float4(normalize(sum.xyz), sum.w / weight);
 }
 #endif
 
@@ -172,7 +261,7 @@ struct Lit {
     float  height;
 };
 
-Lit light_surface(Surface s, float3 world, float distance, float visible) {
+Lit light_surface(Surface s, float3 world, float distance, float visible, float2 pixel) {
     float3 d = world / distance, l = frame.sun.xyz;
     float mu = dot(d, frame.up.xyz), mu_s = dot(l, frame.up.xyz), h = frame.view.x;
     float R = air.shape.x, at = max(height_at(air, h, mu, distance), 0);
@@ -185,7 +274,15 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
 
     float3 up = normalize(frame.up.xyz * (R + h) + world);
     float3 plane, back, seen;
-    float3 r = reflect(d, s.normal);
+    float3 r = reflect(d, s.normal), open = s.normal;  // open: where most of the light from all around comes from
+    float  mirror_open = 1;
+#if OCCLUSION
+    float4 near = near_occlusion(pixel, world);
+    if (s.kind != LEAF) open = near.xyz;
+    mirror_open = seen_by_mirror(near.w, s.roughness, near.xyz, r);
+    // What is painted into the material is the same thing at a smaller size: the darker one counts, not both.
+    s.occlusion = min(s.occlusion, near.w);
+#endif
     if (frame.air.y > 0) {
         // From space every place has its own sky; only its strength is known.
         float3 e = read_sun_table(air, irradiance, linear_clamp, at, there);
@@ -194,12 +291,12 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
         // The harmonics are those at the camera; places higher up or nearer to the night differ in strength.
         float3 here = read_sun_table(air, irradiance, linear_clamp, h, mu_s), away = read_sun_table(air, irradiance, linear_clamp, at, there);
         float3 scale = clamp(away / max(here, 1e-12), 0.25, 4);
-        plane = sky_on_plane(harmonics, s.normal) * scale;
+        plane = sky_on_plane(harmonics, open) * scale;
         back = sky_on_plane(harmonics, -s.normal) * scale;
         seen = sky_in_mirror(mirror, linear_clamp, r, s.roughness) * scale;
 #if INDIRECT
         Bounced around = bounced_at(relief, relief_heights, probes, linear_clamp, tiling, world, s.normal);
-        float3 more = bounced_on_plane(relief, around, s.normal);
+        float3 more = bounced_on_plane(relief, around, open);
         o.bounced = more * frame.sun_color.rgb * s.occlusion;
         plane = max(plane + more, 0);
         if (s.kind == LEAF) back = max(back + bounced_on_plane(relief, around, -s.normal), 0);
@@ -207,10 +304,11 @@ Lit light_surface(Surface s, float3 world, float distance, float visible) {
         float smooth = smoothstep(0.38, 0.2, s.roughness);
         if (smooth < 1) seen = max(seen + bounced_on_plane(relief, around, r) / PI * (1 - smooth), 0);
 #endif
+        seen *= mirror_open;
 #if WEATHER
         if (s.roughness < 0.38 && s.kind != LEAF) {
-            float4 m = mirrored(world, distance, r);
-            seen = lerp(seen, m.rgb, m.a * smoothstep(0.38, 0.2, s.roughness));
+            float4 m = mirrored(world, distance, s.normal, rough_mirror(d, s.normal, s.roughness, pixel));
+            seen = seen * (1 - m.a * smoothstep(0.38, 0.2, s.roughness)) + m.rgb * smoothstep(0.38, 0.2, s.roughness);
         }
 #endif
     }
@@ -404,7 +502,7 @@ void light(uint3 id : SV_DispatchThreadID) {
         float3 up = normalize(frame.up.xyz * (air.shape.x + frame.view.x) + world);
         weather_surface(s, weather, weather_map, detail, linear_clamp, tiling, world, up, height_of(weather, frame, world), distance * frame.view.w);
 #endif
-        lit = light_surface(s, world, distance, sun_visible.Load(p));
+        lit = light_surface(s, world, distance, sun_visible.Load(p), float2(id.xy));
         color = lit.color;
 #if WEATHER
         // From above the clouds, the fog lies behind most of the air.

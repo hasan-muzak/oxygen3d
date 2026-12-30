@@ -11,8 +11,8 @@ built so a Vulkan backend can be added without touching the rest.
     ./build/oxygen      # fly around
     ./test.sh
 
-Run from the repository root. Click to capture the mouse, Esc to release it and
-again to quit. WASD, Space and Ctrl move, Shift is faster, the wheel sets the
+Run from the repository root. Click to look around with the mouse; Esc gives the pointer back, and
+pressed again it closes the panels. Close the window or press Cmd+Q to quit. WASD, Space and Ctrl move, Shift is faster, the wheel sets the
 speed. F4 copies the exact view as an `--at=` option and
 saves it to `captures/view.txt`, to show the same picture again;
 `captures/views.txt` keeps all of them. `--help` lists the options.
@@ -56,6 +56,16 @@ so the same moment always has the same weather. It can also be chosen; it then c
     ./build/oxygen --seed=7                    # other natural weather
     ./build/oxygen --custom=quality.json       # own numbers for the quality, as saved in the F5 panel
     ./build/oxygen --budget=8                  # do less in clouds and light when the GPU needs over 8 ms
+
+    ./build/oxygen --budget=8 --lowest-scale=0.5   # lower the resolution first, down to half
+    ./build/oxygen --picture=captures/picture.json --tone=Neutral   # camera, lens, grading and film
+    ./build/oxygen --look=film.cube            # a table of colours over the graded picture
+    ./build/oxygen --aa=FXAA                   # smooth edges without a history
+
+F6 has the picture: tone curve, grading, local exposure, lens, depth of field and motion blur, with undo
+and a switch to compare. All effects are off until a number asks for them.
+[docs/image-formation.md](docs/image-formation.md) explains the way from light to picture,
+[docs/image-status.md](docs/image-status.md) says what is done, tested and measured.
 
 F5 has everything else: amounts, wind, clouds, wet and snow by hand, and a button for lightning.
 `--show=Weather_Map`, `Clouds`, `Fog`, `Probes`, `Relief` and `Bounced` look inside; `--no-weather` and

@@ -63,9 +63,11 @@ usual_ev :: proc "contextless" (elevation: f64) -> f64 {
 
 // A meter takes everything for middle grey. `white`: share of the land under snow, which has to come out brighter.
 @(private)
-metering :: proc(e: ^environment.Exposure, dt, elevation, white: f64, jump: bool) -> Metering_Constants {
+metering :: proc(e: ^environment.Exposure, f_stop, dt, elevation, white: f64, jump: bool) -> Metering_Constants {
+	fixed := e.metering != .Automatic
+	ev := e.metering == .Camera ? camera_ev(f_stop, e.shutter, e.iso) : e.ev
 	return {
-		a = {f32(dt), e.metering == .Manual ? 1 : 0, f32(e.ev), f32(e.compensation + (e.metering == .Manual ? 0 : white * 0.9))},
+		a = {f32(dt), fixed ? 1 : 0, f32(ev), f32(e.compensation + (fixed ? 0 : white * 0.9))},
 		b = {f32(e.low), f32(e.high), f32(e.brighten), f32(e.darken)},
 		c = {f32(e.mood), jump ? 1 : 0, f32(clamp(usual_ev(elevation), e.low, e.high)), 0},
 	}
@@ -73,11 +75,11 @@ metering :: proc(e: ^environment.Exposure, dt, elevation, white: f64, jump: bool
 
 // Before the first frame, so that it is not black or white.
 @(private)
-exposure_start :: proc(x: ^Exposure, e: ^environment.Exposure, elevation, white: f64, scene: gpu.Texture) {
+exposure_start :: proc(x: ^Exposure, e: ^environment.Exposure, f_stop, elevation, white: f64, scene: gpu.Texture) {
 	if x.started do return
 	x.started = true
 	x.settling = 8
-	m := metering(e, 0, elevation, white, true)
+	m := metering(e, f_stop, 0, elevation, white, true)
 	gpu.begin_compute("exposure")
 	gpu.dispatch(x.guess, {{gpu.upload(&m), {buffer = x.state}, {buffer = x.histogram}}, {scene}, {}}, {1, 1, 1})
 	gpu.end_compute()
@@ -85,8 +87,8 @@ exposure_start :: proc(x: ^Exposure, e: ^environment.Exposure, elevation, white:
 
 // Measures this frame for the next one.
 @(private)
-exposure_update :: proc(x: ^Exposure, e: ^environment.Exposure, dt, elevation, white: f64, scene: gpu.Texture) {
-	m := metering(e, dt, elevation, white, x.settling > 0)
+exposure_update :: proc(x: ^Exposure, e: ^environment.Exposure, f_stop, dt, elevation, white: f64, scene: gpu.Texture) {
+	m := metering(e, f_stop, dt, elevation, white, x.settling > 0)
 	x.settling = max(0, x.settling - 1)
 	b := gpu.Bindings{{gpu.upload(&m), {buffer = x.state}, {buffer = x.histogram}}, {scene}, {}}
 	gpu.begin_compute("exposure")

@@ -103,12 +103,15 @@ terrain_init :: proc(t: ^Terrain, settings: Settings) -> bool {
 	t.gen_height = gpu.create_compute_pipeline(generator, "gen_height", {11, 11, 1}) or_return
 	t.gen_surface_height = gpu.create_compute_pipeline(generator, "gen_surface_height", {8, 8, 1}) or_return
 	t.gen_surface = gpu.create_compute_pipeline(generator, "gen_surface", {8, 8, 1}) or_return
+	targets := [2]gpu.Format{GBUFFER_NORMALS, MOTION}
+	moving := with_moving(settings)
 	t.pipeline = gpu.create_render_pipeline({
 		shader      = settings.material != nil ? "terrain_layers" : "terrain",
 		vertex      = "vertex_main",
 		fragment    = "fragment_main",
 		color       = GBUFFER_COLORS,
-		more_colors = {GBUFFER_NORMALS},
+		more_colors = targets[:moving ? 2 : 1],
+		untouched   = moving ? 1 : 0, // the ground stands still
 		depth       = .D32F,
 		depth_write = true,
 		cull        = .Back,

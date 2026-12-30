@@ -80,7 +80,7 @@ precipitation_draw :: proc(p: ^Precipitation, r: ^Renderer, frame, air, shadows:
 		k.info = {f32(count), i == 0 ? 20 : 3, f32(output.desc.width), f32(output.desc.height)}
 		b := gpu.Bindings {
 			{frame, air, w.constants, r.indirect.constants, shadows, gpu.upload(&k), {buffer = r.exposure.state}, {buffer = r.sky_light.harmonics}},
-			{r.depth, w.map_, c.depths, r.atmosphere.transmittance, maps, heights, colors},
+			{r.depth, w.map_, c.depths, r.atmosphere.transmittance, maps, heights, colors, r.develop.table},
 			{r.sampler, r.tiling},
 		}
 		if i == 0 && with_relief(r.settings) do gpu.draw(p.splashes, b, 3, count / 5)

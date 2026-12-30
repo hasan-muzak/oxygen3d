@@ -136,3 +136,30 @@ jumps_leave_nothing_behind :: proc(t: ^testing.T) {
 	render.destroy(travelling)
 	free(travelling)
 }
+
+// A GPU whose time is partly fixed and partly goes with the pixels.
+@(test)
+resolution_settles_below_the_target :: proc(t: ^testing.T) {
+	for load in ([?]f64{4, 9, 14, 20, 60}) { // ms at full resolution
+		s: render.Resolution
+		history := [3]f64{1, 1, 1} // times arrive late
+		last := 0
+		for i in 0 ..< 1500 {
+			// It never is quite steady.
+			noise := 1 + 0.04 * f64((i * 7919) % 11 - 5) / 5
+			ms := load * (0.3 + 0.7 * history[0] * history[0]) * noise
+			history = {history[1], history[2], render.resolution_step(&s, ms, 10, 0.5, 1)}
+			if i == 900 do last = s.changes
+			testing.expect(t, s.scale >= 0.5 && s.scale <= 1)
+		}
+		testing.expectf(t, s.changes == last, "%v ms: still changing after 900 frames", load)
+		ms := load * (0.3 + 0.7 * s.scale * s.scale)
+		testing.expectf(t, ms <= 10.2 || s.scale == 0.5, "%v ms: stays at %.2f, which takes %.1f ms", load, s.scale, ms)
+		if load < 9 do testing.expect_value(t, s.scale, 1)
+	}
+	// One slow frame is no reason.
+	s: render.Resolution
+	for i in 0 ..< 300 do render.resolution_step(&s, i == 200 ? 18 : 5, 10, 0.5, 1)
+	testing.expect(t, s.scale == 1 && s.changes == 0)
+	testing.expect_value(t, render.resolution_step(&s, 50, 0, 0.5, 1), 1)
+}

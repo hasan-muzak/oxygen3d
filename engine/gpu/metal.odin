@@ -180,6 +180,22 @@ create_texture :: proc(desc: Texture_Desc) -> Texture {
 	return {native = t, desc = desc}
 }
 
+// One mip of a texture as a texture of its own, to write to it or to read nothing else. It shares
+// the memory; free it with destroy_view.
+create_mip_view :: proc(t: Texture, mip: int) -> Texture {
+	native := (^MTL.Texture)(t.native)
+	view := native->newTextureViewWithPixelFormat_textureType_levels_slices(native->pixelFormat(), native->textureType(), {location = NS.UInteger(mip), length = 1}, {location = 0, length = 1})
+	fmt.assertf(view != nil, "gpu: no view of mip %d of '%s'", mip, t.desc.label)
+	desc := t.desc
+	desc.width, desc.height, desc.mips = max(1, desc.width >> uint(mip)), max(1, desc.height >> uint(mip)), false
+	return {native = view, desc = desc}
+}
+
+destroy_view :: proc(t: ^Texture) {
+	if t.native != nil do (^MTL.Texture)(t.native)->release()
+	t^ = {}
+}
+
 @(private)
 track :: proc(label: string, bytes, count: int) {
 	for &m in ctx.memory {
@@ -373,7 +389,11 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 			c->setDestinationAlphaBlendFactor(.One)
 		}
 	}
-	for format, i in desc.more_colors do d->colorAttachments()->object(NS.UInteger(i + 1))->setPixelFormat(native_format(format))
+	for format, i in desc.more_colors {
+		c := d->colorAttachments()->object(NS.UInteger(i + 1))
+		c->setPixelFormat(native_format(format))
+		if i >= len(desc.more_colors) - desc.untouched do c->setWriteMask({})
+	}
 	d->setDepthAttachmentPixelFormat(native_format(desc.depth))
 	state, err := ctx.device->newRenderPipelineStateWithDescriptor(d)
 	if state == nil {
@@ -596,6 +616,11 @@ generate_mips :: proc(textures: ..Texture) {
 }
 
 // ---------------------------------------------------------------- upscaling
+
+// Whether create_upscaler can work here.
+has_upscaler :: proc() -> bool {
+	return bool(MTLFX.TemporalScalerDescriptor.supportsDevice(ctx.device))
+}
 
 // Depth is reversed-Z; motion is previous minus current position in screen sizes.
 create_upscaler :: proc(color: Texture, depth: Format, motion, output: Texture) -> (u: Upscaler, ok: bool) {

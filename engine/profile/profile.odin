@@ -13,7 +13,7 @@ ENABLED :: #config(PROFILE, true)
 
 HISTORY      :: 240 // frames kept
 MAX_ZONES    :: 96
-MAX_SPANS    :: 64
+MAX_SPANS    :: 96
 MAX_COUNTERS :: 32
 MAX_HITCHES  :: 8
 

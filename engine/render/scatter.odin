@@ -116,8 +116,11 @@ scatter_init :: proc(s: ^Scatter, settings: Settings) -> bool {
 		shader = "scatter_holes", vertex = "vertex_main", fragment = "fragment_main",
 		color = GBUFFER_COLORS, more_colors = {GBUFFER_NORMALS}, depth = .D32F, depth_write = true,
 	}
+	moving := with_moving(settings)
+	if moving do desc.more_colors, desc.untouched = {GBUFFER_NORMALS, MOTION}, 1
 	s.holes = gpu.create_render_pipeline(desc) or_return
-	desc.shader = "scatter"
+	desc.shader = moving ? "scatter_moving" : "scatter"
+	desc.untouched = 0
 	desc.depth_write = false
 	desc.depth_equal = true
 	s.solid = gpu.create_render_pipeline(desc) or_return
