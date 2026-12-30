@@ -1,0 +1,232 @@
+package tests
+
+import "../engine/gpu"
+import "../engine/render"
+import "../engine/texture"
+import "base:runtime"
+import "core:fmt"
+import "core:log"
+import "core:math"
+import "core:os"
+import "core:testing"
+import "core:time"
+import stbi "vendor:stb/image"
+
+// Pictures in pages, on the GPU. All of them change slowly from pixel to pixel, so that a blurred one is nearly the same as
+// a sharp one, while a page in the wrong place, or of another picture, stands out.
+
+@(private = "file")
+Pages_Bench :: struct {
+	stage:     Stage,
+	things:    render.Things,
+	materials: render.Materials,
+}
+
+@(private = "file")
+SIZES := [4][2]int{{1024, 1024}, {1024, 256}, {128, 128}, {256, 2048}}
+
+@(private = "file")
+make_pictures :: proc(t: ^testing.T, folder: string) {
+	os.remove_all(folder)
+	testing.expect(t, os.make_directory_all(folder) == nil)
+	for size, k in SIZES {
+		pixels := make([][3]u8, size.x * size.y)
+		defer delete(pixels)
+		for y in 0 ..< size.y do for x in 0 ..< size.x {
+			u, v := f64(x) / f64(size.x) * 2 * math.PI, f64(y) / f64(size.y) * 2 * math.PI
+			a, b := 0.5 + 0.5 * math.sin(2 * u + f64(k)), 0.5 + 0.5 * math.cos(v + math.sin(u))
+			p := [3]f64{60 + 60 * a, 60 + 60 * b, 60 + 30 * a + 30 * b}
+			if k < 3 do p[k] += 110
+			pixels[y * size.x + x] = {u8(p.x), u8(p.y), u8(p.z)}
+		}
+		testing.expect(t, stbi.write_png(fmt.ctprintf("%s/%d.png", folder, k), i32(size.x), i32(size.y), 3, raw_data(pixels), auto_cast (size.x * 3)) != 0)
+		text := fmt.tprintf(`{{version: 1, nodes: [
+			{{name: "picture", kind: "Picture", at: [0, 0], set: {{File: "%s/%d.png"}}}},
+			{{name: "out", kind: "Output", at: [0, 0], in: {{Base_Color: "picture.RGB", Roughness: 0.5}}}},
+		]}}`, folder, k)
+		testing.expect(t, os.write_entire_file(fmt.tprintf("%s/m%d.json", folder, k), text) == nil)
+	}
+}
+
+@(private = "file")
+pages_start :: proc(t: ^testing.T, b: ^Pages_Bench, folder: string, pages := render.DEFAULT_TEXTURES, whole := false) -> bool {
+	if !testing.expect(t, start_gpu()) do return false
+	pages := pages
+	pages.cache = fmt.tprintf("%s/cooked", folder)
+	if problem := render.open_materials(&b.materials, folder, pages = pages, whole = whole); problem != "" {
+		testing.expectf(t, false, "%s", problem)
+		return false
+	}
+	settings := render.DEFAULT_SETTINGS
+	settings.quality, settings.things, settings.materials = .Low, &b.things, &b.materials
+	settings.anti_aliasing, settings.render_scale = .Off, 1
+	ball := render.add_ball(&b.things, 96)
+	if !testing.expect(t, stage_start(&b.stage, settings, 640, 360, .Clear)) do return false
+	for _, i in SIZES {
+		number, problem := render.use_material(&b.materials, fmt.tprintf("m%d", i))
+		testing.expectf(t, problem == "", "%s", problem)
+		body := render.make_body(ball, b.stage.camera.position, {0, 0, 1})
+		body.material = number
+		append(&b.things.bodies, body)
+	}
+	show_ball(b, 0, 3)
+	return true
+}
+
+@(private = "file")
+pages_end :: proc(b: ^Pages_Bench) {
+	stage_end(&b.stage)
+	render.destroy_things(&b.things)
+	render.close_materials(&b.materials)
+}
+
+// Only one of them, `away` radii before the camera. The others stand behind it.
+@(private = "file")
+show_ball :: proc(b: ^Pages_Bench, ball: int, away: f64) {
+	c := &b.stage.camera
+	for &body, i in b.things.bodies {
+		body.place = c.position + c.forward * (i == ball ? away : -20 - 3 * f64(i))
+		body.jumped = true
+	}
+}
+
+@(private = "file")
+pages_settle :: proc(t: ^testing.T, b: ^Pages_Bench) {
+	start := time.tick_now()
+	for i := 0; i < 8 || render.materials_pending(&b.materials) > 0; i += 1 {
+		stage_draw(&b.stage, 1, 0)
+		if time.duration_seconds(time.tick_since(start)) > 20 {
+			testing.expect(t, false, "pictures never arrived")
+			break
+		}
+	}
+	stage_draw(&b.stage, 1, 0)
+}
+
+@(private = "file")
+colors_of :: proc(b: ^Pages_Bench) -> []byte { return gpu.fetch_texture(b.stage.r.lighting.colors, 4) }
+
+// How far apart two pictures are: on average, and the share of pixels that differ by more than `much` of 255.
+@(private = "file")
+apart :: proc(a, b: []byte, much: int) -> (mean, share: f64) {
+	n := len(a) / 4
+	for i in 0 ..< n {
+		most := 0
+		for k in 0 ..< 3 do most = max(most, abs(int(a[i * 4 + k]) - int(b[i * 4 + k])))
+		mean += f64(most) / f64(n)
+		if most > much do share += 1 / f64(n)
+	}
+	return
+}
+
+@(private = "file")
+VIEWS := [?]f64{1.15, 1.6, 4, 12, 40, 150}
+
+// Read page by page, a picture looks as it does when all of it lies in one texture: near and far, square or not.
+@(test)
+pages_look_like_whole_pictures :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	folder := fmt.tprintf("build/test_whole_%d", os.get_pid())
+	defer os.remove_all(folder)
+	make_pictures(t, folder)
+	taken: [2][len(SIZES)][len(VIEWS)][]byte
+	defer for a in taken do for c in a do for p in c do delete(p)
+	for whole in 0 ..< 2 {
+		b: Pages_Bench
+		if !pages_start(t, &b, folder, whole = whole == 1) do return
+		defer pages_end(&b)
+		for ball in 0 ..< len(SIZES) do for away, i in VIEWS {
+			show_ball(&b, ball, away)
+			pages_settle(t, &b)
+			taken[whole][ball][i] = colors_of(&b)
+		}
+		for problem in render.picture_problems(&b.materials) do testing.expectf(t, false, "%s", problem)
+	}
+	for ball in 0 ..< len(SIZES) do for away, i in VIEWS {
+		mean, share := apart(taken[0][ball][i], taken[1][ball][i], 6)
+		log.infof("picture of %v, %.2f away: %.3f of 255 apart, %.4f %% by more than 6", SIZES[ball], away, mean, share * 100)
+		testing.expectf(t, mean < 1.5 && share < 0.001, "picture of %v, %.2f away: %.3f of 255 apart, %.3f %% by more than 6", SIZES[ball], away, mean, share * 100)
+	}
+}
+
+// With far fewer places than pages, and a camera that jumps, there is always something of the right picture to see.
+@(test)
+a_small_cache_never_shows_holes :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	folder := fmt.tprintf("build/test_small_%d", os.get_pid())
+	defer os.remove_all(folder)
+	make_pictures(t, folder)
+	truth: [len(SIZES)][]byte
+	defer for p in truth do delete(p)
+	AWAY :: 1.15
+	for small in 0 ..< 2 {
+		b: Pages_Bench
+		pages := render.DEFAULT_TEXTURES
+		if small == 1 do pages.limit, pages.per_frame = 24, 3
+		if !pages_start(t, &b, folder, pages) do return
+		defer pages_end(&b)
+		pages_settle(t, &b)
+		for round in 0 ..< (small == 1 ? 12 : 1) do for ball in 0 ..< len(SIZES) {
+			show_ball(&b, ball, AWAY)
+			if small == 0 {
+				pages_settle(t, &b)
+				truth[ball] = colors_of(&b)
+				continue
+			}
+			for look in 0 ..< 4 {
+				stage_draw(&b.stage, look * 2 + 1, 0)
+				now := colors_of(&b)
+				defer delete(now)
+				_, share := apart(now, truth[ball], 24)
+				if !testing.expectf(t, share < 0.002, "round %d, picture %d, look %d: %.2f %% of the pixels are wrong", round, ball, look, share * 100) do return
+			}
+		}
+		if small == 1 {
+			c := &b.materials.pages.caches[1]
+			used, pinned := texture.occupied(c)
+			log.infof("%d of %d places used, %d for good; %d pages came, %d went, %d found no place; %.2f mips coarser", used, len(c.slots), pinned, c.filled, c.evicted, c.refused, b.materials.pages.numbers.bias)
+			testing.expect(t, c.evicted > 0 && pinned == len(SIZES))
+		}
+	}
+}
+
+// A page that cannot be read is told, and a coarser one goes on standing in for it.
+@(test)
+damaged_pages_do_no_harm :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	folder := fmt.tprintf("build/test_damaged_%d", os.get_pid())
+	defer os.remove_all(folder)
+	make_pictures(t, folder)
+	truth: []byte
+	defer delete(truth)
+	for damaged in 0 ..< 2 {
+		if damaged == 1 {
+			name := texture.cooked_name(fmt.tprintf("%s/cooked", folder), fmt.tprintf("%s/0.png", folder), .Picture)
+			f, problem := texture.open_file(name)
+			testing.expectf(t, problem == "", "%s", problem)
+			h := f.header
+			texture.close_file(&f)
+			data, err := os.read_entire_file(name, context.allocator)
+			defer delete(data)
+			testing.expect(t, err == nil)
+			// All but the last two, so all that is seen from nearby.
+			for page in 0 ..< int(h.pages) - 2 do data[int(h.start) + page * int(h.page_bytes) + 5000] ~= 255
+			testing.expect(t, os.write_entire_file(name, data) == nil)
+		}
+		b: Pages_Bench
+		if !pages_start(t, &b, folder) do return
+		defer pages_end(&b)
+		show_ball(&b, 0, 1.6)
+		pages_settle(t, &b)
+		if damaged == 0 {
+			truth = colors_of(&b)
+			continue
+		}
+		now := colors_of(&b)
+		defer delete(now)
+		_, share := apart(now, truth, 24)
+		testing.expectf(t, share < 0.002, "%.2f %% of the pixels are wrong", share * 100)
+		testing.expect(t, b.materials.pages.numbers.failed > 0)
+		testing.expect_value(t, len(render.picture_problems(&b.materials)), 1)
+	}
+}

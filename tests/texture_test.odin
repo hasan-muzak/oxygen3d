@@ -229,6 +229,16 @@ cooked_pictures_can_be_trusted :: proc(t: ^testing.T) {
 		}
 	}
 	testing.expectf(t, worst <= 16, "a page is off by %d of 255", worst)
+	// Behind it, the same place in the next mip.
+	HALF :: SIDE / 2
+	texture.decompress(.BC7, data[texture.level_bytes(.BC7, 64, 0):], HALF, HALF, pixels[:HALF * HALF])
+	worst = 0
+	for y in 0 ..< HALF do for x in 0 ..< HALF {
+		sum := 0
+		for k in 0 ..< 4 do sum += int(p[(2 * 64 + 2 * (y - 2) + k / 2 + H) % H * W + (3 * 64 + 2 * (x - 2) + k % 2 + W) % W].r)
+		worst = max(worst, abs(int(pixels[y * HALF + x].a) - sum / 4))
+	}
+	testing.expectf(t, worst <= 16, "the smaller copy of a page is off by %d of 255", worst)
 
 	// Another file changes it; a damaged one is noticed.
 	for &q in p do q.r /= 2

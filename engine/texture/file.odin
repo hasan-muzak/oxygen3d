@@ -90,19 +90,21 @@ parent_page :: proc(l: Layout, mip, x, y: int) -> int {
 small_mip_place :: proc(page, size: int) -> [2]int {
 	if size * 2 >= page do return {BORDER, BORDER}
 	y := BORDER
-	for s := page / 4; s > size; s /= 2 do y += block_size(s) + 2 * BORDER
+	for s := page / 4; s > size; s /= 2 do y += s + 2 * BORDER
 	return {page / 2 + 3 * BORDER, y}
 }
 
-@(private)
-block_size :: proc(s: int) -> int { return max(s, 1) }
-
 page_side :: proc(page: int) -> int { return page + 2 * BORDER }
 
-plane_bytes :: proc(f: Block_Format, page: int) -> int {
-	blocks := page_side(page) / 4
+// Every page also holds its next smaller mip, so that the GPU can blend between the two with a single look at the table.
+LEVELS :: 2
+
+level_bytes :: proc(f: Block_Format, page, level: int) -> int {
+	blocks := page_side(page) / 4 >> uint(level)
 	return blocks * blocks * block_bytes(f)
 }
+
+plane_bytes :: proc(f: Block_Format, page: int) -> int { return level_bytes(f, page, 0) + level_bytes(f, page, 1) }
 
 // ---------------------------------------------------------------- reading
 

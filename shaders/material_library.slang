@@ -1,5 +1,5 @@
 // Everything that the code of materials calls; the list is CALLS in engine/material/nodes.odin. things.slang declares
-// what is bound: `numbers`, `world`, `pictures` and `tiling`.
+// what is bound: `numbers`, `world`, and `pictures` with `tiling` or what pages.slang needs.
 #ifndef OXYGEN_MATERIAL_LIBRARY
 #define OXYGEN_MATERIAL_LIBRARY
 #include "material_noise.slang"
@@ -285,9 +285,26 @@ Look look_grow(Material_In m, Look o, float from) {
 // Layers hold the square root of colours. A folder of pictures takes two: colour with height, and slope with roughness
 // and occlusion. All of them are read at the same places, so a stone has its own bumps wherever it was moved to.
 
-float4 read_tap(Look l, int i, float layer) {
-    return pictures.SampleGrad(tiling, float3(l.uv[i], layer), l.change[i].xy, l.change[i].zw);
+// `slope` for the second part of a folder.
+#if WHOLE_PICTURES
+float4 read_tap(Look l, int i, float layer, bool slope = false) {
+    return pictures.SampleGrad(tiling, float3(l.uv[i], slope ? layer + 1 : layer), l.change[i].xy, l.change[i].zw);
 }
+float4 read_mean(float layer) { return pictures.SampleLevel(tiling, float3(0.5, 0.5, layer), 16); }
+float  read_height(float layer, float2 uv, float2 gx, float2 gy, bool first) {
+    return pictures.SampleGrad(tiling, float3(uv, layer), gx, gy).a;
+}
+#else
+float4 read_tap(Look l, int i, float layer, bool slope = false) {
+    Page_Spot s = find_page(uint(layer), l.uv[i], l.change[i].xy, l.change[i].zw, page_asks);
+    if (slope) return read_detail_page(s);
+    return read_color_page(s);
+}
+float4 read_mean(float layer) { return page_mean(uint(layer), 0); }
+float  read_height(float layer, float2 uv, float2 gx, float2 gy, bool first) {
+    return read_color_page(find_page(uint(layer), uv, gx, gy, page_asks && first)).a;
+}
+#endif
 
 Look look_sharpen(Look o, float layer, float contrast) {
     float3 high = -1;
@@ -310,7 +327,7 @@ float4 read_colors(Look l, float layer, float keep_contrast) {
     float4 c = read_picture(l, layer);
     if (keep_contrast > 0) {
         // A mean of several varies less than each of them; what is missing is known (Heitz and Neyret 2018).
-        float4 mean = pictures.SampleLevel(tiling, float3(0.5, 0.5, layer), 16);
+        float4 mean = read_mean(layer);
         c = saturate(mean + (c - mean) * lerp(1, rsqrt(max(dot(l.weight, l.weight), 0.33)), saturate(keep_contrast)));
     }
     return float4(c.rgb * c.rgb, c.a);
@@ -324,7 +341,7 @@ struct Detail {
 Detail read_details(Material_In m, Look l, float layer, float strength) {
     Detail o = {float3(0), 0, 0};
     for (int i = 0; i < 3; i++) if (l.weight[i] > 0) {
-        float4 t = read_tap(l, i, layer + 1);
+        float4 t = read_tap(l, i, layer, true);
         float2 s = slope_of(t.xy) * strength;
         o.bump += (l.x[i] * s.x + l.y[i] * s.y) * l.weight[i];
         o.roughness += t.z * l.weight[i];
@@ -358,7 +375,7 @@ float2 parallax(Material_In m, float2 uv, float2 ux, float2 uy, float layer, flo
     float  part = 1 / float(count), above = 0, t = 0;
     for (int i = 0; i <= count; i++) {
         t = float(i) * part;
-        float gap = (1 - t) - pictures.SampleGrad(tiling, float3(uv + way * t, layer), gx, gy).a;
+        float gap = (1 - t) - read_height(layer, uv + way * t, gx, gy, i == 0);
         if (gap <= 0) {
             if (i > 0) t -= part * gap / min(gap - above, -1e-5);
             break;

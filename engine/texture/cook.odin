@@ -265,9 +265,11 @@ write_file :: proc(path: string, kind: Kind, planes: []Plane, width, height, pag
 	h.start = u32(mem.align_forward_int(size_of(Header) + l.pages * 4, ALIGN))
 
 	side := page_side(page)
+	half_side := side / 2
 	checks, pixels := make([]u32, l.pages), make([][4]u8, side * side)
-	data, last := make([]byte, h.page_bytes), make([][4]u8, side * side * len(planes))
-	defer { delete(checks); delete(pixels); delete(data); delete(last) }
+	data := make([]byte, h.page_bytes)
+	last, last_half := make([][4]u8, side * side * len(planes)), make([][4]u8, half_side * half_side * len(planes))
+	defer { delete(checks); delete(pixels); delete(data); delete(last); delete(last_half) }
 
 	// Under another name until it is whole, so that nobody ever finds half a file.
 	os.make_directory_all(filepath.dir(path))
@@ -283,55 +285,66 @@ write_file :: proc(path: string, kind: Kind, planes: []Plane, width, height, pag
 		return err == nil && n == len(data)
 	}
 	byte_of :: proc(v: [4]f32) -> [4]u8 { return {u8(v.r * 255 + 0.5), u8(v.g * 255 + 0.5), u8(v.b * 255 + 0.5), u8(v.a * 255 + 0.5)} }
+	// A square out of one plane of a mip. What lies outside goes on at the other end, since pictures repeat.
+	cut_out :: proc(planes: []Plane, kind: Kind, plane: int, size: [2]int, from, to: [2]int, side, row: int, alpha: f32, out: [][4]u8) {
+		wrap :: proc(v, n: int) -> int { return (v % n + n) % n }
+		for y in 0 ..< side do for x in 0 ..< side {
+			sx, sy := wrap(from.x + x, size.x), wrap(from.y + y, size.y)
+			out[(to.y + y) * row + to.x + x] = byte_of(stored(planes, kind, plane, sy * size.x + sx, alpha))
+		}
+	}
 
 	cut: f32 = 1
 	if kind == .Picture do cut = coverage(planes[0].pixels, 1)
-	w, height_now := width, height
+	next: [MAX_PLANES]Plane
+	defer for p in next do delete(p.pixels)
+	size := [2]int{width, height}
+	alpha: f32 = 1
 	for mip := 0; ; mip += 1 {
-		alpha: f32 = 1
-		if mip > 0 && cut > 0 && cut < 1 do alpha = keep_coverage(planes[0].pixels, cut)
-		small := mip >= len(l.grids)
-		if !small {
+		// The next mip, since every page also holds its own smaller copy.
+		smaller := [2]int{max(size.x / 2, 1), max(size.y / 2, 1)}
+		for p, k in planes do next[k] = {p.format, halve(p.pixels, size.x, size.y)}
+		below := next[:len(planes)]
+		alpha_below: f32 = 1
+		if cut > 0 && cut < 1 do alpha_below = keep_coverage(below[0].pixels, cut)
+		if mip < len(l.grids) {
 			grid := l.grids[mip]
 			for gy in 0 ..< grid.y do for gx in 0 ..< grid.x {
 				at := 0
 				for p, k in planes {
-					for y in 0 ..< side do for x in 0 ..< side {
-						// The border goes on at the other end, since pictures repeat.
-						sx, sy := (gx * page + x - BORDER + 2 * w) % w, (gy * page + y - BORDER + 2 * height_now) % height_now
-						pixels[y * side + x] = byte_of(stored(planes, kind, k, sy * w + sx, alpha))
-					}
+					cut_out(planes, kind, k, size, {gx * page - BORDER, gy * page - BORDER}, {}, side, side, alpha, pixels)
 					compress(p.format, pixels, side, side, data[at:])
-					at += plane_bytes(p.format, page)
+					at += level_bytes(p.format, page, 0)
+					cut_out(below, kind, k, smaller, {gx * page / 2 - BORDER / 2, gy * page / 2 - BORDER / 2}, {}, half_side, half_side, alpha_below, pixels)
+					compress(p.format, pixels, half_side, half_side, data[at:])
+					at += level_bytes(p.format, page, 1)
 				}
 				if !put_page(f, &h, checks, data, page_number(l, mip, gx, gy)) do return fmt.tprintf("cannot write %s", half)
 			}
 		} else {
-			// Several mips in one page. Sizes go by the longer side.
-			size := page >> uint(mip - len(l.grids) + 1)
-			to := small_mip_place(page, size)
-			for k in 0 ..< len(planes) do for y in -BORDER ..< size + BORDER do for x in -BORDER ..< size + BORDER {
-				// A picture that is not square is repeated until it is.
-				sx, sy := (x + BORDER * w * size) % w, (y + BORDER * height_now * size) % height_now
-				last[k * side * side + (to.y + y) * side + to.x + x] = byte_of(stored(planes, kind, k, sy * w + sx, alpha))
+			// Several mips in one page. A picture that is not square is repeated until it is.
+			s := page >> uint(mip - len(l.grids) + 1)
+			to := small_mip_place(page, s)
+			for k in 0 ..< len(planes) {
+				cut_out(planes, kind, k, size, -BORDER, to - BORDER, s + 2 * BORDER, side, alpha, last[k * side * side:])
+				cut_out(below, kind, k, smaller, -BORDER / 2, to / 2 - BORDER / 2, s / 2 + BORDER, half_side, alpha_below, last_half[k * half_side * half_side:])
 			}
 		}
-		if w == 1 && height_now == 1 do break
-		for &p in planes {
-			smaller := halve(p.pixels, w, height_now)
+		if size == {1, 1} do break
+		for &p, k in planes {
 			delete(p.pixels)
-			p.pixels = smaller
+			p.pixels = next[k].pixels
+			next[k].pixels = nil
 		}
-		w, height_now = max(w / 2, 1), max(height_now / 2, 1)
+		size, alpha = smaller, alpha_below
 	}
-	for k in 0 ..< len(planes) {
-		v := stored(planes, kind, k, 0, 1)
-		h.mean[k] = v
-	}
+	for k in 0 ..< len(planes) do h.mean[k] = stored(planes, kind, k, 0, 1)
 	at := 0
 	for p, k in planes {
 		compress(p.format, last[k * side * side:], side, side, data[at:])
-		at += plane_bytes(p.format, page)
+		at += level_bytes(p.format, page, 0)
+		compress(p.format, last_half[k * half_side * half_side:], half_side, half_side, data[at:])
+		at += level_bytes(p.format, page, 1)
 	}
 	if !put_page(f, &h, checks, data, l.pages - 1) do return fmt.tprintf("cannot write %s", half)
 	h.check = header_check(h, checks)

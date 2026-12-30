@@ -47,8 +47,8 @@ all_materials :: proc(folder: string, decals := true) -> []string {
 	return out[:]
 }
 
-scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^Fly_Camera, ground: ^planet.Ground, terrain: bool) -> (problem: string) {
-	if problem = render.open_materials(&s.materials, "assets/materials"); problem != "" do return
+scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^Fly_Camera, ground: ^planet.Ground, terrain: bool, whole_textures := false) -> (problem: string) {
+	if problem = render.open_materials(&s.materials, "assets/materials", whole = whole_textures); problem != "" do return
 	s.materials.watching = true
 	view := camera_basis(camera)
 	level := linalg.normalize(camera.heading)

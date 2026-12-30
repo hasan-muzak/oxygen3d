@@ -3,6 +3,7 @@ package render
 import "../gpu"
 import "../material"
 import "../profile"
+import "../texture"
 import "base:runtime"
 import "core:fmt"
 import "core:math"
@@ -108,7 +109,9 @@ Materials :: struct {
 	repack:     bool,
 	quality:    int, // 0 low to 3 ultra, for graphs that ask
 	textures:   gpu.Texture,
-	pictures:   [dynamic]Material_Picture,
+	pages:      Textures, // of pictures, unless `whole`
+	whole:      bool, // pictures lie in memory with all their pixels, in `textures`; as it was before there were pages
+	pictures:   [dynamic]Material_Picture, // with `whole`
 	layers:     int, // in use
 	plain_ready: bool,
 	loader:     ^thread.Thread,
@@ -124,8 +127,9 @@ Materials :: struct {
 }
 
 // `problem` is empty on success and lives in the temporary allocator. `m` must not move afterwards.
-open_materials :: proc(m: ^Materials, folder: string, shaders := "shaders", cache := "build/materials") -> (problem: string) {
+open_materials :: proc(m: ^Materials, folder: string, shaders := "shaders", cache := "build/materials", pages := DEFAULT_TEXTURES, whole := false) -> (problem: string) {
 	defer if problem != "" do close_materials(m)
+	m.whole = whole
 	if problem = material.open_set(&m.set, folder); problem != "" do return
 	m.compiler.finish, m.compiler.data = finish_pipe, m
 	if problem = material.start_compiler(&m.compiler, shaders, cache); problem != "" do return
@@ -135,8 +139,10 @@ open_materials :: proc(m: ^Materials, folder: string, shaders := "shaders", cach
 	m.registers = material.SHARED_REGISTERS
 	for p, i in m.set.shared do m.values[i] = p.usual
 	touch_registers(m, 0, material.SHARED_REGISTERS)
-	grow_pictures(m, 16)
-	m.loader = thread.create_and_start_with_data(m, load_pictures, context)
+	if whole {
+		grow_pictures(m, 16)
+		m.loader = thread.create_and_start_with_data(m, load_pictures, context)
+	} else do open_textures(&m.pages, pages)
 	return
 }
 
@@ -176,6 +182,7 @@ close_materials :: proc(m: ^Materials) {
 	delete(m.values)
 	for &b in m.buffers do gpu.destroy_buffer(&b)
 	gpu.destroy_texture(&m.textures)
+	close_textures(&m.pages)
 	for p in m.pictures {
 		delete(p.path)
 		delete(p.problem)
@@ -187,6 +194,40 @@ close_materials :: proc(m: ^Materials) {
 	material.destroy_set(&m.set)
 	m^ = {}
 }
+
+@(private)
+texture_kind :: proc(kind: material.Parameter_Kind) -> texture.Kind {
+	return kind == .Pictures ? .Folder : kind == .Picture ? .Picture : .Data
+}
+
+// What went wrong with pictures, in the temporary allocator.
+picture_problems :: proc(m: ^Materials) -> []string {
+	all := make([dynamic]string, context.temp_allocator)
+	for p in m.pictures do if p.problem != "" do append(&all, p.problem)
+	sync.guard(&m.pages.guard)
+	for p in m.pages.pictures do if p.problem != "" do append(&all, strings.clone(p.problem, context.temp_allocator))
+	return all[:]
+}
+
+// What shaders of materials have bound after their own buffers, in the order of shaders/things.slang.
+@(private)
+bind_materials :: proc(m: ^Materials, to: ^[dynamic; $N]gpu.Buffer_Slice) {
+	append(to, gpu.Buffer_Slice{buffer = m.buffers[m.now]}, m.world)
+	if !m.whole do append(to, m.pages.sheets, gpu.Buffer_Slice{buffer = m.pages.table}, gpu.Buffer_Slice{buffer = m.pages.seen[m.pages.now]})
+}
+
+// The pictures, and `more` after them. In the temporary allocator.
+@(private)
+material_textures :: proc(m: ^Materials, more: ..gpu.Texture) -> []gpu.Texture {
+	all := make([dynamic]gpu.Texture, context.temp_allocator)
+	if m.whole do append(&all, m.textures)
+	else do append(&all, ..m.pages.pools[:])
+	append(&all, ..more)
+	return all[:]
+}
+
+@(private)
+material_sampler :: proc(m: ^Materials, r: ^Renderer) -> gpu.Sampler { return m.whole ? r.tiling : m.pages.sampler }
 
 @(private)
 free_version :: proc(v: ^Shader_Version) {
@@ -206,6 +247,7 @@ use_material :: proc(m: ^Materials, name: string) -> (number: int, problem: stri
 materials_pending :: proc(m: ^Materials) -> (n: int) {
 	n = material.busy(&m.compiler)
 	for g in m.groups do if g.next != nil do n += 1
+	if !m.whole do return n + textures_pending(&m.pages)
 	sync.guard(&m.guard)
 	for p in m.pictures do if p.state != .Ready && p.state != .Missing do n += 1
 	return
@@ -232,6 +274,7 @@ pass_desc :: proc(c: ^material.Compiled, pass: material.Pass) -> (d: gpu.Render_
 		append(&formats, GBUFFER_NORMALS)
 		d.depth, d.depth_write, d.cull = .None, false, .Front
 	case .Preview: d.color = .BGRA8
+	case .Wish:    d.color = .None
 	}
 	return
 }
@@ -251,6 +294,7 @@ finish_pipe :: proc(data: rawptr, job: ^material.Job) -> (result: rawptr, proble
 	if has(job, "#define PREVIEW 1\n") do pass = .Preview
 	if has(job, "#define GLASS 1\n") do pass = .Glass
 	if has(job, "#define DECAL 1\n") do pass = .Decal
+	if has(job, "#define WISH 1\n") do pass = .Wish
 	desc, formats := pass_desc(&c, pass)
 	desc.more_colors = formats[:]
 	p, wrong := gpu.create_render_pipeline_from(job.path, desc)
@@ -287,6 +331,11 @@ pipe_of :: proc(m: ^Materials, v: ^Shader_Version, level: material.Level, pass: 
 	if !v.asked[level][pass] {
 		text, first := material.shader_text(&v.compiled, level, pass)
 		defer delete(text)
+		if m.whole {
+			paged := text
+			text = strings.concatenate({"#define WHOLE_PICTURES 1\n", paged})
+			delete(paged)
+		}
 		key := material.key_of(&m.compiler, text)
 		if key not_in m.pipes {
 			m.pipes[key] = {}
@@ -524,6 +573,10 @@ grow_pictures :: proc(m: ^Materials, layers: int) {
 @(private)
 need_picture :: proc(m: ^Materials, path: string, kind: material.Parameter_Kind) {
 	if path == "" do return
+	if !m.whole {
+		need_sheet(&m.pages, path, texture_kind(kind))
+		return
+	}
 	sync.guard(&m.guard)
 	for p in m.pictures do if p.path == path && p.kind == kind do return
 	append(&m.pictures, Material_Picture{path = strings.clone(path), kind = kind})
@@ -532,6 +585,7 @@ need_picture :: proc(m: ^Materials, path: string, kind: material.Parameter_Kind)
 
 @(private)
 picture_layer :: proc(m: ^Materials, path: string, kind: material.Parameter_Kind) -> int {
+	if !m.whole do return need_sheet(&m.pages, path, texture_kind(kind))
 	need_picture(m, path, kind)
 	for p in m.pictures do if p.path == path && p.kind == kind && p.state == .Ready do return p.layer
 	return kind == .Data ? 1 : 0
@@ -697,6 +751,10 @@ look_at_files :: proc(m: ^Materials) {
 	shaders := false
 	for name in material.LIBRARY_FILES do shaders |= changed(m, fmt.tprintf("%s/%s", m.compiler.shaders, name))
 	if shaders do for g in m.groups do if g.master >= 0 do graph_changed(m, g.master)
+	if !m.whole {
+		textures_look_at_files(&m.pages)
+		return
+	}
 	sync.guard(&m.guard)
 	again := false
 	for &p in m.pictures do if (p.state == .Ready || p.state == .Missing) && picture_time(p.path, p.kind) != p.changed {
@@ -722,7 +780,8 @@ materials_frame :: proc(m: ^Materials, r: ^Renderer, sun_height: f64) {
 		look_at_files(m)
 	}
 	take_pipes(m)
-	place_pictures(m)
+	if m.whole do place_pictures(m)
+	else do textures_frame(&m.pages, r.scene.desc.width, r.scene.desc.height)
 	for len(m.states) < len(m.set.materials) do append(&m.states, Material_State{group = -1, wanted = -1, version = -1})
 	for &s, i in m.states {
 		if s.version != m.set.materials[i].version {
@@ -926,10 +985,12 @@ draw_material_preview :: proc(m: ^Materials, r: ^Renderer, p: ^Material_Preview,
 	body.info.w = u32(s.first) << 16 | 64 << 9
 	bones: [1]Bone
 	color := target
+	buffers: [dynamic; 12]gpu.Buffer_Slice
+	append(&buffers, gpu.upload(&k), gpu.Buffer_Slice{buffer = mesh.vertices[0]}, gpu.upload(&bones), gpu.upload(&body))
+	bind_materials(m, &buffers)
 	gpu.begin_render("material preview", color, p.depth, layer = layer)
 	gpu.draw_indexed_u32(pipe.pipeline, {
-		buffers = {gpu.upload(&k), {buffer = mesh.vertices[0]}, gpu.upload(&bones), gpu.upload(&body), {buffer = m.buffers[m.now]}, m.world},
-		textures = {m.textures}, samplers = {r.tiling},
+		buffers = buffers[:], textures = material_textures(m), samplers = {material_sampler(m, r)},
 	}, mesh.indices, mesh.count, 1)
 	gpu.end_render()
 	return true

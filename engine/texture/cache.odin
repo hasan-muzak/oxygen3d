@@ -56,6 +56,12 @@ destroy_cache :: proc(c: ^Cache) {
 	c^ = {}
 }
 
+// Whether a picture with so many pages still goes into a table of `limit`.
+fits :: proc(c: ^Cache, pages, limit: int) -> bool {
+	for s in c.spaces do if s.free && s.count == pages do return true
+	return len(c.table) + pages <= limit
+}
+
 // Room in the table for a picture. Until its last page has come, `ready` says no and nothing may read it.
 add_space :: proc(c: ^Cache, width, height, page: int) -> (space: int) {
 	l := make_layout(width, height, page)

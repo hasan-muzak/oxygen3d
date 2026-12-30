@@ -189,6 +189,7 @@ GPU's work; passes overlap, so they can add up to more. Build with
 | `engine/gpu`     | GPU layer; the only place that knows Metal                  |
 | `engine/environment` | Date, place, sun, air and weather; knows nothing about the GPU |
 | `engine/planet`  | Planet quadtree, tile streaming, ground height on the CPU   |
+| `engine/texture` | Pictures in pages: cooking, files, and which pages stay in memory |
 | `engine/heightmap` | Height map file readers                                   |
 | `engine/render`  | Frame, terrain, models, air, light, shadows, clouds, weather |
 | `engine/profile` | Timings, counters, hitches, traces and reports              |

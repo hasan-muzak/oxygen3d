@@ -76,6 +76,7 @@ Options :: struct {
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
+	whole_textures: bool  `usage:"With --scene, keep the pictures of materials in memory with all their pixels instead of only the pages that are seen."`,
 	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
 	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
 	sweep:         bool   `usage:"With --cook-materials, remove cached shaders that no material uses."`,
@@ -417,7 +418,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	}
 	if m := r.settings.materials; m != nil {
 		for g in m.groups do if g.problem != "" do fmt.eprintfln("%s: %s", m.set.materials[g.master].name, g.problem)
-		for p in m.pictures do if p.problem != "" do fmt.eprintln(p.problem)
+		for problem in render.picture_problems(m) do fmt.eprintln(problem)
 	}
 	r.debug = show
 	if show != .None do for _ in 0 ..< 40 {
@@ -930,7 +931,7 @@ main :: proc() {
 	}
 	scenes: Scenes
 	if o.scene != .None {
-		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain); problem != "" {
+		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain, o.whole_textures); problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
 		}

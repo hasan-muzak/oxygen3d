@@ -20,7 +20,10 @@ Format :: enum {
 	RG32F,
 	RGBA16F,
 	D32F,
-	BC3, // compressed, 16 bytes for 4 x 4 pixels; only for sampling
+	BC3, // from here on compressed, 4 x 4 pixels at a time, and only for sampling. 16 bytes
+	BC4, // one channel, 8 bytes
+	BC5, // two channels, 16 bytes
+	BC7, // four channels, 16 bytes
 }
 
 Usage :: enum {
@@ -39,6 +42,7 @@ Texture_Desc :: struct {
 	usage:    bit_set[Usage],
 	cpu_read: bool, // readable and writable by the CPU
 	mips:     bool, // smaller copies down to one texel; see generate_mips
+	levels:   int,  // or only so many, with the full size
 }
 
 Texture :: struct {
