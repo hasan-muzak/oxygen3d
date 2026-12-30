@@ -26,11 +26,12 @@ Height_Map :: struct {
 	scale:  [4]f32, // x: metres for 0, y: metres from 0 to 1, z: pixels per metre, w: width of the fade (m)
 	pixels: [4]i32, // xy: size, z: number of mips, w: bits per value, 16 or 32
 	detail: [4]f32, // x: roughness, y: octaves whose detail one pixel can hold
-	cover:  [4]i32, // x: offset of the cover in words, 0 for none
+	cover:  [4]i32, // x: offset of the cover in words, 0 for none, y: of the marks
 }
 
 // Cover is what a world knows about its ground beside the height: forest,
 // moisture, cold and sand in four 8-bit channels, at half the size of the heights.
+// Marks are as large as the cover: hollows (128 is flat), running water, and which layer somebody painted there and how much of it.
 
 // What the ground is made of. The zero value is an empty plain.
 Ground :: struct {
@@ -83,23 +84,27 @@ place_map :: proc(radius: f64, p: Placement, width, height, bits, offset: int) -
 	return
 }
 
+MARKS :: 9 // for `build_mips`, in place of the bits: like 8, but layers have no mean, so the strongest wins
+
 // Fills the mips after the full-size values. Each is half the size of the last.
 build_map_mips :: proc(m: Height_Map, values: []u32) {
 	build_mips(values, int(m.origin.w), int(m.pixels.x), int(m.pixels.y), int(m.pixels.w))
 	if m.cover.x > 0 do build_mips(values, int(m.cover.x), int(m.pixels.x) / 2, int(m.pixels.y) / 2, 8)
 }
 
-@(private)
-build_mips :: proc(values: []u32, offset, width, height, bits: int) {
+// The mips of one picture, or only what follows from the pixels between `low` and `high`.
+build_mips :: proc(values: []u32, offset, width, height, bits: int, low := [2]int{0, 0}, high := [2]int{max(int), max(int)}) {
 	at, w, h := offset, width, height
 	_, mips := map_words(w, h, bits)
+	first, last := low, [2]int{min(high.x, w), min(high.y, h)}
 	for _ in 1 ..< mips {
 		words := bits == 16 ? (w * h + 1) / 2 : w * h
 		nw, nh := (w + 1) / 2, (h + 1) / 2
+		first, last = first / 2, {min((last.x + 1) / 2, nw), min((last.y + 1) / 2, nh)}
 		next := at + words
-		if bits == 8 {
+		if bits == 8 || bits == MARKS {
 			from, to := values[at:], values[next:]
-			for y in 0 ..< nh do for x in 0 ..< nw {
+			for y in first.y ..< last.y do for x in first.x ..< last.x {
 				a, b := y * 2 * w, min(y * 2 + 1, h - 1) * w
 				l, r := x * 2, min(x * 2 + 1, w - 1)
 				// Two channels at a time, sixteen bits apart.
@@ -109,17 +114,22 @@ build_mips :: proc(values: []u32, offset, width, height, bits: int) {
 					odd += v >> 8 & 0x00ff_00ff
 				}
 				to[y * nw + x] = even >> 2 & 0x00ff_00ff | (odd >> 2 & 0x00ff_00ff) << 8
+				if bits == MARKS {
+					best: u32
+					for v in ([4]u32{from[a + l], from[a + r], from[b + l], from[b + r]}) do if v >> 24 > best >> 24 do best = v
+					to[y * nw + x] = to[y * nw + x] & 0xffff | best & 0xffff_0000
+				}
 			}
 		} else if bits == 16 {
 			from, to := ([^]u16)(raw_data(values[at:])), ([^]u16)(raw_data(values[next:]))
-			for y in 0 ..< nh do for x in 0 ..< nw {
+			for y in first.y ..< last.y do for x in first.x ..< last.x {
 				a, b := y * 2 * w, min(y * 2 + 1, h - 1) * w
 				l, r := x * 2, min(x * 2 + 1, w - 1)
 				to[y * nw + x] = u16((u32(from[a + l]) + u32(from[a + r]) + u32(from[b + l]) + u32(from[b + r]) + 2) / 4)
 			}
 		} else {
 			from, to := ([^]f32)(raw_data(values[at:])), ([^]f32)(raw_data(values[next:]))
-			for y in 0 ..< nh do for x in 0 ..< nw {
+			for y in first.y ..< last.y do for x in first.x ..< last.x {
 				a, b := y * 2 * w, min(y * 2 + 1, h - 1) * w
 				l, r := x * 2, min(x * 2 + 1, w - 1)
 				to[y * nw + x] = (from[a + l] + from[a + r] + from[b + l] + from[b + r]) / 4

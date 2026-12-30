@@ -106,7 +106,7 @@ struct Height_Map {
     float4 scale;   // x: metres for 0, y: metres from 0 to 1, z: pixels per metre, w: width of the fade (m)
     int4   pixels;  // xy: size, z: number of mips, w: bits per value, 16 or 32
     float4 detail;  // x: roughness, y: octaves whose detail one pixel can hold
-    int4   cover;   // x: offset of the cover in words, 0 for none
+    int4   cover;   // x: offset of the cover in words, 0 for none, y: of the marks
 };
 
 struct Map_Set {
@@ -215,6 +215,39 @@ float4 map_cover(int k, Map_Point p, int octaves) {
     float4 top = lerp(cover_value(at, size, c), cover_value(at, size, c + int2(1, 0)), f.x);
     float4 low = lerp(cover_value(at, size, c + int2(0, 1)), cover_value(at, size, c + int2(1, 1)), f.x);
     return lerp(top, low, f.y);
+}
+
+// Marks of the topmost map that has them: hollows from -1 to 1 and running water. `low` and `high` get the shares of the painted
+// layers 0 to 3 and 4 to 7.
+float2 marks_at(int3 origin, float3 local, int octaves, out float4 low, out float4 high) {
+    low = high = 0;
+    float2 marks = 0;
+    for (int k = 0; k < map_set[0].info.x; k++) {
+        Height_Map m = map_set[0].maps[k];
+        Map_Point p = map_point(k, origin, local);
+        if (p.weight <= 0 || m.cover.y <= 0) continue;
+        int  mip = clamp(int(m.detail.y) - 1 - octaves, 0, m.pixels.z - 2);
+        int  at = m.cover.y;
+        int2 size = m.pixels.xy / 2;
+        for (int i = 0; i < mip; i++) {
+            at += size.x * size.y;
+            size = (size + 1) / 2;
+        }
+        int shift = mip + 1;
+        float2 f = (float2(p.cell & ((1 << shift) - 1)) + p.rest + 0.5) / float(1 << shift) - 0.5;
+        float2 fl = floor(f);
+        f -= fl;
+        int2 c = (p.cell >> shift) + int2(fl);
+        for (int j = 0; j < 4; j++) {
+            int2   o = int2(j & 1, j >> 1);
+            float4 v = cover_value(at, size, c + o);
+            float  w = (o.x == 1 ? f.x : 1 - f.x) * (o.y == 1 ? f.y : 1 - f.y) * p.weight;
+            marks += (v.xy * float2(2, 1) - float2(1.00392, 0)) * w;
+            int kind = int(v.z * 255 + 0.5);
+            if (kind < 4) low[kind] += v.w * w; else if (kind < 8) high[kind - 4] += v.w * w;
+        }
+    }
+    return marks;
 }
 
 // Cover of the topmost map that has one; `weight` is 0 where there is none.

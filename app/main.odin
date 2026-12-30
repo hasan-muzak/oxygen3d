@@ -4,6 +4,7 @@ package main
 import "../engine/environment"
 import "../engine/forest"
 import "../engine/gpu"
+import "../engine/landscape"
 import "../engine/overlay"
 import "../engine/planet"
 import "../engine/profile"
@@ -66,6 +67,9 @@ Options :: struct {
 	grass:         int    `usage:"With --forest, tufts of grass around the camera (default 100000)."`,
 	rocks:         int    `usage:"With --forest, stones around the camera (default one for ten trees)."`,
 	tree_reach:    f64    `usage:"With --forest, metres up to which trees stand (default 1500)."`,
+	landscape:     int    `usage:"Ground made by rivers from this number, which can be shaped."`,
+	landscape_size: f64   `usage:"With --landscape, its width in km (default 8)."`,
+	landscape_samples: int `usage:"With --landscape, heights along a side, an even number (default 1024)."`,
 	grass_reach:   f64    `usage:"With --forest, metres up to which grass stands (default from its number)."`,
 	tree_triangles: int   `usage:"With --forest, triangles of a tree near the camera (default 6000)."`,
 	plain_forest:  bool   `usage:"With --forest, one picture per surface instead of two."`,
@@ -227,11 +231,20 @@ find_plain :: proc(size: f64) -> (direction: [3]f64, height: f64) {
 make_camera :: proc(o: Options, g: ^planet.Ground) -> (camera: Fly_Camera) {
 	direction, heading := find_start()
 	altitude, pitch: f64
-	if o.map_file != "" {
+	if o.map_file != "" || o.landscape > 0 {
 		// South of the middle of the map, looking across it.
-		center, _ := find_plain(o.map_size * 1000)
+		size := o.map_file != "" ? o.map_size * 1000 : landscape_width(o)
+		center, _ := find_plain(size)
 		heading = linalg.normalize([3]f64{0, 0, 1} - center * center.z)
-		direction = linalg.normalize(center - heading * (o.map_size * 1000 * 0.4 / render.EARTH_RADIUS))
+		if o.landscape > 0 && o.place != "" {
+			// --place counts from the north-west corner, as for a world.
+			east := linalg.cross(heading, center)
+			x, _, y := strings.partition(o.place, ",")
+			u, _ := strconv.parse_f64(x)
+			v, _ := strconv.parse_f64(y)
+			center = linalg.normalize(center + (east * (u - 0.5) + heading * (0.7 - v)) * (size / render.EARTH_RADIUS))
+		}
+		direction = linalg.normalize(center - heading * (size * (o.landscape > 0 ? 0.2 : 0.4) / render.EARTH_RADIUS))
 		heading = linalg.normalize(heading - direction * linalg.dot(heading, direction))
 	}
 	if o.world != "" {
@@ -859,9 +872,20 @@ main :: proc() {
 		os.exit(1)
 	}
 	maps: render.Maps
+	land: ^landscape.Landscape
+	shaped: ^render.Shown_Landscape
+	_, _ = land, shaped
 	if o.world != "" && settings.terrain {
 		file, problem := render.load_world(fmt.tprintf("%s/world.json", o.world), WORLD_CENTER)
 		if problem == "" do maps, problem = render.load_maps({file})
+		if problem != "" {
+			fmt.eprintln(problem)
+			os.exit(1)
+		}
+		settings.maps = &maps
+	} else if o.landscape > 0 && settings.terrain {
+		problem: string
+		land, shaped, problem = make_landscape(o, &maps)
 		if problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)

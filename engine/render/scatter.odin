@@ -393,3 +393,16 @@ scatter_count :: proc(r: ^Renderer, camera: [3]f64) -> (n: Scatter_Count) {
 	n.drawn, n.lost = min(total, s.models.most), max(0, total - s.models.most)
 	return
 }
+
+// The ground has changed around a place: what grows there is planted again.
+@(private)
+scatter_refresh :: proc(s: ^Scatter, t: ^Terrain, dir: [3]f64, radius: f64) {
+	ground := &t.planet.ground
+	waiting := make([]bool, len(s.cells), context.temp_allocator)
+	for slot in s.waiting do waiting[slot] = true
+	for &c, slot in s.cells {
+		if c.used == 0 || waiting[slot] || linalg.length(c.base - dir * ground.radius) > radius + c.radius do continue
+		c.middle = c.base + linalg.normalize(c.base) * planet.ground_height(ground, c.base)
+		append(&s.waiting, slot)
+	}
+}

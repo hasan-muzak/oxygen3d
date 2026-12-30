@@ -12,6 +12,7 @@ QUADS          :: 32
 MAX_LEVEL      :: 18   // patches about 38 m wide, 1.2 m between vertices
 TILE_COUNT     :: 2048 // about 340 MB on the GPU; also the most layers Metal allows
 TILES_PER_FRAME :: 16
+REFRESH_PER_FRAME :: 48 // tiles made again because the ground changed
 SPLIT          :: 2.2  // split when closer than this many patch widths; below 2.02 neighbours crack
 MAX_HEIGHT     :: 9000.0
 
@@ -39,6 +40,8 @@ Tile :: struct {
 	bound_height: f64, // height of the bounding sphere centre
 	bound_radius: f64,
 	samples:      Samples,
+	version:      u32, // how often it was made again
+	stale:        bool,
 }
 
 @(private)
@@ -54,6 +57,7 @@ Planet :: struct {
 	lookup:   map[Node]int,
 	frame:    u64,
 	requests: [dynamic]Request,
+	stale:    [dynamic]int, // tiles to make again
 
 	// Results of `select` and `load`.
 	draws:    [dynamic]Patch, // patches to draw
@@ -103,6 +107,7 @@ destroy :: proc(p: ^Planet) {
 	delete(p.tiles)
 	delete(p.lookup)
 	delete(p.requests)
+	delete(p.stale)
 	delete(p.draws)
 	delete(p.new_tiles)
 	p^ = {}
@@ -222,6 +227,7 @@ load_tile :: proc(p: ^Planet, node: Node) -> bool {
 
 	t.node = node
 	t.used = p.frame
+	t.version, t.stale = 0, false
 	t.patch, t.dir, t.half_diag = make_patch(p.radius, node, slot)
 
 	parent: ^Samples
@@ -316,7 +322,7 @@ collect_casters :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters)
 		patch.center.xyz = {f32(d.x), f32(d.y), f32(d.z)}
 		append(quarter < 0 ? &out.whole : &out.quarters[quarter], patch)
 		n := t.node
-		for v in ([5]i32{n.face, n.level, n.x, n.y, i32(quarter)}) do out.signature = (out.signature ~ u64(u32(v))) * 1099511628211
+		for v in ([6]i32{n.face, n.level, n.x, n.y, i32(quarter), i32(t.version)}) do out.signature = (out.signature ~ u64(u32(v))) * 1099511628211
 	}
 	walk :: proc(p: ^Planet, view: ^View, c: ^Caster_View, out: ^Casters, slot: int, parent: i32) {
 		t := &p.tiles[slot]
@@ -386,11 +392,48 @@ load :: proc(p: ^Planet) {
 		if r.node not_in p.lookup && !load_tile(p, r.node) do break
 		count += 1
 	}
-	p.pending = len(p.requests) - count
+	again := remake(p)
+	p.pending = len(p.requests) - count + again
 	p.in_use = 0
 	for t in p.tiles do p.in_use += int(t.used == p.frame)
 	profile.counter("terrain patches", f64(len(p.draws)))
 	profile.counter("terrain tiles in use", f64(p.in_use))
 	profile.counter("terrain tiles waiting", f64(p.pending))
 	profile.counter("terrain tiles generated", f64(len(p.new_tiles)))
+}
+
+// The ground has changed around a place: tiles that touch it are made again, those that are in use first.
+refresh :: proc(p: ^Planet, dir: [3]f64, radius: f64) {
+	for &t, i in p.tiles {
+		if t.used == 0 || t.stale || linalg.length(t.dir - dir) * p.radius > t.half_diag + radius do continue
+		t.stale = true
+		append(&p.stale, i)
+	}
+}
+
+// Returns how many are left. Tiles of this frame come before older ones, and fine ones before coarse ones, as they are nearer.
+@(private)
+remake :: proc(p: ^Planet) -> int {
+	if len(p.stale) == 0 do return 0
+	#reverse for i, k in p.stale do if !p.tiles[i].stale do unordered_remove(&p.stale, k) // its place was given away
+	context.user_ptr = p
+	slice.sort_by(p.stale[:], proc(a, b: int) -> bool {
+		p := (^Planet)(context.user_ptr)
+		x, y := &p.tiles[a], &p.tiles[b]
+		return x.used != y.used ? x.used > y.used : x.node.level != y.node.level ? x.node.level > y.node.level : a < b
+	})
+	count := min(len(p.stale), REFRESH_PER_FRAME)
+	for i in p.stale[:count] {
+		t := &p.tiles[i]
+		low, high: f64
+		low, high, t.samples = tile_heights(&p.ground, t.node, t.half_diag)
+		t.bound_height = (low + high) / 2
+		t.bound_radius = t.half_diag + (high - low) / 2
+		t.version += 1
+		t.stale = false
+		append(&p.new_tiles, t.patch)
+	}
+	remove_range(&p.stale, 0, count)
+	profile.counter("terrain tiles made again", f64(count))
+	return len(p.stale)
 }

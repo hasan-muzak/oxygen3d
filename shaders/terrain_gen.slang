@@ -132,7 +132,17 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
     if (weight > 0) cover = lerp(cover, known, weight);
 #endif
     float degrees = acos(saturate(dot(n, up))) * (180 / 3.14159265);
-    Weights w = ground_weights(ground_rules[0], float2(degrees, h), cover, variation);
+    // Towards the pole of this half of the planet the sun is low or never seen.
+    float3 pole = float3(0, 0, up.z < 0 ? -1 : 1);
+    float3 signs = float3(0, 0, dot(n, normalize(pole - up * dot(pole, up) + 1e-6)));
+#ifdef MAPS
+    Weights painted;
+    signs.xy = marks_at(q.origin.xyz, local, q.origin.w + 2, painted.low, painted.high);
+#endif
+    Weights w = ground_weights(ground_rules[0], float2(degrees, h), cover, signs, variation);
+#ifdef MAPS
+    w = paint_over(w, painted);
+#endif
     if (all((id.xy & 1) == 0)) {
         weights_low[uint3(id.xy / 2, texel.z)] = w.low;
         weights_high[uint3(id.xy / 2, texel.z)] = w.high;

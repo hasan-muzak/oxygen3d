@@ -1,8 +1,12 @@
 package tests
 
 import "../engine/landscape"
+import "../engine/planet"
+import "../engine/render"
+import "base:runtime"
 import "core:log"
 import "core:math"
+import "core:math/linalg"
 import "core:slice"
 import "core:testing"
 import "core:time"
@@ -197,4 +201,83 @@ made_ground_has_no_seams :: proc(t: ^testing.T) {
 	low, high, _ := slice.min_max(big.height)
 	log.infof("1024 x 1024 with rivers, rain and slides: %.0f ms, from %.0f to %.0f m", time.duration_milliseconds(time.tick_since(start)), low, high)
 	testing.expect(t, high - low > 200 && high < 4000)
+}
+
+// Only the tiles around a stroke are made again. That must give what making everything again gives.
+@(test)
+shaped_ground_is_made_again :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	center := dry_place(9)
+	l := landscape.make_landscape(512, 4)
+	defer landscape.destroy(l)
+	recipe := landscape.DEFAULT_RECIPE
+	recipe.width, recipe.low = 1500, 200
+	landscape.generate(l, recipe)
+	maps: render.Maps
+	defer render.destroy_maps(&maps)
+	land, problem := render.show_landscape(&maps, l, landscape.DEFAULT_CLIMATE, center)
+	if !testing.expect(t, problem == "", problem) do return
+	defer render.hide_landscape(land)
+	// There and back.
+	for p in ([?][2]f64{{0, 0}, {1000, 1022}, {2000, 5}}) {
+		q := render.landscape_place(land, render.landscape_position(land, p) * 1.0001)
+		testing.expectf(t, linalg.length(p - q) < 0.02, "%v came back as %v", p, q)
+	}
+	s: Stage
+	settings := render.DEFAULT_SETTINGS
+	settings.quality, settings.weather, settings.maps, settings.anti_aliasing, settings.render_scale = .Low, false, &maps, .Off, 1
+	if !testing.expect(t, stage_start(&s, settings, 480, 270, .Clear)) do return
+	defer stage_end(&s)
+	stage_look(&s, 0, -15)
+	stage_settle(&s)
+	stage_draw(&s, 4, 0)
+	before := stage_picture(&s)
+	defer delete(before)
+	layer := landscape.add_layer(l, "hill")
+	b := landscape.DEFAULT_BRUSH
+	b.radius, b.strength = 60, 1
+	at := render.landscape_place(land, s.camera.position + s.camera.forward * 120)
+	stroke := landscape.start_stroke(l, layer, b, at)
+	made := 0
+	for i in 0 ..< 10 {
+		landscape.continue_stroke(l, &stroke, at + {f64(i) * 10, 0})
+		render.update_landscape(s.r, land, false)
+		stage_draw(&s, 1, 0)
+		made = max(made, len(s.r.terrain.planet.new_tiles))
+	}
+	landscape.finish_stroke(l, &stroke)
+	render.update_landscape(s.r, land, true)
+	settle_all :: proc(s: ^Stage) {
+		for _ in 0 ..< 200 {
+			stage_draw(s, 1, 0)
+			if len(s.r.terrain.planet.stale) == 0 do break
+		}
+		stage_settle(s)
+		stage_draw(s, 40, 0) // maps of light and shadow look for changes in turn
+	}
+	settle_all(&s)
+	after := stage_picture(&s)
+	defer delete(after)
+	testing.expectf(t, likeness(before, after) < 35, "nothing to see of a hill")
+	ground := render.make_ground(settings)
+	height := planet.ground_height(&ground, render.landscape_position(land, at + {40, 0}), 20)
+	testing.expectf(t, abs(height - f64(landscape.sample(l.height, l.size, (at + {40, 0}) / 4))) < 1.5, "the CPU finds %.2f m where %.2f m are", height, landscape.sample(l.height, l.size, (at + {40, 0}) / 4))
+	// Everything again.
+	values := slice.clone(([^]u32)(maps.values.mapped)[:maps.values.size / 4])
+	defer delete(values)
+	l.changed = landscape.whole(l)
+	render.update_landscape(s.r, land, true)
+	testing.expect(t, slice.equal(values, ([^]u32)(maps.values.mapped)[:maps.values.size / 4]), "smaller copies of the heights are out of date")
+	settle_all(&s)
+	again := stage_picture(&s)
+	defer delete(again)
+	log.infof("a stroke of %v m makes at most %d tiles in a frame; likeness to all made again %.1f dB, to before %.1f dB", b.radius, made, likeness(after, again), likeness(before, after))
+	testing.expect(t, likeness(after, again) > 50)
+	for landscape.undo(l) {}
+	render.update_landscape(s.r, land, true)
+	settle_all(&s)
+	back := stage_picture(&s)
+	defer delete(back)
+	testing.expectf(t, likeness(before, back) > 45, "undone, it looks %.1f dB like before", likeness(before, back))
 }

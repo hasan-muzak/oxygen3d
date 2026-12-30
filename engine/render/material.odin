@@ -34,6 +34,9 @@ Input :: enum {
 	Moisture,
 	Cold,
 	Sand,
+	Hollow, // -1 for crests, 1 for holes; only landscapes know it, as the next one
+	Flow,   // water that runs here, from 0 to 1
+	Shade,  // 1 for walls that never see the sun, 0 for flat ground, -1 for those that always do
 }
 
 @(private)
@@ -46,7 +49,7 @@ Layer_Info :: struct {
 @(private)
 Rule :: struct {
 	info:  [4]f32,      // x: layer, y: how much the edge breaks up
-	ramps: [8][2]f32,   // the weight is (value - x) * y, one pair per input
+	ramps: [12][2]f32,  // the weight is (value - x) * y, one pair per input
 }
 
 // Outlives the renderer, like the maps.
@@ -72,7 +75,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 		rules: []struct {
 			layer:   string,
 			breakup: f32,
-			slope, height, forest, moisture, cold, sand: Maybe([2]f32),
+			slope, height, forest, moisture, cold, sand, hollow, flow, shade: Maybe([2]f32),
 		},
 	}
 	context.allocator = context.temp_allocator
@@ -92,6 +95,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 		inputs := [Input]Maybe([2]f32) {
 			.Slope = rule.slope, .Height = rule.height,
 			.Forest = rule.forest, .Moisture = rule.moisture, .Cold = rule.cold, .Sand = rule.sand,
+			.Hollow = rule.hollow, .Flow = rule.flow, .Shade = rule.shade,
 		}
 		for input, k in inputs {
 			// Without a ramp the weight is 1 whatever the value.
@@ -101,7 +105,7 @@ load_material :: proc(path: string) -> (m: Material, problem: string) {
 				rules[i].ramps[k] = {r[0], 1 / (r[1] - r[0])}
 			}
 		}
-		rules[i].ramps[7] = {f32(len(file.rules)), 0}
+		rules[i].ramps[11] = {f32(len(file.rules)), 0}
 	}
 
 	N :: LAYER_TEXTURE

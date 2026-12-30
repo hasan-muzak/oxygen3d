@@ -9,7 +9,7 @@ TEXELS :: 128 // surface texels along a tile edge; matches shaders/planet.slang
 WEIGHT_TEXELS :: 64
 BORDER :: TEXELS + 2
 // Tiles generated per frame, plus the six cube faces on the first frame.
-MAX_BATCH :: planet.TILES_PER_FRAME + 6
+MAX_BATCH :: planet.TILES_PER_FRAME + planet.REFRESH_PER_FRAME + 6
 
 @(private)
 Terrain :: struct {
