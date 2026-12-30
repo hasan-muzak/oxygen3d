@@ -154,3 +154,88 @@ Longest passes in the median, native temporal at 1920x1080 with 100,000 trees an
 * **MetalFX Temporal costs more than our own filter here** (8.5 against 7.1 ms at 1080p in the forest) and is steadier after jumps and on moving things.
   MetalFX Spatial is the fastest and keeps the least detail. The own filter stays the default.
 * Starting: 0.9 s for the shaders the first time after a change, 0.01 s later, see [metal.md](metal.md).
+
+## Many stiff things
+
+    ./build/oxygen --altitude=8 --weather=Broken --time=10 --crowd=City --crowd-count=1000000 --suite=build/city.json --suite-sizes=1080p --suite-path=Walk --suite-steps=CPU,Levels,Occlusion,All
+
+compares the steps of [drawing by the GPU](gpu-driven.md) in a place made from numbers (`app/crowds.odin`). **These places are synthetic, too.**
+*Rocks*: stones of 9,000 triangles and five coarser levels, 15 cm to 3 m, on open mountains; more of them reach farther. *City*: one house for
+nine crates, blocks of 16 houses with one shape from far away. *Open*: everything can be seen, floating over the land. *Dynamic*: a tenth of the
+stones fly, and 64 come and go in every frame.
+
+1920x1080, native with the temporal filter, High, path *Walk*, 300 frames. Frame: median and 95th percentile in ms. What is drawn is counted at the
+end of the path. Every series but *Open* was run twice; medians differ by at most 9 %. The first run of *Open* was disturbed by another program
+and is not used, so that place stands on one run. The first run is shown; the CPU took 2.16 ms in the city of a million in it and 0.41 in the second.
+*Rocks* with 100,000 was measured shortly before hidden things were made automatic; what is shown of it did not change with that.
+
+| Place | Way | FPS | 1% low | Frame | CPU ms | Draws | Things drawn | Triangles | Memory (MB) |
+|-------|-----|-----|--------|-------|--------|-------|--------------|-----------|-------------|
+| Rocks, 10,000 | one by one, no levels | 52 | 44 | 18.0 / 22.3 | 0.55 | 19 | - | - | 865 |
+| Rocks, 10,000 | list from the CPU | 96 | 85 | 10.4 / 11.2 | 0.59 | 115 | 2,820 | 2,663,566 | 871 |
+| Rocks, 10,000 | GPU, beside the picture | 55 | 40 | 17.2 / 23.1 | 0.29 | 115 | 2,453 | 22,146,490 | 871 |
+| Rocks, 10,000 | + levels of detail | 96 | 83 | 10.4 / 11.1 | 0.26 | 115 | 2,820 | 2,663,566 | 871 |
+| Rocks, 10,000 | + always hidden things | 87 | 37 | 10.8 / 17.2 | 0.29 | 187 | 2,797 | 2,657,032 | 876 |
+| Rocks, 10,000 | everything, as it decides itself | 94 | 82 | 10.6 / 11.3 | 0.41 | 115 | 2,820 | 2,663,566 | 876 |
+| Rocks, 100,000 | list from the CPU | 88 | 67 | 11.1 / 13.9 | 4.56 | 115 | 17,019 | 7,399,998 | 890 |
+| Rocks, 100,000 | + levels of detail | 87 | 67 | 11.0 / 14.1 | 0.22 | 115 | 17,019 | 7,399,998 | 890 |
+| Rocks, 100,000 | + always hidden things | 85 | 66 | 11.4 / 13.7 | 0.24 | 187 | 16,591 | 7,288,502 | 895 |
+| Rocks, 500,000 | list from the CPU | 72 | 44 | 16.2 / 17.2 | 16.16 | 115 | 44,921 | 14,023,794 | 969 |
+| Rocks, 500,000 | everything, as it decides itself | 77 | 58 | 12.5 / 16.7 | 0.22 | 146 | 41,791 | 13,340,738 | 974 |
+| Rocks, 1,000,000 | list from the CPU | 38 | 23 | 31.9 / 33.9 | 31.90 | 115 | 66,689 | 18,568,614 | 1069 |
+| Rocks, 1,000,000 | everything, as it decides itself | 70 | 45 | 14.0 / 20.5 | 0.35 | 146 | 61,506 | 17,474,932 | 1076 |
+| City, 100,000 | list from the CPU | 133 | 94 | 7.5 / 9.2 | 4.25 | 1207 | 52,933 | 1,230,852 | 906 |
+| City, 100,000 | + levels of detail | 128 | 110 | 7.8 / 8.8 | 0.30 | 1207 | 52,933 | 1,230,852 | 907 |
+| City, 100,000 | + always hidden things | 125 | 106 | 8.0 / 9.0 | 0.41 | 2007 | 6 | 89,856 | 910 |
+| City, 100,000 | everything, as it decides itself | 129 | 109 | 7.7 / 8.8 | 0.41 | 2007 | 6 | 89,856 | 913 |
+| City, 1,000,000 | list from the CPU | 35 | 22 | 34.4 / 37.1 | 34.40 | 1207 | 179,182 | 2,671,200 | 1161 |
+| City, 1,000,000 | + levels of detail | 106 | 80 | 9.2 / 11.3 | 0.31 | 1207 | 179,182 | 2,671,200 | 1173 |
+| City, 1,000,000 | + always hidden things | 125 | 98 | 8.1 / 9.5 | 0.41 | 2007 | 7 | 89,964 | 1165 |
+| City, 1,000,000 | everything, as it decides itself | 127 | 90 | 7.9 / 9.8 | 2.16 | 2007 | 7 | 89,964 | 1182 |
+| Open, 100,000 | list from the CPU | 75 | 44 | 12.5 / 20.0 | 4.74 | 115 | 30,042 | 14,450,458 | 897 |
+| Open, 100,000 | + levels of detail | 74 | 47 | 12.3 / 19.8 | 0.22 | 115 | 30,042 | 14,450,458 | 897 |
+| Open, 100,000 | + always hidden things | 72 | 47 | 13.5 / 19.7 | 0.25 | 187 | 29,938 | 14,425,758 | 902 |
+| Open, 100,000 | everything, as it decides itself | 74 | 47 | 12.6 / 19.7 | 0.23 | 115 | 30,042 | 14,450,458 | 902 |
+| Dynamic, 100,000 | list from the CPU | 78 | 60 | 12.1 / 16.0 | 6.02 | 155 | 17,091 | 7,609,502 | 937 |
+| Dynamic, 100,000 | everything, as it decides itself | 76 | 59 | 12.6 / 16.4 | 1.33 | 155 | 17,091 | 7,609,502 | 942 |
+
+* **What the GPU does instead of the CPU** is worth 4 ms of the CPU at 100,000 and 31 to 34 ms at 1,000,000, where the CPU is the limit. At 100,000 the
+  GPU is the limit either way, and the frame rate is the same within 3 %.
+* **Levels of detail** are most of the gain for detailed things: 10,000 stones go from 18 to 10.4 ms.
+* **Leaving out hidden things** gains 1.2 ms in the city of a million, nothing worth having at 100,000, and costs 0.4 to 1.2 ms where little is
+  hidden. That is why it decides by itself.
+* **Moving things** cost the CPU: 10,000 that fly take 1.3 ms, above the goal of 1 ms.
+* **60 frames per second** hold in the median in every place with the last way, up to a million. The slowest hundredth falls below in *Rocks* from 500,000 on, *Open* and *Dynamic*.
+
+Five million stones ran at 59 FPS (32 for the slowest hundredth), 15.6 ms in the median, 1.9 GB on the GPU; one run. The CPU needed 149 ms for its list.
+
+Memory of the GPU for each member with all lists and bits: 812 to 974 bytes at 10,000, where lists have a smallest size, 266 to 282 at 100,000, about 207
+at 1,000,000 (*Rocks*) and 300 (*City*).
+
+Other sizes, 100,000 stones, one run:
+
+| Output | Mode | FPS | 1% low | Frame |
+|--------|------|-----|--------|-------|
+| 720p | native, temporal | 156 | 106 | 6.1 / 8.3 |
+| 720p | own temporal upscaling | 208 | 128 | 4.5 / 7.2 |
+| 720p | MetalFX Temporal | 160 | 113 | 6.0 / 8.2 |
+| 1440p | native, temporal | 55 | 46 | 17.7 / 21.1 |
+| 1440p | own temporal upscaling | 83 | 61 | 11.4 / 15.4 |
+| 1440p | MetalFX Temporal | 61 | 49 | 16.1 / 19.7 |
+| 4K | native, temporal | 27 | 25 | 36.5 / 39.2 |
+| 4K | own temporal upscaling | 45 | 36 | 21.8 / 26.2 |
+| 4K | MetalFX Temporal | 32 | 27 | 31.0 / 35.9 |
+
+Triangles cost less than one would think: with an allowed error of 0.5, 1, 2 and 4 pixels, 100,000 stones draw 14.8, 7.4, 4.5 and 3.5 million of them and take
+13.4, 11.0, 10.7 and 10.5 ms. Without any stones it is 9.9 ms.
+
+### Dense grass
+
+Plants had their own way over the GPU before and were not moved. 107,310 trees at 1080p, native with the temporal filter, one run each:
+
+| Tufts standing | Plants drawn | Their triangles | FPS | 1% low | Frame | Memory (MB) |
+|------|------|------|------|------|------|------|
+| 1,097,106 | 192,122 | 920,004 | 71 | 54 | 13.5 / 17.1 | 1060 |
+| 5,481,404 | 910,681 | 2,359,836 | 43 | 34 | 23.0 / 27.4 | 1252 |
+
+Five million tufts miss 60 FPS on this machine natively.

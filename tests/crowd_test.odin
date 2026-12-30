@@ -373,6 +373,38 @@ a_group_is_never_missing :: proc(t: ^testing.T) {
 }
 
 @(test)
+groups_keep_their_shadows :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	c := render.make_crowd()
+	defer render.destroy_crowd(&c)
+	box := crowd_box(&c)
+	s: Stage
+	if !testing.expect(t, stage_start(&s, crowd_settings(&c), 320, 180, .Clear)) do return
+	defer stage_end(&s)
+	stage_look(&s, 0, -80)
+	stage_settle(&s)
+	stage_draw(&s, 4, 0)
+	open := stage_picture(&s)
+	defer delete(open)
+	// Two halves of a roof above and behind the camera, and one for both that was told to cast nothing.
+	middle := s.camera.position + s.r.sun.direction * 14
+	group := render.add_crowd_group(&c, middle, 14, 0.1)
+	for way in ([2]f64{-1, 1}) do render.add_member(&c, {shape = box, place = middle + {0, 0, 3 * way}, turn = 1, stretch = {12, 12, 6}, color = 0.5, roughness = 1, group = group})
+	render.add_member(&c, {shape = box, place = middle, turn = 1, stretch = 12, color = 0.5, roughness = 1, group = group, flags = {.Stands_For_All, .No_Shadow}})
+	first := 0.0
+	for error, i in ([3]f64{0.01, 3, 1000}) {
+		s.r.crowd_look.error = error
+		c.version += 1 // draws the kept maps again
+		stage_draw(&s, 30, 0)
+		dark := stage_picture(&s)
+		defer delete(dark)
+		if i == 0 do first = brightness(dark)
+		testing.expectf(t, brightness(dark) < brightness(open) * 0.7 && abs(brightness(dark) - first) < 0.01, "error %v: %.3f in the open, %.3f with the halves, %.3f now", error, brightness(open), first, brightness(dark))
+	}
+}
+
+@(test)
 a_moving_crowd_leaves_no_trail :: proc(t: ^testing.T) {
 	context.allocator = runtime.default_allocator()
 	if !testing.expect(t, start_gpu()) do return

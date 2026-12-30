@@ -65,6 +65,7 @@ so the same moment always has the same weather. It can also be chosen; it then c
     ./build/oxygen --aa=SMAA                   # smooth edges without a history; FXAA is simpler
     ./build/oxygen --altitude=3 --mirrors=3 --probes=4   # mirrors, a pond, and probes for reflections
     ./build/oxygen --forest=50000 --grass=1000000   # a made-up forest for load tests, see docs/measuring.md
+    ./build/oxygen --altitude=8 --crowd=City --crowd-count=1000000   # a million stiff things, see docs/gpu-driven.md
 
 F6 has the picture: tone curve, grading, local exposure, lens, depth of field and motion blur, with undo
 and a switch to compare. All effects are off until a number asks for them.
@@ -72,6 +73,8 @@ The window starts with the settings it was left with, kept in `captures/`; `--fr
 [docs/panel-checklist.md](docs/panel-checklist.md) lists what to look at by hand.
 [docs/image-formation.md](docs/image-formation.md) explains the way from light to picture,
 [docs/image-status.md](docs/image-status.md) says what is done, tested and measured.
+[docs/gpu-driven.md](docs/gpu-driven.md) explains how the GPU finds out what to draw, and
+[GPU_RENDERING_STATUS.md](GPU_RENDERING_STATUS.md) how far that is.
 
 F5 has everything else: amounts, wind, clouds, wet and snow by hand, and a button for lightning.
 `--show=Weather_Map`, `Clouds`, `Fog`, `Probes`, `Relief` and `Bounced` look inside; `--no-weather` and
