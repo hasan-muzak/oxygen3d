@@ -6,7 +6,7 @@ that somebody or something checked:
 **Implemented**: in the engine, not a sketch. **Compiled**: engine and shaders build. **Tested**: an automated test runs it and fails when it
 breaks. **Seen**: pictures of it were looked at. **Measured**: timed on the GPU. All on one Apple M4 with Metal; nothing was tried elsewhere.
 
-**No time on the GPU has been measured for materials yet.** The benchmarks wait until the GPU is free of other measurements.
+Times are in [docs/materials.md](docs/materials.md#what-it-costs): whole scenes with and without materials, not single materials.
 
 | Part | State | Remarks |
 |---|---|---|
@@ -35,7 +35,8 @@ breaks. **Seen**: pictures of it were looked at. **Measured**: timed on the GPU.
 | Debug views of metal, model, special, own light, wrong numbers | Compiled | |
 | Metal API validation | Clean | For the tests of materials, crowds, models and the editor |
 | Metal Shader Validation | Clean | Materials, glass, crowds, models and editor |
-| Benchmarks A to F at 1080p, 1440p and 4K | Blocked | Needs a free GPU |
+| Benchmarks at 1080p, 1440p and 4K | Measured | Two rounds, at most 5 % apart. Not large terrain, which does not use materials; not at 67 % with upscaling |
+| Lighting only the tiles with special surfaces | Not started | One such surface makes the light of the whole picture 1.1 ms dearer at 1080p, 4.1 at 4K |
 | Comparison with stored pictures | Not started | |
 
 ## Not there

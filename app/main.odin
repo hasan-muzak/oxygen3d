@@ -76,6 +76,7 @@ Options :: struct {
 	things:        int    `usage:"Put this many things in front of the camera that move, bend and wave."`,
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
+	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
 	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
 	sweep:         bool   `usage:"With --cook-materials, remove cached shaders that no material uses."`,
 	mirrors:       int    `usage:"Put this many mirrors in front of the camera, the first of them lying like a pond."`,
@@ -932,6 +933,10 @@ main :: proc() {
 		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain); problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
+		}
+		if o.bare {
+			for &b in scenes.things.bodies do b.material = 0
+			clear(&scenes.things.decals)
 		}
 		settings.things, settings.materials = &scenes.things, &scenes.materials
 	}
