@@ -751,7 +751,7 @@ right_side :: proc(o: ^Overlay, e: ^Material_Editor, m: ^render.Materials, r: ^r
 		line(ui, WHITE, "waiting", fmt.tprint(material.busy(&m.compiler)))
 		line(ui, WHITE, "shaders in use", fmt.tprint(len(m.pipes)))
 		line(ui, WHITE, "registers", fmt.tprintf("%d of %d", m.registers, render.MAX_REGISTERS))
-		line(ui, WHITE, "pictures", fmt.tprintf("%d in %d layers", len(m.pictures), m.layers))
+		line(ui, WHITE, "pictures", m.whole ? fmt.tprintf("%d in %d layers", len(m.pictures), m.layers) : fmt.tprintf("%d in pages", len(m.pages.pictures)))
 		for k in gpu.memory() do if strings.has_prefix(k.label, "material") && k.count > 0 do line(ui, WHITE, k.label, bytes_text(f64(k.bytes)))
 		// Measured, but for a whole pass: the GPU does not say which material took how long.
 		for row in o.rows do if row.key.source == .GPU && (row.key.name == "scene" || row.key.name == "special surfaces" || row.key.name == "glass") {

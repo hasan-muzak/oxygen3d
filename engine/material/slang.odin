@@ -20,6 +20,7 @@ Pass :: enum u8 {
 	Glass,   // over the finished light; only for the model of that name
 	Preview, // lit in one go, for the editor
 	Decal,   // over what is in the G-buffer already; only for the model of that name
+	Wish,    // draws nothing: notes which pages of pictures are seen; see engine/render/textures.odin
 	// The same for the members of a crowd, whose places are on the GPU. Those that fade change from one level of detail
 	// to another.
 	Crowd_Solid,
@@ -28,6 +29,7 @@ Pass :: enum u8 {
 	Crowd_Moving_Fading,
 	Crowd_Side,
 	Crowd_Shadow,
+	Crowd_Wish,
 }
 
 // What a pass is for something single, and what a crowd adds to it.
@@ -39,6 +41,7 @@ plain_pass :: proc(pass: Pass) -> (plain: Pass, crowd, fading: bool) {
 	case .Crowd_Moving_Fading: return .Moving, true, true
 	case .Crowd_Side:          return .Side, true, false
 	case .Crowd_Shadow:        return .Shadow, true, false
+	case .Crowd_Wish:          return .Wish, true, false
 	}
 	return pass, false, false
 }
@@ -383,11 +386,17 @@ expression :: proc(b: ^Builder, w: ^Writer, v: Value) -> string {
 }
 
 // Whether a pass needs a shader of the material. Shadows of a whole and stiff one do not.
+has_pictures :: proc(c: ^Compiled) -> bool {
+	for p in c.parameters do if p.kind != .Number && p.kind != .Shared do return true
+	return false
+}
+
 needs_shader :: proc(c: ^Compiled, for_pass: Pass) -> bool {
 	pass, _, _ := plain_pass(for_pass)
 	if c.model == .Glass do return pass == .Glass || pass == .Preview
 	if c.model == .Decal do return pass == .Decal || pass == .Preview
 	if pass == .Glass || pass == .Decal do return false
+	if pass == .Wish do return has_pictures(c)
 	return pass != .Shadow || c.masked || c.moves
 }
 
@@ -401,8 +410,8 @@ shader_text :: proc(c: ^Compiled, level: Level, for_pass: Pass) -> (text: string
 	special := c.special && (pass == .Solid || pass == .Moving)
 	fmt.sbprintf(&b, "// Made by engine/material; do not edit.\n#define MATERIAL 1\n#define MASKED %d\n#define BENDS %d\n#define MODEL %d\n#define THIN %d\n#define SPECIAL %d\n",
 		int(c.masked), int(c.moves), int(c.model), int(c.thin), int(special))
-	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n#define GLASS %d\n#define DECAL %d\n",
-		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview), int(pass == .Glass), int(pass == .Decal))
+	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n#define GLASS %d\n#define DECAL %d\n#define WISH %d\n",
+		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview), int(pass == .Glass), int(pass == .Decal), int(pass == .Wish))
 	fmt.sbprintf(&b, "#define CROWD %d\n#define FADE %d\n", int(crowd), int(fading))
 	fmt.sbprintf(&b, "static const float CUTOFF = %s;\n", number_text(c.cutoff))
 	// First the one that declares what is bound, since the order of that counts.

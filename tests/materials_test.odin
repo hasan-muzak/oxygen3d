@@ -71,7 +71,7 @@ settle :: proc(t: ^testing.T, b: ^Bench) {
 @(private = "file")
 expect_fine :: proc(t: ^testing.T, m: ^render.Materials) {
 	for g in m.groups do testing.expectf(t, g.problem == "", "%s: %s", m.set.materials[g.master].name, g.problem)
-	for p in m.pictures do testing.expectf(t, p.problem == "", "%s", p.problem)
+	for problem in render.picture_problems(m) do testing.expectf(t, false, "%s", problem)
 }
 
 // What the G-buffer holds in the middle of a ball: albedo and roughness.
@@ -288,7 +288,7 @@ missing_pictures_are_grey :: proc(t: ^testing.T) {
 	defer bench_end(&b)
 	b.materials.watching = true
 	let_files_be_seen(t, &b)
-	testing.expect(t, len(b.materials.pictures) == 1 && b.materials.pictures[0].problem != "")
+	testing.expect_value(t, len(render.picture_problems(&b.materials)), 1)
 	color, _ := seen(&b, 0, 1)
 	testing.expectf(t, color.r > 0.05 && abs(color.r - color.g) < 0.02 && abs(color.r - color.b) < 0.02, "grey: %v", color)
 
@@ -297,7 +297,7 @@ missing_pictures_are_grey :: proc(t: ^testing.T) {
 	for &p in pixels do p = {188, 0, 0} // half of the light, as sRGB has it
 	testing.expect(t, stbi.write_png(fmt.ctprintf("%s", picture), 64, 64, 3, raw_data(pixels), 64 * 3) != 0)
 	let_files_be_seen(t, &b)
-	testing.expectf(t, b.materials.pictures[0].problem == "", "there, and still: %s", b.materials.pictures[0].problem)
+	for problem in render.picture_problems(&b.materials) do testing.expectf(t, false, "there, and still: %s", problem)
 	color, _ = seen(&b, 0, 1)
 	testing.expectf(t, abs(color.r - 0.503) < 0.02 && color.g < 0.01, "red: %v", color)
 }
@@ -502,6 +502,8 @@ stretched_members_keep_their_material :: proc(t: ^testing.T) {
 		append(&b.things.bodies, body)
 		members[i] = render.add_member(&b.crowd, {shape = shape, place = away, turn = body.turn, stretch = s, color = body.color, roughness = body.roughness, material = number, flags = {.Moves}})
 	}
+	// The ground behind them has to be there as well. With shaders from the cache nothing else would wait for it.
+	stage_settle(&b.stage)
 	pictures: [2][2][]byte
 	defer for p in pictures do for q in p do delete(q)
 	for &p, round in pictures {

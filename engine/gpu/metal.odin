@@ -59,6 +59,7 @@ ctx: struct {
 	library_name: string,
 	compute:    ^MTL.ComputeCommandEncoder,
 	render:     ^MTL.RenderCommandEncoder,
+	copies:     ^MTL.BlitCommandEncoder,
 }
 
 // `layer` is a CAMetalLayer, or nil to run without a window.
@@ -139,6 +140,9 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .RGBA16F: return .RGBA16Float
 	case .D32F:    return .Depth32Float
 	case .BC3:     return .BC3_RGBA
+	case .BC4:     return .BC4_RUnorm
+	case .BC5:     return .BC5_RGUnorm
+	case .BC7:     return .BC7_RGBAUnorm
 	}
 	return .Invalid
 }
@@ -148,9 +152,12 @@ ns_string :: proc(s: string) -> ^NS.String {
 	return NS.String.alloc()->initWithOdinString(s)
 }
 
-create_buffer :: proc(label: string, size: int, cpu_visible: bool) -> Buffer {
+// What passes write into an `unordered` buffer does not make them wait for each other. For notes to the CPU, that no pass
+// reads.
+create_buffer :: proc(label: string, size: int, cpu_visible: bool, unordered := false) -> Buffer {
 	options: MTL.ResourceOptions
 	if !cpu_visible do options = {.StorageModePrivate}
+	if unordered do options += {.HazardTrackingModeUntracked}
 	b := ctx.device->newBufferWithLength(NS.UInteger(size), options)
 	fmt.assertf(b != nil, "gpu: could not allocate buffer '%s' (%d bytes)", label, size)
 	name := ns_string(label)
@@ -180,7 +187,7 @@ create_texture :: proc(desc: Texture_Desc) -> Texture {
 		levels := 1
 		for size := max(desc.width, desc.height); size > 1; size /= 2 do levels += 1
 		d->setMipmapLevelCount(NS.UInteger(levels))
-	}
+	} else if desc.levels > 1 do d->setMipmapLevelCount(NS.UInteger(desc.levels))
 	usage: MTL.TextureUsage
 	if .Sampled in desc.usage do usage += {.ShaderRead}
 	if .Storage in desc.usage do usage += {.ShaderWrite}
@@ -361,6 +368,17 @@ create_tiling_sampler :: proc() -> Sampler {
 	d->setMaxAnisotropy(4)
 	d->setSAddressMode(.Repeat)
 	d->setTAddressMode(.Repeat)
+	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
+}
+
+// Like the one before, but stops at the edge.
+create_page_sampler :: proc() -> Sampler {
+	d := MTL.SamplerDescriptor.alloc()->init()
+	defer d->release()
+	d->setMinFilter(.Linear)
+	d->setMagFilter(.Linear)
+	d->setMipFilter(.Linear)
+	d->setMaxAnisotropy(4)
 	return {native = ctx.device->newSamplerStateWithDescriptor(d)}
 }
 
@@ -860,6 +878,28 @@ copy_buffer :: proc(from, to: Buffer, bytes: int) {
 	e := frame().cmd->blitCommandEncoder()
 	e->copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size((^MTL.Buffer)(from.native), 0, (^MTL.Buffer)(to.native), 0, NS.UInteger(bytes))
 	e->endEncoding()
+}
+
+// Copies from buffers, many in one go, in the frame that is being recorded. Draws before them still see the old content,
+// draws after them the new.
+begin_copies :: proc() { ctx.copies = frame().cmd->blitCommandEncoder() }
+
+end_copies :: proc() {
+	ctx.copies->endEncoding()
+	ctx.copies = nil
+}
+
+copy_range :: proc(from: Buffer_Slice, to: Buffer, offset, bytes: int) {
+	ctx.copies->copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size((^MTL.Buffer)(from.buffer.native), NS.UInteger(from.offset), (^MTL.Buffer)(to.native), NS.UInteger(offset), NS.UInteger(bytes))
+}
+
+// Fills a square of a compressed texture. Its place and size are multiples of 4 pixels.
+copy_blocks :: proc(from: Buffer_Slice, to: Texture, place: [2]int, side, layer, level: int) {
+	row := side / 4 * (to.desc.format == .BC4 ? 8 : 16)
+	size := MTL.Size{NS.UInteger(side), NS.UInteger(side), 1}
+	origin := MTL.Origin{NS.UInteger(place.x), NS.UInteger(place.y), 0}
+	ctx.copies->copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin((^MTL.Buffer)(from.buffer.native), NS.UInteger(from.offset),
+		NS.UInteger(row), NS.UInteger(row * side / 4), size, (^MTL.Texture)(to.native), NS.UInteger(layer), NS.UInteger(level), origin)
 }
 
 generate_mips :: proc(textures: ..Texture) {

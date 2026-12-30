@@ -39,6 +39,7 @@ Options :: struct {
 	trace:         string `usage:"Save a Perfetto trace of the --bench frames here."`,
 	capture:       string `usage:"With --bench or --shot, record one finished frame here as .gputrace for Xcode. Needs MTL_CAPTURE_ENABLED=1."`,
 	profiler:      bool   `usage:"Show the profiler."`,
+	jump:          f64    `usage:"Leap forward by so many metres after every 60 frames of --bench."`,
 	fly:           f64    `usage:"Move forward at this speed (m/s, at 60 FPS steps) during --bench."`,
 	view:          string `usage:"Start view: ground, high or orbit."`,
 	altitude:      f64    `usage:"Height above the ground in metres; overrides the view."`,
@@ -84,6 +85,11 @@ Options :: struct {
 	scene:         Material_Scene `usage:"A place to look at materials: Gallery, Cliff, Vegetation, Wet or Stress."`,
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
 	no_soil:       bool   `usage:"With --scene in a --landscape, let bodies end at the ground in a hard line, to compare."`,
+	whole_textures: bool  `usage:"With --scene, keep the pictures of materials in memory with all their pixels instead of only the pages that are seen."`,
+	page_layers:   int    `usage:"With --scene, room for so many times 256 pages of folders of pictures, 20.6 MB each (default 4)."`,
+	page_copies:   int    `usage:"With --scene, pages copied to the GPU in a frame at most (default 48)."`,
+	page_cells:    int    `usage:"With --scene, pages that can be on their way at once, 70 KB each (default 192)."`,
+	picture_folders: string `usage:"With --scene Pictures, a folder of folders, each with color, normal, arm and height as .jpg or .png."`,
 	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
 	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
 	sweep:         bool   `usage:"With --cook-materials, remove cached shaders that no material uses."`,
@@ -440,7 +446,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	}
 	if m := r.settings.materials; m != nil {
 		for g in m.groups do if g.problem != "" do fmt.eprintfln("%s: %s", m.set.materials[g.master].name, g.problem)
-		for p in m.pictures do if p.problem != "" do fmt.eprintln(p.problem)
+		for problem in render.picture_problems(m) do fmt.eprintln(problem)
 	}
 	r.debug = show
 	if show != .None do for _ in 0 ..< 40 {
@@ -479,6 +485,9 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 	panel.visible, panel.outdoors.visible, panel.picture.visible = o.profiler, o.settings, o.show_picture
 	panel.editor.visible = o.show_materials
 	panel.land.shown, panel.land.visible = land, o.show_landscape
+	record: Texture_Record
+	paged := o.bench > 0 && r.settings.materials != nil && !r.settings.materials.whole
+	if paged do texture_record(&record, r.settings.materials, begin = true)
 	for i in 0 ..< max(o.bench, o.frames, o.profiler || o.settings || o.show_picture || o.show_materials || o.show_landscape ? 60 : 0) + gpu.FRAMES_IN_FLIGHT {
 		gpu.autorelease_scope()
 		profile.begin_frame()
@@ -486,6 +495,10 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		if o.fly != 0 {
 			radius := linalg.length(camera.position)
 			camera.position = linalg.normalize(camera.position + camera.heading * (o.fly / 60)) * radius
+			view = camera_basis(&camera)
+		}
+		if o.jump != 0 && i % 60 == 59 {
+			camera.position = linalg.normalize(camera.position + camera.heading * o.jump) * linalg.length(camera.position)
 			view = camera_basis(&camera)
 		}
 		environment.advance(&r.env.clock, 1.0 / 60)
@@ -497,6 +510,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		render.render(r, view, target)
 		overlay.draw(panel, r, target, {})
 		gpu.end_frame()
+		if paged do texture_record(&record, r.settings.materials)
 		if i < o.frames && o.shot != "" {
 			gpu.wait_idle()
 			base, end := o.shot, ""
@@ -513,6 +527,7 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers, crowds: ^
 		fmt.printfln("%d pipelines: %.2f s to read the shaders, %.2f s to finish them for this GPU", cost.pipelines, cost.reading, cost.finishing)
 		report := profile.make_report()
 		profile.print_report(report)
+		if paged && len(r.settings.materials.pages.pictures) > 0 do texture_report(&record, r.settings.materials)
 		total := 0
 		for m in gpu.memory() {
 			total += m.bytes
@@ -999,7 +1014,11 @@ main :: proc() {
 	}
 	scenes: Scenes
 	if o.scene != .None {
-		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain); problem != "" {
+		pages := render.DEFAULT_TEXTURES
+		if o.page_layers > 0 do pages.folder_layers = o.page_layers
+		if o.page_copies > 0 do pages.per_frame = o.page_copies
+		if o.page_cells > 0 do pages.cells = o.page_cells
+		if problem := scenes_start(&scenes, o.scene, o.only, &first, &start, settings.terrain, o.whole_textures, o.picture_folders, pages); problem != "" {
 			fmt.eprintln(problem)
 			os.exit(1)
 		}

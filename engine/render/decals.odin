@@ -88,10 +88,13 @@ decals_draw :: proc(r: ^Renderer, planes: [5][3]f64, frame: gpu.Buffer_Slice, ca
 		slice := bodies
 		slice.offset += first * size_of(Body_Constants)
 		pipe := &mats.pipes[mats.groups[s.shader - 1].shown.keys[s.level][.Decal]]
+		buffers: [dynamic; 12]gpu.Buffer_Slice
+		append(&buffers, frame, slice)
+		bind_materials(mats, &buffers)
 		gpu.draw(pipe.pipeline, {
-			buffers  = {frame, slice, {buffer = mats.buffers[mats.now]}, mats.world},
-			textures = {mats.textures, r.depth},
-			samplers = {r.tiling},
+			buffers  = buffers[:],
+			textures = material_textures(mats, r.depth),
+			samplers = {material_sampler(mats, r)},
 		}, 36, count)
 		first += count
 	}

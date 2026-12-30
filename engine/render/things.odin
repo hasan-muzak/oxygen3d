@@ -451,10 +451,14 @@ things_draw_glass :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 		bodies := d.glass.bodies
 		bodies.offset += run.first * size_of(Body_Constants)
 		pipe := &mats.pipes[mats.groups[run.shader - 1].shown.keys[run.level][.Glass]]
+		buffers: [dynamic; 16]gpu.Buffer_Slice
+		append(&buffers, frame, gpu.Buffer_Slice{buffer = m.vertices[m.now]}, d.glass.bones, bodies)
+		bind_materials(mats, &buffers)
+		append(&buffers, gpu.Buffer_Slice{buffer = r.exposure.state})
 		gpu.draw_indexed_u32(pipe.pipeline, {
-			buffers  = {frame, {buffer = m.vertices[m.now]}, d.glass.bones, bodies, {buffer = mats.buffers[mats.now]}, mats.world, {buffer = r.exposure.state}},
-			textures = {mats.textures, d.behind, r.sky_light.mirror},
-			samplers = {r.tiling, r.sampler},
+			buffers  = buffers[:],
+			textures = material_textures(mats, d.behind, r.sky_light.mirror),
+			samplers = {material_sampler(mats, r), r.sampler},
 		}, m.indices, m.count, run.count)
 	}
 	gpu.end_render()
@@ -475,10 +479,17 @@ has_special :: proc(r: ^Renderer) -> bool {
 things_draw :: proc(r: ^Renderer, list: ^Thing_List, pass: material.Pass, p: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, view: gpu.Buffer_Slice, special := false) {
 	t, mats := r.settings.things, r.settings.materials
 	moving := pass == .Moving
+	pictures := mats != nil ? material_textures(mats) : nil
 	for run in list.runs {
 		if (pass == .Solid || pass == .Moving) && is_special(mats, run.shader) != special do continue
+		level := run.level
+		if pass == .Wish {
+			if run.shader == 0 do continue
+			shader: int
+			if shader, level = group_shader(mats, run.shader - 1, run.level == .Far, .Wish); shader == 0 do continue
+		}
 		m := &t.meshes[run.mesh]
-		buffers: [dynamic; 8]gpu.Buffer_Slice
+		buffers: [dynamic; 16]gpu.Buffer_Slice
 		append(&buffers, frame)
 		if view.buffer.native != nil do append(&buffers, view)
 		append(&buffers, gpu.Buffer_Slice{buffer = m.vertices[m.now]})
@@ -491,9 +502,9 @@ things_draw :: proc(r: ^Renderer, list: ^Thing_List, pass: material.Pass, p: gpu
 			continue
 		}
 		v := mats.groups[run.shader - 1].shown
-		pipe := &mats.pipes[v.keys[run.level][pass]]
-		append(&buffers, gpu.Buffer_Slice{buffer = mats.buffers[mats.now]}, mats.world)
-		gpu.draw_indexed_u32(pipe.pipeline, {buffers = buffers[:], textures = {mats.textures}, samplers = {r.tiling}}, m.indices, m.count, run.count)
+		pipe := &mats.pipes[v.keys[level][pass]]
+		bind_materials(mats, &buffers)
+		gpu.draw_indexed_u32(pipe.pipeline, {buffers = buffers[:], textures = pictures, samplers = {material_sampler(mats, r)}}, m.indices, m.count, run.count)
 	}
 }
 

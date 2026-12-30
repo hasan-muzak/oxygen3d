@@ -7,6 +7,10 @@
 //   SPECIAL  writes two more targets
 //   PREVIEW  lit in one go, for the editor              GLASS    over the finished light
 //   DECAL    a box that changes what is in the G-buffer inside it
+//   WISH     draws nothing, only notes which pages of pictures it would read
+#ifndef WHOLE_PICTURES
+#define WHOLE_PICTURES 0  // pictures lie in memory with all their pixels, instead of in pages
+#endif
 #ifndef MATERIAL
 #define MATERIAL 0
 #define MODEL 0
@@ -17,6 +21,7 @@
 #define PREVIEW 0
 #define GLASS 0
 #define DECAL 0
+#define WISH 0
 #endif
 #if PREVIEW || SPECIAL || GLASS
 #define MODELS 1
@@ -68,8 +73,25 @@ struct Material_World {
 StructuredBuffer<float4>       numbers;  // parameters of all materials; the first registers belong to all of them
 ConstantBuffer<Material_World> world;
 static const uint FIRST_REGISTERS = 16384;  // from here on: where the numbers of each material begin. MAX_REGISTERS in materials.odin
+#if WHOLE_PICTURES
 Texture2DArray<float4>         pictures;
 SamplerState                   tiling;
+#else
+// Must match Sheet in engine/render/textures.odin.
+struct Sheet {
+    uint shape;      // binary logarithms of width and height, 5 bits each, then the number of grids; highest bit: is there
+    uint mean[3];
+    uint first[12];  // page of each grid, then the one with the small mips. In the first sheet: frame, mips to be off by
+};
+StructuredBuffer<Sheet>          sheets;
+StructuredBuffer<uint>           page_table;
+RWStructuredBuffer<Atomic<uint>> page_wishes;
+Texture2DArray<float4>           page_colors;
+Texture2DArray<float2>           page_slopes;
+Texture2DArray<float2>           page_rest;
+SamplerState                     page_sampler;
+#include "pages.slang"
+#endif
 #if GLASS
 Texture2D<float4>              behind;    // the lit picture without glass, with smaller copies
 Texture2DArray<float4>         sky;       // see sky_in_mirror
@@ -191,6 +213,9 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     o.position = mul(view.view_proj, float4(world, 1));
 #else
     o.position = mul(frame.view_proj, float4(world, 1));
+#if WISH
+    o.position.xy += float2(asfloat(sheets[0].first[2]), asfloat(sheets[0].first[3])) * o.position.w;
+#endif
 #if SIDE
     o.clip = dot(frame.clip.xyz, world) + frame.clip.w;
 #endif
@@ -261,6 +286,9 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     o.position = mul(view.view_proj, float4(at, 1));
 #else
     o.position = mul(frame.view_proj, float4(at, 1));
+#if WISH
+    o.position.xy += float2(asfloat(sheets[0].first[2]), asfloat(sheets[0].first[3])) * o.position.w;
+#endif
 #if SIDE
     o.clip = dot(frame.clip.xyz, at) + frame.clip.w;
 #endif
@@ -291,13 +319,20 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 
 #if MATERIAL && !DECAL && (!SHADOW || MASKED)
 Material_In material_pixel(Varyings i, Body b, float3 n) {
+#if !WHOLE_PICTURES
+    pages_seen_from(i.position);
+#endif
     Material_In m = material_point(b, i.world, n, i.rest, safe_normalize(i.rest_normal), i.uv, true);
     m.dx = ddx(i.world); m.dy = ddy(i.world);
     float2 ux = ddx(i.uv), uy = ddy(i.uv);
     float3 y;
     surface_axes(m, ux, uy, m.tangent, y);
 #if !SHADOW
+#if WISH
+    m.screen = i.position.xy * WISH_SCALE / float2(frame.size.xy);
+#else
     m.screen = i.position.xy / float2(frame.size.xy);
+#endif
     m.noise = pixel_noise(i.position.xy, frame.size.z);
     m.sharper = frame.jitter.w;
 #endif
@@ -489,6 +524,9 @@ GBuffer fragment_main(Box_Corner i) {
     float2  steady = float2(select(abs(float2(ddx(away), ddy(away)) - deeper) < 4 * wide + 2 * abs(deeper), float2(1), float2(0)));
     if (z <= 0 || any(abs(q) > 0.5)) discard;
 
+#if !WHOLE_PICTURES
+    pages_seen_from(i.position);
+#endif
     Material_In m = material_point(b, at, n, q, float3(dot(n, x), dot(n, y), dot(n, axis)) * stretch, float2(q.x + 0.5, 0.5 - q.y), true);
     m.dx = away * right + ray * deeper.x;
     m.dy = away * down + ray * deeper.y;
@@ -529,6 +567,22 @@ struct Target {
 #endif
 };
 
+#if WISH
+[shader("fragment")]
+#if !MASKED
+[earlydepthstencil]
+#endif
+void fragment_main(Varyings i) {
+    float3 facing = cross(ddx(i.world), ddy(i.world)), n = normalize(i.normal);
+    if (dot(facing, i.world - frame.eye.xyz) > 0) facing = -facing;
+    if (dot(n, facing) < 0) n = -n;
+    Material_In m = material_pixel(i, body_of(i.body), n);
+#if MASKED
+    if (material_opacity(m) < CUTOFF) discard;
+#endif
+    material_surface(m);
+}
+#else
 [shader("fragment")]
 Target fragment_main(Varyings i) {
 #if FADE
@@ -600,5 +654,6 @@ Target fragment_main(Varyings i) {
 #endif
     return o;
 }
+#endif
 #endif
 #endif
