@@ -1,6 +1,7 @@
 package render
 
 import "../gpu"
+import "../material"
 import "../profile"
 import "core:math/linalg"
 import "core:slice"
@@ -402,7 +403,8 @@ crowd_asks_depth :: proc(r: ^Renderer) -> bool {
 }
 
 @(private)
-crowd_draw :: proc(r: ^Renderer, v: ^Crowd_View, solid, fading: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, view := gpu.Buffer_Slice{}) {
+// `special`: only what goes into the pass for special surfaces, or only the rest.
+crowd_draw :: proc(r: ^Renderer, v: ^Crowd_View, pass: material.Pass, solid, fading: gpu.Render_Pipeline, frame: gpu.Buffer_Slice, view := gpu.Buffer_Slice{}, special := false) {
 	c, d := r.settings.crowd, &r.crowd
 	if len(c.lots) == 0 || len(c.chunks) == 0 do return
 	buffers: [dynamic; 12]gpu.Buffer_Slice
@@ -411,6 +413,11 @@ crowd_draw :: proc(r: ^Renderer, v: ^Crowd_View, solid, fading: gpu.Render_Pipel
 	append(&buffers, whole(c.vertices), d.eye, whole(c.on_gpu.chunks), whole(c.on_gpu.placed), whole(c.on_gpu.before), whole(c.on_gpu.paints))
 	append(&buffers, v.by_cpu ? v.cpu_state : whole(v.state), v.by_cpu ? v.cpu_list : whole(v.list), whole(c.lot_table))
 	arguments := v.by_cpu ? v.cpu_arguments[v.turn] : v.arguments
+	if crowd_has_materials(r) {
+		crowd_draw_materials(r, buffers[:], arguments, pass, solid, fading, special)
+		return
+	}
+	if special do return
 	gpu.draw_indirect(solid, {buffers = buffers[:]}, c.indices, arguments, 0, len(c.lots), size_of(Lot))
 	if fading.native != nil do gpu.draw_indirect(fading, {buffers = buffers[:]}, c.indices, arguments, len(c.lots), len(c.lots), size_of(Lot))
 }
@@ -449,7 +456,7 @@ crowd_draw_late :: proc(r: ^Renderer, planes: [5][3]f64, frame: gpu.Buffer_Slice
 	crowd_choose(r, d.late, look, r.settings.crowd.eye, "crowd look again", frame, 1)
 	d.seen_last = (d.seen_last + 1) % len(d.seen)
 	gpu.begin_render("scene again", r.lighting.colors, r.depth, load = .Keep, more_colors = targets, keep_depth = true)
-	crowd_draw(r, d.late, d.solid, d.fading, frame)
+	crowd_draw(r, d.late, r.temporal.moving ? .Crowd_Moving : .Crowd_Solid, d.solid, d.fading, frame)
 	gpu.end_render()
 }
 

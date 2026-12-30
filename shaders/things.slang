@@ -8,6 +8,8 @@
 //   PREVIEW  lit in one go, for the editor              GLASS    over the finished light
 #ifndef MATERIAL
 #define MATERIAL 0
+#define MODEL 0
+#define THIN 0
 #define MASKED 0
 #define BENDS 0
 #define SPECIAL 0
@@ -41,23 +43,13 @@ StructuredBuffer<Placed>       before;
 StructuredBuffer<Paint>        paints;
 StructuredBuffer<uint>         state;
 StructuredBuffer<uint2>        list;
-StructuredBuffer<Lot>          lot;
-
-// What a fragment needs to know about the thing it belongs to.
-Body body_of(uint place) {
-    Paint  p = paints[place];
-    Body   b = {};
-    b.color = float4(f16tof32(p.color.x), f16tof32(p.color.x >> 16), f16tof32(p.color.y), f16tof32(p.color.y >> 16));
-    b.info.w = p.info;
-    b.own = p.own;
-    return b;
-}
 #else
 #if MOVING
 StructuredBuffer<Thing_Vertex> vertices_before;
 #endif
 StructuredBuffer<Bone>         bones;
 StructuredBuffer<Body>         bodies;
+#endif
 #if MATERIAL
 // Must match Material_World in engine/render/materials.odin.
 struct Material_World {
@@ -69,6 +61,7 @@ struct Material_World {
 };
 StructuredBuffer<float4>       numbers;  // parameters of all materials; the first registers belong to all of them
 ConstantBuffer<Material_World> world;
+static const uint FIRST_REGISTERS = 16384;  // from here on: where the numbers of each material begin. MAX_REGISTERS in materials.odin
 Texture2DArray<float4>         pictures;
 SamplerState                   tiling;
 #if GLASS
@@ -80,7 +73,33 @@ StructuredBuffer<Exposure>     exposure;
 #include "material_library.slang"
 #endif
 
-Body body_of(uint place) { return bodies[place]; }
+#if CROWD
+StructuredBuffer<Lot>          lot;  // the last buffer, since it moves on with every draw
+
+// What a fragment needs to know about the thing it belongs to.
+Body body_of(uint place) {
+    Paint  p = paints[place];
+    Body   b = {};
+    b.color = float4(f16tof32(p.color.x), f16tof32(p.color.x >> 16), f16tof32(p.color.y), f16tof32(p.color.y >> 16));
+    b.info.w = p.info;
+    b.own = p.own;
+#if MATERIAL
+    // The paint has the number of the material, since its registers move when shaders change. Its turn and its stretch
+    // are kept apart, because members may be stretched in one direction, or mirrored.
+    uint   number = p.info >> 16;
+    b.info.w = (p.info & 0xffffu) | uint(numbers[FIRST_REGISTERS + (number >> 2)][number & 3]) << 16;
+    Placed q = placed[place];
+    float4 turn = placed_turn(q.turn);
+    float3 x = turned(turn, float3(1, 0, 0)), y = turned(turn, float3(0, 1, 0)), z = turned(turn, float3(0, 0, 1));
+    for (int i = 0; i < 3; i++) b.now[i] = float4(x[i], y[i], z[i], 0);
+    b.wave.xyz = placed_stretch(q);
+#endif
+    return b;
+}
+float3 body_stretch(Body b) { return b.wave.xyz; }
+#else
+Body   body_of(uint place) { return bodies[place]; }
+float3 body_stretch(Body b) { return float3(body_size(b)); }
 #endif
 
 struct Varyings {
@@ -111,8 +130,8 @@ struct Varyings {
 Material_In material_point(Body b, float3 at, float3 normal, float3 rest, float3 rest_normal, float2 uv, bool now) {
     Material_In m;
     m.place = frame.place.xyz * 512 + at;
-    m.rest = rest * body_size(b);
-    m.rest_normal = rest_normal;
+    m.rest = rest * body_stretch(b);
+    m.rest_normal = safe_normalize(rest_normal / body_stretch(b));
     m.normal = normal;
     m.up = normalize(frame.up.xyz + at / 6371000);
     m.distance = max(length(at - frame.eye.xyz), 1e-3);
@@ -145,6 +164,11 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
     float4 turn = placed_turn(p.turn);
     float3 stretch = placed_stretch(p), at = float3(v.x, v.y, v.z);
     float3 world = from_cell(cell, p.at + turned(turn, at * stretch), eye.cell, eye.spot);
+    float3 normal = turned(turn, octahedral(v.normal) / stretch);
+#if BENDS
+    Body b = body_of(chosen.x);
+    world += material_offset(material_point(b, world, safe_normalize(normal), at, octahedral(v.normal), v.uv, true));
+#endif
     Varyings o;
 #if SHADOW
     o.position = mul(view.view_proj, float4(world, 1));
@@ -153,17 +177,28 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 #if SIDE
     o.clip = dot(frame.clip.xyz, world) + frame.clip.w;
 #endif
+#endif
+#if !SHADOW || MASKED
     o.world = world;
-    o.normal = turned(turn, octahedral(v.normal) / stretch);
+    o.normal = normal;
     o.body = chosen.x;
+#if MATERIAL
+    o.uv = v.uv;
+    o.rest = at;
+    o.rest_normal = octahedral(v.normal);
+#endif
 #if FADE
     o.fade = chosen.y;
 #endif
 #if MOVING
     if (eye.spot.w > 0) {
         Placed q = before[chosen.x];
+        float3 was = from_cell(cell, q.at + turned(placed_turn(q.turn), at * placed_stretch(q)), eye.cell_before, eye.spot_before);
+#if BENDS
+        was += material_offset(material_point(b, was - frame.camera_step.xyz, safe_normalize(normal), at, octahedral(v.normal), v.uv, false));
+#endif
         // One that was not there before has kind 0; the fragments ask for that.
-        o.was = (q.kind & 4095u) == 0 ? float4(0) : mul(frame.previous_view_proj, float4(from_cell(cell, q.at + turned(placed_turn(q.turn), at * placed_stretch(q)), eye.cell_before, eye.spot_before), 1));
+        o.was = (q.kind & 4095u) == 0 ? float4(0) : mul(frame.previous_view_proj, float4(was, 1));
     } else o.was = mul(frame.previous_view_proj, float4(world + frame.camera_step.xyz, 1));
 #endif
 #endif
@@ -234,7 +269,7 @@ Material_In material_pixel(Varyings i, Body b, float3 n) {
 #if SHADOW && MASKED
 [shader("fragment")]
 void fragment_main(Varyings i) {
-    if (material_opacity(material_pixel(i, bodies[i.body], safe_normalize(i.normal))) < CUTOFF) discard;
+    if (material_opacity(material_pixel(i, body_of(i.body), safe_normalize(i.normal))) < CUTOFF) discard;
 }
 #endif
 

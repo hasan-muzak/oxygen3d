@@ -115,7 +115,7 @@ Member_Desc :: struct {
 	color:     [3]f32,
 	roughness: f32,
 	metal:     bool,
-	material:  int, // as Body.material
+	material:  int, // as Body.material, or 0 for that of the shape; see crowd_materials.odin
 	own:       [4]f32,
 	group:     int, // from add_crowd_group, or 0
 	flags:     Crowd_Flags,
@@ -160,6 +160,8 @@ Crowd :: struct {
 	shapes:        [dynamic]Shape_Record,
 	lots:          [dynamic]Lot, // of whole ones, without the fading ones
 	flocks:        [dynamic]Flock,
+	looks:         [dynamic]Shape_Look, // of the shapes
+	problem:       string, // with their materials, or empty; a constant
 	version:       int, // counts changes of what stands still, for shadows
 	tables_changed: bool,
 	points, corners: int, // vertices and indices in use
@@ -184,6 +186,8 @@ destroy_crowd :: proc(c: ^Crowd) {
 	delete(c.open)
 	delete(c.entries); delete(c.free_entries); delete(c.places); delete(c.last); delete(c.paints); delete(c.owners); delete(c.queued)
 	delete(c.changed); delete(c.chunks); delete(c.dirty); delete(c.free_chunks); delete(c.shapes); delete(c.lots); delete(c.flocks)
+	for l in c.looks do delete(l.materials)
+	delete(c.looks)
 	c^ = {}
 }
 
@@ -214,6 +218,7 @@ add_crowd_shape :: proc(c: ^Crowd, levels: []Crowd_Level, reach := 0.0) -> int {
 		c.corners += len(l.indices)
 	}
 	append(&c.shapes, s)
+	append(&c.looks, Shape_Look{radius = s.ball.w})
 	c.tables_changed = true
 	return len(c.shapes) - 1
 }
@@ -333,7 +338,7 @@ add_member :: proc(c: ^Crowd, d: Member_Desc) -> (m: Member) {
 	e.place, e.used = place, true
 	m.generation = e.generation
 	c.places[place], c.last[place] = record, {} // not there before
-	c.paints[place] = {color = {f16(d.color.r), f16(d.color.g), f16(d.color.b), f16(d.roughness)}, info = d.metal ? 2 : 0, own = d.own}
+	c.paints[place] = {color = {f16(d.color.r), f16(d.color.g), f16(d.color.b), f16(d.roughness)}, info = (d.metal ? 2 : 0) | (m.number & 127) << 9 | u32(material_for(c, d)) << 16, own = d.own}
 	c.owners[place] = m.number
 	c.count += 1
 	if .Moves in d.flags do c.moving += 1

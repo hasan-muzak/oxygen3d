@@ -444,7 +444,9 @@ things_draw_glass :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 
 @(private)
 has_special :: proc(r: ^Renderer) -> bool {
-	if r.settings.materials == nil || !with_things(r.settings) do return false
+	if r.settings.materials == nil do return false
+	if with_crowd(r.settings) do for l in r.settings.crowd.looks do if l.special do return true
+	if !with_things(r.settings) do return false
 	for run in r.things.view.runs do if is_special(r.settings.materials, run.shader) do return true
 	return false
 }
@@ -491,6 +493,6 @@ things_draw_shadows :: proc(r: ^Renderer, frame: gpu.Buffer_Slice, camera: [3]f6
 	gpu.begin_render("thing shadows", {}, s.maps, layer = len(s.cascades))
 	view_slice := gpu.upload(&view)
 	if casting do things_draw(r, &d.sun, .Shadow, d.shadow, frame, view_slice)
-	if crowd do crowd_draw(r, r.crowd.sun, r.crowd.shadow, {}, frame, view_slice)
+	if crowd do crowd_draw(r, r.crowd.sun, .Crowd_Shadow, r.crowd.shadow, {}, frame, view_slice)
 	gpu.end_render()
 }

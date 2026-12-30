@@ -22,7 +22,7 @@ SLANGC  :: "tools/slang/bin/slangc"
 OPTIONS := [?]string{"-target", "metal", "-matrix-layout-column-major", "-O2"}
 
 // What the code of a material includes, and what those include.
-LIBRARY_FILES := [?]string{"things.slang", "things_common.slang", "material_library.slang", "material_noise.slang", "material_models.slang", "lighting_common.slang", "common.slang"}
+LIBRARY_FILES := [?]string{"things.slang", "things_common.slang", "material_library.slang", "material_noise.slang", "material_models.slang", "lighting_common.slang", "common.slang", "crowd_common.slang"}
 
 Key :: distinct u128
 

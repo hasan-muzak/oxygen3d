@@ -33,7 +33,7 @@ uint   body_index(uint instance) { return instance; }
 float3 body_now(Body b, float3 p) { return turn_by(b.now, float4(p, 1)); }
 float3 body_before(Body b, float3 p) { return turn_by(b.before, float4(p, 1)); }
 float3 body_turn(Body b, float3 d) { return turn_by(b.now, float4(d, 0)); }
-float  body_size(Body b) { return length(b.now[0].xyz); }  // things grow the same in all directions
+float  body_size(Body b) { return length(b.now[0].xyz); }  // things grow the same in all directions; members of a crowd need not
 
 float3 octahedral(uint packed) {
     float2 f = float2(int2(int(packed << 16) >> 16, int(packed) >> 16)) / 32767;

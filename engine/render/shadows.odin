@@ -242,7 +242,7 @@ draw_cascade :: proc(s: ^Shadows, r: ^Renderer, frame: gpu.Buffer_Slice, i: int,
 	draw_patches(s, t, frame, view_slice, s.casters[i].whole[:], 0, t.index_count)
 	for q, k in s.casters[i].quarters do draw_patches(s, t, frame, view_slice, q[:], k * quarter, quarter)
 	if models do scatter_draw_shadow(&r.scatter, &s.selection, s.models, frame, view_slice)
-	if crowd do crowd_draw(r, r.crowd.sun, r.crowd.shadow, {}, frame, view_slice)
+	if crowd do crowd_draw(r, r.crowd.sun, .Crowd_Shadow, r.crowd.shadow, {}, frame, view_slice)
 	gpu.end_render()
 }
 

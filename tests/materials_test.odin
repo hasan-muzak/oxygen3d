@@ -5,6 +5,7 @@ import "../engine/material"
 import "../engine/render"
 import "base:runtime"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -15,6 +16,7 @@ import stbi "vendor:stb/image"
 Bench :: struct {
 	stage:     Stage,
 	things:    render.Things,
+	crowd:     render.Crowd,
 	materials: render.Materials,
 }
 
@@ -295,4 +297,93 @@ missing_pictures_are_grey :: proc(t: ^testing.T) {
 	testing.expectf(t, b.materials.pictures[0].problem == "", "there, and still: %s", b.materials.pictures[0].problem)
 	color, _ = seen(&b, 0, 1)
 	testing.expectf(t, color.r > 0.97 && color.g < 0.01, "red: %v", color)
+}
+
+@(private = "file")
+round_mesh :: proc() -> (v: [dynamic]render.Thing_Vertex, n: [dynamic]u32) {
+	W, H :: 48, 24
+	for j in 0 ..= H do for i in 0 ..= W {
+		a, b := f32(i % W) / W * 2 * math.PI, f32(j) / H * math.PI
+		d := [3]f32{math.sin(b) * math.cos(a), math.cos(b), math.sin(b) * math.sin(a)}
+		append(&v, render.Thing_Vertex{place = d, normal = render.pack_normal(d), uv = {f32(i) / W, f32(j) / H}})
+		k := u32(j * (W + 1) + i)
+		if i < W && j < H do append(&n, k, k + 1, k + W + 2, k, k + W + 2, k + W + 1)
+	}
+	return
+}
+
+// The same shape with the same material looks the same, whether it is a thing of its own or a member of a crowd.
+@(test)
+crowds_wear_the_same_materials :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	if !testing.expect(t, start_gpu()) do return
+	b: Bench
+	names := [?]string{"marble", "brushed_steel", "two_sided_foliage", "rocky_cliff", "emissive_crystal"}
+	problem := render.open_materials(&b.materials, "assets/materials")
+	testing.expectf(t, problem == "", "%s", problem)
+	b.crowd = render.make_crowd()
+	defer {
+		stage_end(&b.stage)
+		render.destroy_things(&b.things)
+		render.destroy_crowd(&b.crowd)
+		render.close_materials(&b.materials)
+	}
+	settings := render.DEFAULT_SETTINGS
+	settings.quality, settings.things, settings.materials, settings.crowd = .Low, &b.things, &b.materials, &b.crowd
+	settings.anti_aliasing, settings.render_scale = .Off, 1
+	v, n := round_mesh()
+	defer delete(v)
+	defer delete(n)
+	mesh := render.add_mesh(&b.things, v[:], n[:])
+	members: [len(names)]render.Member
+	places: [len(names)][3]f64
+	if !testing.expect(t, stage_start(&b.stage, settings, 640, 360, .Clear)) do return
+	c := &b.stage.camera
+	away := c.position - c.forward * 300
+	for name, i in names {
+		number: int
+		number, problem = render.use_material(&b.materials, name)
+		testing.expectf(t, problem == "", "%s", problem)
+		places[i] = c.position + c.forward * 9 + c.right * (f64(i) - f64(len(names) - 1) / 2) * 2.3
+		body := render.make_body(mesh, places[i], {0, 0, 1})
+		body.material = number
+		append(&b.things.bodies, body)
+		shape := render.add_crowd_shape(&b.crowd, {{v[:], n[:], 0}}) // a shape has one shader
+		members[i] = render.add_member(&b.crowd, {shape = shape, place = away, turn = body.turn, stretch = 1, color = body.color, roughness = body.roughness, material = number, flags = {.Moves}})
+	}
+	settle(t, &b)
+	expect_fine(t, &b.materials)
+	take :: proc(b: ^Bench) -> []byte {
+		stage_draw(&b.stage, 4, 0)
+		gpu.wait_idle()
+		raw := make([]byte, b.stage.target.desc.width * b.stage.target.desc.height * 4)
+		gpu.read_texture(b.stage.target, raw, 4)
+		return raw
+	}
+	_ = os.make_directory("build/pictures")
+	things := take(&b)
+	defer delete(things)
+	save_ppm(b.stage.target, "build/pictures/material_things.ppm")
+	for i in 0 ..< len(names) {
+		b.things.bodies[i].place = away
+		render.move_member(&b.crowd, members[i], places[i], b.things.bodies[i].turn, 1)
+	}
+	settle(t, &b) // its shaders are asked for when it is seen
+	crowd := take(&b)
+	defer delete(crowd)
+	save_ppm(b.stage.target, "build/pictures/material_crowd.ppm")
+	testing.expect_value(t, b.crowd.problem, "")
+	for i in 0 ..< len(names) {
+		b.things.bodies[i].place = places[i]
+		render.move_member(&b.crowd, members[i], away, b.things.bodies[i].turn, 1)
+	}
+	again := take(&b)
+	defer delete(again)
+	apart, noise := 0, 0
+	for k in 0 ..< len(things) {
+		apart += abs(int(things[k]) - int(crowd[k])) > 6 ? 1 : 0
+		noise += abs(int(things[k]) - int(again[k])) > 6 ? 1 : 0
+	}
+	fmt.printfln("different numbers: %d of %d; with the same things again: %d", apart, len(things), noise)
+	testing.expectf(t, apart < len(things) / 1000, "%d of %d numbers differ; %d for the same things again", apart, len(things), noise)
 }

@@ -27,6 +27,7 @@ NUMBER_COPIES :: gpu.FRAMES_IN_FLIGHT + 1
 @(private)
 PICTURE_SIZE :: LAYER_TEXTURE
 @(private)
+MAX_TABLE :: 4096 // materials that members of a crowd may have: where their registers begin follows after all registers
 FALLBACK_LAYERS :: 2 // grey, and flat with some roughness; for pictures that are not there
 
 // One shader of the GPU, for one way to draw. Materials with the same code share it.
@@ -129,8 +130,8 @@ open_materials :: proc(m: ^Materials, folder: string, shaders := "shaders", cach
 	if problem = material.open_set(&m.set, folder); problem != "" do return
 	m.compiler.finish, m.compiler.data = finish_pipe, m
 	if problem = material.start_compiler(&m.compiler, shaders, cache); problem != "" do return
-	m.values = make([][4]f32, MAX_REGISTERS)
-	for &b in m.buffers do b = gpu.create_buffer("material numbers", MAX_REGISTERS * size_of([4]f32), true)
+	m.values = make([][4]f32, MAX_REGISTERS + MAX_TABLE / 4)
+	for &b in m.buffers do b = gpu.create_buffer("material numbers", (MAX_REGISTERS + MAX_TABLE / 4) * size_of([4]f32), true)
 	m.quality, m.repack = 2, true
 	m.registers = material.SHARED_REGISTERS
 	for p, i in m.set.shared do m.values[i] = p.usual
@@ -215,11 +216,12 @@ materials_pending :: proc(m: ^Materials) -> (n: int) {
 
 @(private)
 pass_desc :: proc(c: ^material.Compiled, pass: material.Pass) -> (d: gpu.Render_Pipeline_Desc, formats: [dynamic; 4]gpu.Format) {
+	plain, _, _ := material.plain_pass(pass)
 	d = {shader = "material", vertex = "vertex_main", fragment = "fragment_main", depth = .D32F, depth_write = true, color = GBUFFER_COLORS}
-	switch pass {
+	#partial switch plain {
 	case .Solid, .Moving:
 		append(&formats, GBUFFER_NORMALS)
-		if pass == .Moving do append(&formats, MOVED)
+		if plain == .Moving do append(&formats, MOVED)
 		if c.special do append(&formats, SPECIAL, SPECIAL)
 	case .Side: append(&formats, GBUFFER_NORMALS)
 	case .Shadow:
@@ -460,6 +462,9 @@ pack_registers :: proc(m: ^Materials) {
 		write_values(m, i)
 	}
 	m.registers = at
+	// By the numbers that bodies have, which begin with one.
+	for s, i in m.states do if i + 1 < MAX_TABLE do m.values[MAX_REGISTERS + (i + 1) / 4][(i + 1) % 4] = f32(s.first)
+	touch_registers(m, MAX_REGISTERS, MAX_REGISTERS + min(len(m.states) / 4 + 1, MAX_TABLE / 4))
 }
 
 // ---------------------------------------------------------------- pictures
@@ -765,7 +770,14 @@ body_shader :: proc(m: ^Materials, b: ^Body, radius, distance, look_scale: f64, 
 		if pass != .Solid && pass != .Moving do return GONE, .Near
 		pass = .Glass
 	}
-	small := pass == .Side || pass == .Shadow || radius * look_scale / max(distance, 1e-3) < f64(g.far_size)
+	size := radius * look_scale / max(distance, 1e-3)
+	return group_shader(m, s.group, pass == .Side || pass == .Shadow || size < f64(g.far_size), pass)
+}
+
+// The shader of a group for one pass plus one, or 0 for the plain one.
+@(private)
+group_shader :: proc(m: ^Materials, group: int, small: bool, pass: material.Pass) -> (shader: int, level: material.Level) {
+	g := &m.groups[group]
 	level = small ? .Far : .Near
 	if !material.needs_shader(&g.shown.compiled, pass) do return 0, .Near
 	g.used[level][pass] = true
@@ -774,10 +786,10 @@ body_shader :: proc(m: ^Materials, b: ^Body, radius, distance, look_scale: f64, 
 		if p != nil && p.done do group_problem(m, g, p.problem, material.node_of_complaint(p.problem, first_line_of(g.shown, level, pass), g.shown.code[level].origins))
 		// The other one is better than none.
 		level = level == .Far ? .Near : .Far
-		if q := g.shown; q.asked[level][pass] do if o := pipe_of(m, q, level, pass); o != nil && o.pipeline.native != nil do return s.group + 1, level
+		if q := g.shown; q.asked[level][pass] do if o := pipe_of(m, q, level, pass); o != nil && o.pipeline.native != nil do return group + 1, level
 		return pass == .Glass ? GONE : 0, .Near
 	}
-	return s.group + 1, level
+	return group + 1, level
 }
 
 @(private)

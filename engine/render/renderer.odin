@@ -6,6 +6,7 @@ package render
 
 import "../environment"
 import "../gpu"
+import "../material"
 import "../planet"
 import "../profile"
 import "core:math"
@@ -421,11 +422,12 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	}
 
 	if with_shadows && (with_things(r.settings) || with_crowd(r.settings)) do r.things.cascade = place_cascade(camera.position, sun.direction, THING_SHADOWS)
+	if r.settings.materials != nil && (with_things(r.settings) || with_crowd(r.settings)) do materials_frame(r.settings.materials, r, sun_height)
 	if with_crowd(r.settings) {
+		crowd_materials(r)
 		crowd_update(r, camera.position, past.eye)
 		crowd_look(r, view.planes)
 	}
-	if with_things(r.settings) && r.settings.materials != nil do materials_frame(r.settings.materials, r, sun_height)
 	if with_things(r.settings) do things_prepare(r, view.planes, camera.position, past.eye, sun.direction, with_shadows)
 
 	air, shadows: gpu.Buffer_Slice
@@ -460,7 +462,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 	gpu.begin_render("scene", r.lighting.colors, r.depth, more_colors = targets[:t.moving ? 2 : 1])
 	// What the models hide of the ground need not be drawn.
 	if with_things(r.settings) do things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {})
-	if with_crowd(r.settings) do crowd_draw(r, r.crowd.picture, r.crowd.solid, r.crowd.fading, frame)
+	if with_crowd(r.settings) do crowd_draw(r, r.crowd.picture, t.moving ? .Crowd_Moving : .Crowd_Solid, r.crowd.solid, r.crowd.fading, frame)
 	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.holes, frame)
 	if r.settings.terrain do terrain_draw(r, frame)
 	if r.settings.scatter do scatter_draw(r, &r.scatter.view, r.scatter.solid, frame)
@@ -475,7 +477,12 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		more := [4]gpu.Texture{l.normals, t.moved, l.extra, l.glow}
 		if !t.moving do more = {l.normals, l.extra, l.glow, {}}
 		gpu.begin_render("special surfaces", l.colors, r.depth, more_colors = more[:t.moving ? 4 : 3], keep = t.moving ? 3 : 2)
-		things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {}, special = true)
+		if with_things(r.settings) do things_draw(r, &r.things.view, t.moving ? .Moving : .Solid, r.things.solid, frame, {}, special = true)
+		if with_crowd(r.settings) {
+			pass: material.Pass = t.moving ? .Crowd_Moving : .Crowd_Solid
+			crowd_draw(r, r.crowd.picture, pass, r.crowd.solid, r.crowd.fading, frame, special = true)
+			if crowd_asks_depth(r) do crowd_draw(r, r.crowd.late, pass, r.crowd.solid, r.crowd.fading, frame, special = true)
+		}
 		gpu.end_render()
 	}
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)
