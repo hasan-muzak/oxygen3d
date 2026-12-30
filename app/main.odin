@@ -86,9 +86,11 @@ Options :: struct {
 	only:          string `usage:"With --scene, only these materials of assets/materials, such as marble,leather."`,
 	no_soil:       bool   `usage:"With --scene in a --landscape, let bodies end at the ground in a hard line, to compare."`,
 	whole_textures: bool  `usage:"Keep the pictures of materials and of the ground in memory with all their pixels instead of only the pages that are seen."`,
-	page_layers:   int    `usage:"Room for so many times 256 pages of folders of pictures, 20.6 MB each (default 4)."`,
+	page_layers:   int    `usage:"Room for at most so many times 256 pages of folders of pictures, 20.6 MB each (default 8)."`,
+	gpu_budget:    f64    `usage:"Megabytes the engine may hold on the GPU; pictures get coarser to stay below (default 80 % of what the system advises)."`,
 	page_copies:   int    `usage:"Pages copied to the GPU in a frame at most (default 48)."`,
 	page_cells:    int    `usage:"Pages that can be on their way at once, 70 KB each (default 192)."`,
+	page_ahead:    f64    `usage:"Seconds that pages are fetched ahead of a moving camera; negative for not at all (default 0.12)."`,
 	picture_folders: string `usage:"With --scene Pictures, a folder of folders, each with color, normal, arm and height as .jpg or .png."`,
 	bare:          bool   `usage:"With --scene, everything in plain colours and no decals, to see what the materials cost."`,
 	cook_materials: bool  `usage:"Make every shader the materials can need, then stop."`,
@@ -883,6 +885,7 @@ main :: proc() {
 	settings.outdoors = !o.no_outdoors
 	settings.shadows = !o.no_shadows
 	settings.quality = o.quality
+	settings.memory_budget = int(o.gpu_budget * 1e6)
 	settings.frame_budget = o.budget
 	settings.lowest_scale = o.lowest_scale > 0 ? f32(clamp(o.lowest_scale, 0.35, 1)) : 0
 	if o.custom != "" {
@@ -973,6 +976,7 @@ main :: proc() {
 		if o.page_layers > 0 do pages.folder_layers = o.page_layers
 		if o.page_copies > 0 do pages.per_frame = o.page_copies
 		if o.page_cells > 0 do pages.cells = o.page_cells
+		if o.page_ahead != 0 do pages.ahead = max(o.page_ahead, 0)
 		textures = new(render.Textures)
 		render.open_textures(textures, pages)
 	}

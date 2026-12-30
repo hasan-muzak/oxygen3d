@@ -35,6 +35,7 @@ Settings :: struct {
 	custom:       Quality_Settings, // with Quality.Custom; zero stands for those of High
 	frame_budget: f64,   // milliseconds of the GPU per frame to stay below, by doing less in clouds, light and rain; 0 for no limit
 	anti_aliasing: Anti_Aliasing,
+	memory_budget: int, // bytes that the engine may hold on the GPU; 0 for what the system advises. See memory.odin
 	upscaler:     string, // one of gpu.upscalers(); empty for our own ways, which work everywhere
 	render_scale: f32, // internal resolution relative to the output
 	lowest_scale: f32, // with a frame_budget and Anti_Aliasing.Temporal or an upscaler, the resolution may go down to this; 0 keeps it
@@ -135,6 +136,7 @@ Renderer :: struct {
 	look_scale: f64, // share of the screen's height that 1 m covers at 1 m
 	quality:    Quality_Settings, // in use
 	budget:     Budget,
+	memory:     Memory_State,
 	resolution: Resolution,
 	scale:      f32, // internal resolution of this frame, relative to the output
 	shift:      [2]f32, // of this frame, in pixels right and down
@@ -426,6 +428,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		c := &r.things.cascade
 		if place, light := cascade_fits(c, camera.position, sun.direction, THING_SHADOWS); !place || !light do c^ = place_cascade(camera.position, sun.direction, THING_SHADOWS, c.center)
 	}
+	memory_frame(r)
 	for t in textures_in_use(r) do textures_frame(t, r.scene.desc.width, r.scene.desc.height)
 	if r.settings.materials != nil && (with_things(r.settings) || with_crowd(r.settings)) do materials_frame(r.settings.materials, r, sun_height)
 	if with_crowd(r.settings) {
@@ -490,7 +493,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		gpu.end_render()
 	}
-	for x in textures_in_use(r) do textures_draw_wishes(r, x, frame)
+	for x in textures_in_use(r) do textures_draw_wishes(r, x, constants, camera, cut)
 	if with_things(r.settings) do decals_draw(r, view.planes, frame, camera.position)
 	// After the special surfaces, which read what was chosen of the crowd as well.
 	if with_crowd(r.settings) do gpu.mark_drawn()

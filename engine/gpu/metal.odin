@@ -266,6 +266,8 @@ memory :: proc() -> []Memory {
 	return ctx.memory[:]
 }
 
+texture_bytes :: proc(t: Texture) -> int { return t.native == nil ? 0 : int((^MTL.Texture)(t.native)->allocatedSize()) }
+
 // Every texture there is now.
 textures :: proc() -> []Held_Texture {
 	return ctx.textures[:]
@@ -900,6 +902,19 @@ copy_blocks :: proc(from: Buffer_Slice, to: Texture, place: [2]int, side, layer,
 	origin := MTL.Origin{NS.UInteger(place.x), NS.UInteger(place.y), 0}
 	ctx.copies->copyFromBuffer_sourceOffset_sourceBytesPerRow_sourceBytesPerImage_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin((^MTL.Buffer)(from.buffer.native), NS.UInteger(from.offset),
 		NS.UInteger(row), NS.UInteger(row * side / 4), size, (^MTL.Texture)(to.native), NS.UInteger(layer), NS.UInteger(level), origin)
+}
+
+// Moves a square to another texture of the same format, between begin_copies and end_copies.
+copy_square :: proc(from, to: Texture, from_place, to_place: [2]int, side, from_layer, to_layer, level: int) {
+	ctx.copies->copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
+		(^MTL.Texture)(from.native), NS.UInteger(from_layer), NS.UInteger(level), MTL.Origin{NS.UInteger(from_place.x), NS.UInteger(from_place.y), 0}, MTL.Size{NS.UInteger(side), NS.UInteger(side), 1},
+		(^MTL.Texture)(to.native), NS.UInteger(to_layer), NS.UInteger(level), MTL.Origin{NS.UInteger(to_place.x), NS.UInteger(to_place.y), 0})
+}
+
+// `count` layers with all their mips, between begin_copies and end_copies.
+copy_some_layers :: proc(from, to: Texture, from_layer, to_layer, count: int) {
+	a, b := (^MTL.Texture)(from.native), (^MTL.Texture)(to.native)
+	ctx.copies->copyFromTexture_sourceSlice_sourceLevel_toTexture_destinationSlice_destinationLevel_sliceCount_levelCount(a, NS.UInteger(from_layer), 0, b, NS.UInteger(to_layer), 0, NS.UInteger(count), a->mipmapLevelCount())
 }
 
 generate_mips :: proc(textures: ..Texture) {

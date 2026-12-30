@@ -1,5 +1,6 @@
 package tests
 
+import "../engine/render"
 import "../engine/texture"
 import "core:fmt"
 import "core:log"
@@ -116,6 +117,21 @@ the_table_never_lies :: proc(t: ^testing.T) {
 	defer for h in history do delete(h)
 	for frame in 0 ..< 1500 {
 		texture.next_frame(&c)
+		if frame % 97 == 96 {
+			// Another number of places, in other memory: older frames go on reading the old one.
+			was := make([]texture.Slot, len(c.slots), context.temp_allocator)
+			copy(was, c.slots)
+			moves := texture.resize_cache(&c, 20 + rand.int_max(60))
+			for s, k in c.slots do if s.page != texture.NO_PAGE {
+				from := k
+				for m in moves do if m.to == k do from = m.from
+				testing.expectf(t, was[from].page == s.page && int(c.in_slot[s.page]) == k, "page %d is not where it was brought", s.page)
+			}
+			for &h in history {
+				delete(h)
+				h = nil
+			}
+		}
 		texture.keep_free(&c, 6)
 		around := rand.int_max(len(c.table))
 		for _ in 0 ..< 12 {
@@ -271,4 +287,19 @@ cooked_pictures_can_be_trusted :: proc(t: ^testing.T) {
 	try(t, broken, whole[:20], 2, "a very short file")
 	_, problem = texture.cook(fmt.tprintf("%s/nothing", folder), .Folder, broken, how)
 	testing.expect(t, problem != "")
+}
+
+// Nobody gets less than the least, all together stay below the limit, and what is short is short for all.
+@(test)
+memory_is_shared_fairly :: proc(t: ^testing.T) {
+	wants := []render.Memory_Want{{now = 100, least = 20, wanted = 160}, {now = 50, least = 10, wanted = 80}}
+	sum :: proc(v: []int) -> (n: int) { for x in v do n += x; return }
+	plenty := render.share_memory(1000, 400, wants)
+	testing.expect_value(t, plenty[0], 160)
+	testing.expect_value(t, plenty[1], 80)
+	short := render.share_memory(400, 400, wants)
+	testing.expect(t, sum(short) <= 150 && sum(short) > 145 && short[0] > short[1] && short[1] > 10)
+	none := render.share_memory(200, 400, wants) // more than all of the limit is taken by others
+	testing.expect_value(t, none[0], 20)
+	testing.expect_value(t, none[1], 10)
 }

@@ -7,6 +7,7 @@ import "base:intrinsics"
 import "base:runtime"
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:mem"
 import "core:os"
 import "core:slice"
@@ -36,21 +37,24 @@ SEEN_COPIES :: gpu.FRAMES_IN_FLIGHT + 1
 @(private)
 WISH_EVERY :: 2 // frames
 @(private)
+GUESS_EVERY :: 4 // frames, while the camera moves. Not a multiple of WISH_EVERY away from it
+@(private)
 LATE :: SEEN_COPIES + WISH_EVERY // frames until a wish is heard
 @(private)
 WISH_SCALE :: 8 // pixels of the picture for one that asks. Must match shaders/pages.slang
 
 Texture_Settings :: struct {
-	folder_layers: int, // 256 pages each, 20.6 MB with all three planes
-	single_layers: int, // 256 pages each, 6.9 MB
+	folder_layers: int, // at most; 256 pages each, 20.6 MB with all three planes. They come and go as they are needed
+	single_layers: int, // at most; 256 pages each, 6.9 MB
 	limit:         int, // pages that may be used of each of the two; 0 for all
 	cells:         int, // pages that can be on their way at once, 70 KB each
 	per_frame:     int, // pages copied to the GPU in one frame at most
 	readers:       int,
+	ahead:         f64, // seconds: pages are fetched for where the camera will be then, too; 0 to leave that out
 	cache:         string, // folder for cooked files
 }
 
-DEFAULT_TEXTURES :: Texture_Settings{folder_layers = 4, single_layers = 1, cells = 192, per_frame = 48, readers = 2, cache = "build/textures"}
+DEFAULT_TEXTURES :: Texture_Settings{folder_layers = 8, single_layers = 4, cells = 192, per_frame = 48, readers = 2, ahead = 0.12, cache = "build/textures"}
 
 // Must match Sheet in shaders/pages.slang. The first two stand for what is not there, and the first also says what holds
 // for the whole frame.
@@ -130,16 +134,26 @@ Textures :: struct {
 	settings: Texture_Settings,
 	caches:   [2]texture.Cache, // folders, and single pictures
 	owners:   [2][dynamic]int, // of each space: the picture
+	layers:   [2]int, // there are now, for each cache; those for folders come first in the pools
+	allowed:  int, // bytes for the pools, see memory.odin; 0 before anyone has said
+	rest:     int, // frames until the pools may change their size again
+	idle:     [2]int, // frames in which a layer less would have done
+	resized:  int, // times
+	asked_for: [2]int, // layers, by grow_pools
+	short:    [2]bool, // a page found no place
+	filled:   [2]f32, // share of the places that hold something seen just now
 	pools:    [3]gpu.Texture, // colour with height, slope, roughness with occlusion
 	table:    gpu.Buffer,
 	seen:     [SEEN_COPIES]gpu.Buffer,
 	noted:    [SEEN_COPIES]bool, // by things, not only by glass and decals
+	guessed:  [SEEN_COPIES]bool, // from where the camera is going to be
 	wishes:   gpu.Texture, // only depth
 	now:      int,
 	frame:    int,
 	pictures: [dynamic]^Paged_Picture, // number + 2 is the sheet
 	cells:    []Page_Cell,
-	staging:  gpu.Buffer,
+	staging:  []gpu.Buffer, // for so many cells each; only as many as are needed
+	calm:     int, // frames in which the last of them was not used
 	cell_bytes: int,
 	sheets:   gpu.Buffer_Slice, // of this frame
 	sampler:  gpu.Sampler,
@@ -161,15 +175,11 @@ open_textures :: proc(t: ^Textures, settings := DEFAULT_TEXTURES) {
 	t.settings = settings
 	t.settings.folder_layers, t.settings.single_layers = max(settings.folder_layers, 1), max(settings.single_layers, 1)
 	t.settings.cells = clamp(settings.cells, 8, 1024)
-	folders, singles := t.settings.folder_layers * SHEET_SLOTS, t.settings.single_layers * SHEET_SLOTS
-	limit := settings.limit > 0 ? max(settings.limit, 16) : max(int)
-	texture.init_cache(&t.caches[0], min(folders, limit), gpu.FRAMES_IN_FLIGHT)
-	texture.init_cache(&t.caches[1], min(singles, limit), gpu.FRAMES_IN_FLIGHT)
-	side := SHEET_PAGES * texture.page_side(PAGE)
-	for &p, i in t.pools do p = gpu.create_texture({
-		label = "texture pages", width = side, height = side, format = i == 0 ? .BC7 : .BC5, usage = {.Sampled}, levels = texture.LEVELS,
-		layers = i == 0 ? t.settings.folder_layers + t.settings.single_layers : t.settings.folder_layers,
-	})
+	t.layers = {1, 0}
+	texture.init_cache(&t.caches[0], places_in(t, 1), gpu.FRAMES_IN_FLIGHT)
+	texture.init_cache(&t.caches[1], 0, gpu.FRAMES_IN_FLIGHT)
+	for &c in t.caches do c.patience = LATE + WISH_EVERY
+	for &p, i in t.pools do p = make_pool(t, i)
 	t.table = gpu.create_buffer("texture table", ALL_PAGES * size_of(texture.Entry), false)
 	for &b in t.seen {
 		b = gpu.create_buffer("texture wishes", ALL_PAGES / 8, true, unordered = true)
@@ -177,10 +187,127 @@ open_textures :: proc(t: ^Textures, settings := DEFAULT_TEXTURES) {
 	}
 	t.cell_bytes = mem.align_forward_int(texture.plane_bytes(.BC7, PAGE) + 2 * texture.plane_bytes(.BC5, PAGE), 256)
 	t.cells = make([]Page_Cell, t.settings.cells)
-	t.staging = gpu.create_buffer("texture pages on their way", t.cell_bytes * len(t.cells), true)
+	t.staging = make([]gpu.Buffer, (len(t.cells) + CELLS_TOGETHER - 1) / CELLS_TOGETHER)
 	t.sampler = gpu.create_page_sampler()
 	for _ in 0 ..< max(settings.readers, 1) do append(&t.threads, thread.create_and_start_with_data(t, read_cells, context))
 	append(&t.threads, thread.create_and_start_with_data(t, open_pictures, context))
+}
+
+@(private)
+CELLS_TOGETHER :: 32
+
+@(private = "file")
+places_in :: proc(t: ^Textures, layers: int) -> int {
+	return min(layers * SHEET_SLOTS, t.settings.limit > 0 ? max(t.settings.limit, 16) : max(int))
+}
+
+@(private = "file")
+pool_layers :: proc(layers: [2]int, pool: int) -> int { return pool == 0 ? layers[0] + layers[1] : layers[0] }
+
+@(private = "file")
+make_pool :: proc(t: ^Textures, pool: int) -> gpu.Texture {
+	side := SHEET_PAGES * texture.page_side(PAGE)
+	return gpu.create_texture({
+		label = "texture pages", width = side, height = side, format = pool == 0 ? .BC7 : .BC5, usage = {.Sampled}, levels = texture.LEVELS,
+		layers = pool_layers(t.layers, pool),
+	})
+}
+
+// Bytes of one more layer.
+@(private)
+layer_bytes :: proc(cache: int) -> int {
+	pixels := SHEET_PAGES * texture.page_side(PAGE)
+	return (pixels * pixels * 5 / 4) * (cache == 0 ? 3 : 1)
+}
+
+@(private)
+textures_want :: proc(t: ^Textures) -> (w: Memory_Want) {
+	for p in t.pools do w.now += gpu.texture_bytes(p)
+	least := len(t.caches[1].spaces) > 0 ? 1 : 0
+	w.least = layer_bytes(0) + layer_bytes(1) * least
+	w.wanted = layer_bytes(0) * t.settings.folder_layers + layer_bytes(1) * (least > 0 ? t.settings.single_layers : 0)
+	return
+}
+
+// Other pools take the place of the old ones, which stay until no frame on its way reads them any more. Between
+// begin_copies and end_copies.
+@(private = "file")
+set_layers :: proc(t: ^Textures, cache, layers: int) {
+	profile.zone("texture pools")
+	c := &t.caches[cache]
+	was := t.layers
+	moves := texture.resize_cache(c, places_in(t, layers))
+	t.layers[cache] = max(layers, (len(c.slots) + SHEET_SLOTS - 1) / SHEET_SLOTS)
+	if t.layers == was do return
+	for &p, i in t.pools {
+		if pool_layers(was, i) == pool_layers(t.layers, i) do continue
+		old := p
+		p = make_pool(t, i)
+		gpu.copy_some_layers(old, p, 0, 0, min(was[0], t.layers[0]))
+		if n := min(was[1], t.layers[1]); i == 0 && n > 0 do gpu.copy_some_layers(old, p, was[0], t.layers[0], n)
+		for m in moves {
+			from, to := m.from + (cache == 0 ? 0 : was[0] * SHEET_SLOTS), m.to + (cache == 0 ? 0 : t.layers[0] * SHEET_SLOTS)
+			a, b := slot_place(from), slot_place(to)
+			side := texture.page_side(PAGE)
+			for level in 0 ..< uint(texture.LEVELS) do gpu.copy_square(old, p, {a.x >> level, a.y >> level}, {b.x >> level, b.y >> level}, side >> level, from / SHEET_SLOTS, to / SHEET_SLOTS, int(level))
+		}
+		gpu.destroy_texture(&old)
+	}
+	if cache == 0 do texture.mark_all(&t.caches[1]) // they lie behind the folders
+	t.rest, t.resized, t.idle = 8, t.resized + 1, {}
+}
+
+// Pixels from the corner of its layer.
+@(private = "file")
+slot_place :: proc(slot: int) -> [2]int { return [2]int{slot % SHEET_PAGES, slot / SHEET_PAGES % SHEET_PAGES} * texture.page_side(PAGE) }
+
+// Grows while more is seen than there is comfortable room for and there is memory for it, and shrinks when memory gets
+// short, or when for a long time less would have done.
+@(private = "file")
+settle_layers :: proc(t: ^Textures) {
+	if len(t.caches[1].spaces) > 0 && t.layers[1] == 0 {
+		set_layers(t, 1, 1)
+		return
+	}
+	for l, k in t.asked_for do if l > t.layers[k] {
+		set_layers(t, k, l)
+		t.asked_for[k] = 0
+		return
+	}
+	t.rest -= 1
+	if t.rest > 0 || t.frozen do return
+	now := t.layers[0] * layer_bytes(0) + t.layers[1] * layer_bytes(1)
+	if t.allowed > 0 && now > t.allowed {
+		// From the one that needs it least.
+		best := -1
+		for l, k in t.layers do if l > 1 && (best < 0 || t.filled[k] < t.filled[best]) do best = k
+		if best >= 0 do set_layers(t, best, max(1, t.layers[best] - (now - t.allowed + layer_bytes(best) - 1) / layer_bytes(best)))
+		return
+	}
+	for l, k in t.layers {
+		if l == 0 || t.settings.limit > 0 do continue
+		if (t.filled[k] > 0.55 || t.short[k]) && can_grow(t, k) {
+			set_layers(t, k, l + 1)
+			return
+		}
+		t.idle[k] = l > 1 && t.filled[k] * f32(l) / f32(l - 1) < 0.35 ? t.idle[k] + 1 : 0
+		if t.idle[k] > 900 {
+			set_layers(t, k, l - 1)
+			return
+		}
+	}
+}
+
+@(private = "file")
+can_grow :: proc(t: ^Textures, k: int) -> bool {
+	most := k == 0 ? t.settings.folder_layers : t.settings.single_layers
+	now := t.layers[0] * layer_bytes(0) + t.layers[1] * layer_bytes(1)
+	return t.settings.limit == 0 && t.layers[k] < most && (t.allowed == 0 || now + layer_bytes(k) <= t.allowed)
+}
+
+// Makes room ahead of time, for instance before a place with many pictures comes. It goes again when it is not used.
+grow_pools :: proc(t: ^Textures, layers: [2]int) {
+	t.asked_for = {min(layers[0], t.settings.folder_layers), min(layers[1], t.settings.single_layers)}
 }
 
 // After gpu.wait_idle.
@@ -211,7 +338,8 @@ close_textures :: proc(t: ^Textures) {
 	for &b in t.seen do gpu.destroy_buffer(&b)
 	gpu.destroy_texture(&t.wishes)
 	gpu.destroy_buffer(&t.table)
-	gpu.destroy_buffer(&t.staging)
+	for &b in t.staging do gpu.destroy_buffer(&b)
+	delete(t.staging)
 	gpu.destroy_sampler(&t.sampler)
 	t^ = {}
 }
@@ -385,7 +513,7 @@ read_cells :: proc(data: rawptr) {
 			t.cells[at].state = .Reading
 			cell = t.cells[at]
 		}
-		problem := texture.read_page(cell.file, cell.local, t.staging.mapped[at * t.cell_bytes:][:t.cell_bytes])
+		problem := texture.read_page(cell.file, cell.local, t.staging[at / CELLS_TOGETHER].mapped[at % CELLS_TOGETHER * t.cell_bytes:][:t.cell_bytes])
 		sync.guard(&t.guard)
 		c := &t.cells[at]
 		c.state, c.problem = problem == "" ? .Here : .Failed, problem
@@ -406,6 +534,11 @@ textures_frame :: proc(t: ^Textures, width, height: int) {
 
 	gpu.begin_copies()
 	{
+		sync.guard(&t.guard)
+		settle_layers(t)
+		spare_cells(t)
+	}
+	{
 		// Threads hold this only to change a few words.
 		sync.guard(&t.guard)
 		take_pictures(t)
@@ -416,7 +549,7 @@ textures_frame :: proc(t: ^Textures, width, height: int) {
 		// An empty place rests until no frame reads it any more, and pages are only asked for when there is one. With too
 		// few of them, those that rest would hold up what is on its way.
 		if !t.frozen do texture.keep_free(&c, min(t.settings.per_frame * (gpu.FRAMES_IN_FLIGHT + LATE), len(c.slots) / 4))
-		base, offset := i == 0 ? 0 : TABLE_PAGES[0], i == 0 ? u32(0) : u32(t.settings.folder_layers * SHEET_SLOTS)
+		base, offset := i == 0 ? 0 : TABLE_PAGES[0], i == 0 ? u32(0) : u32(t.layers[0] * SHEET_SLOTS)
 		// Neighbours go together, even with a few in between that have not changed.
 		slice.sort_by(c.dirty[:], proc(a, b: [2]int) -> bool { return a[0] < b[0] })
 		joined := 0
@@ -593,12 +726,12 @@ take_cells :: proc(t: ^Textures) {
 
 @(private = "file")
 copy_page :: proc(t: ^Textures, cache, slot, cell: int, h: ^texture.Header) {
-	number := slot + (cache == 0 ? 0 : t.settings.folder_layers * SHEET_SLOTS)
+	number := slot + (cache == 0 ? 0 : t.layers[0] * SHEET_SLOTS)
 	side := texture.page_side(PAGE)
-	place := [2]int{number % SHEET_PAGES, number / SHEET_PAGES % SHEET_PAGES} * side
-	at := cell * t.cell_bytes
+	place := slot_place(number)
+	at := cell % CELLS_TOGETHER * t.cell_bytes
 	for format, plane in h.formats[:h.planes] do for level in 0 ..< texture.LEVELS {
-		gpu.copy_blocks({t.staging, at}, t.pools[plane], {place.x >> uint(level), place.y >> uint(level)}, side >> uint(level), number / SHEET_SLOTS, level)
+		gpu.copy_blocks({t.staging[cell / CELLS_TOGETHER], at}, t.pools[plane], {place.x >> uint(level), place.y >> uint(level)}, side >> uint(level), number / SHEET_SLOTS, level)
 		at += texture.level_bytes(format, PAGE, level)
 	}
 }
@@ -610,7 +743,8 @@ read_wishes :: proc(t: ^Textures) {
 	n := &t.numbers
 	b := &t.seen[t.now]
 	words := slice.reinterpret([]u64, b.mapped[:b.size])
-	t.heard = t.noted[t.now]
+	guess := t.guessed[t.now]
+	t.heard = t.noted[t.now] && !guess
 	if t.heard do n.seen, n.missing = 0, 0
 	behind := 0
 	defer if t.heard do n.coarser = f32(behind) / f32(max(n.seen, 1))
@@ -626,9 +760,11 @@ read_wishes :: proc(t: ^Textures) {
 			if k == 1 do page -= TABLE_PAGES[0]
 			c := &t.caches[k]
 			if page >= len(c.table) || c.spaces[c.owner[page]].free do continue // its picture has gone meanwhile
-			n.seen += 1
-			if c.in_slot[page] == texture.NO_PAGE do n.missing += 1
-			behind += int(c.table[page].coarser)
+			if !guess {
+				n.seen += 1
+				if c.in_slot[page] == texture.NO_PAGE do n.missing += 1
+				behind += int(c.table[page].coarser)
+			}
 			s := &c.spaces[c.owner[page]]
 			// All that lie between it and what is there.
 			for at := page; true; {
@@ -649,11 +785,14 @@ read_wishes :: proc(t: ^Textures) {
 		for s in c.slots do if s.page == texture.NO_PAGE do places[k] += 1
 	}
 	for c in t.cells do if c.state != .Free && c.state != .Copied do places[cache_of(t.pictures[c.picture].kind)] -= 1
+	// What may be seen soon must not take the last places from what is seen now.
+	if guess do for &p, k in places do p -= len(t.caches[k].slots) / 8
 	short := false
+	if t.heard do t.short = {}
 	for w in wishes {
 		if t.caches[w.cache].coming[w.page] do continue // several pages have the same one above them
 		if places[w.cache] <= 0 {
-			short = true
+			if !guess do short, t.short[w.cache] = true, true
 			continue
 		}
 		if !ask(t, w.cache, w.page, w.mip) do break
@@ -666,9 +805,15 @@ read_wishes :: proc(t: ^Textures) {
 // not ask for pages (3.3 ms for a cliff at 1080p). This draws the same things once more, much smaller and without any
 // colours. Glass and decals ask for themselves.
 @(private)
-textures_draw_wishes :: proc(r: ^Renderer, t: ^Textures, frame: gpu.Buffer_Slice) {
-	if t.frame % WISH_EVERY != 0 || len(t.pictures) == 0 do return
+textures_draw_wishes :: proc(r: ^Renderer, t: ^Textures, now: Frame_Constants, camera: Camera, cut: bool) {
+	// In between, now and then, a look at what comes next.
+	guess := t.frame % WISH_EVERY != 0
+	if len(t.pictures) == 0 || guess && (t.settings.ahead <= 0 || t.frame % GUESS_EVERY != 1 || cut || t.frozen) do return
 	fit(&t.wishes, "texture wishes", (r.scene.desc.width + WISH_SCALE - 1) / WISH_SCALE, (r.scene.desc.height + WISH_SCALE - 1) / WISH_SCALE, .D32F, {.Target})
+	k := now
+	if guess && !look_ahead(r, &k, camera, t.settings.ahead) do return
+	t.guessed[t.now] = guess
+	frame := gpu.upload(&k)
 	gpu.begin_render("texture wishes", {}, t.wishes)
 	materials := r.settings.materials != nil && r.settings.materials.pages == t
 	if materials && with_things(r.settings) do things_draw(r, &r.things.view, .Wish, {}, frame, {})
@@ -682,13 +827,55 @@ textures_draw_wishes :: proc(r: ^Renderer, t: ^Textures, frame: gpu.Buffer_Slice
 	t.noted[t.now] = true
 }
 
+// Gives back memory that pages came through, when much less of it is needed.
+@(private = "file")
+spare_cells :: proc(t: ^Textures) {
+	last := len(t.staging) - 1
+	for last > 0 && t.staging[last].native == nil do last -= 1
+	if last <= 0 do return
+	t.calm += 1
+	for i in last * CELLS_TOGETHER ..< min((last + 1) * CELLS_TOGETHER, len(t.cells)) do if t.cells[i].state != .Free do t.calm = 0
+	if t.calm < 300 do return
+	gpu.destroy_buffer(&t.staging[last])
+	t.calm = 0
+}
+
+// Puts the camera where it will be in some time if it goes on as in the last frame. No when that is hardly anywhere else.
+// Bodies and tiles are still those that are seen now: what only then comes into view from the side is not among them.
+look_ahead :: proc(r: ^Renderer, k: ^Frame_Constants, now: Camera, seconds: f64) -> bool {
+	was := r.camera
+	if was.fov_y == 0 || r.step <= 0 do return false
+	times := seconds / r.step
+	step := (now.position - was.position) * times
+	// How the camera turned, applied once more to what it sees.
+	basis :: proc(c: Camera) -> matrix[3, 3]f64 {
+		return {c.right.x, c.up.x, c.forward.x, c.right.y, c.up.y, c.forward.y, c.right.z, c.up.z, c.forward.z}
+	}
+	angle, axis := linalg.angle_axis_from_quaternion(linalg.quaternion_from_matrix3(basis(now) * linalg.transpose(basis(was))))
+	if angle > math.PI do angle -= 2 * math.PI
+	angle = clamp(angle * times, -0.5, 0.5)
+	if linalg.length(step) < 0.05 && abs(angle) < 0.01 do return false
+	back := abs(angle) < 1e-6 ? linalg.identity(matrix[3, 3]f64) : linalg.matrix3_from_quaternion(linalg.quaternion_angle_axis(-angle, axis))
+	move := -(back * step)
+	m := matrix[4, 4]f32 {
+		f32(back[0, 0]), f32(back[0, 1]), f32(back[0, 2]), f32(move.x),
+		f32(back[1, 0]), f32(back[1, 1]), f32(back[1, 2]), f32(move.y),
+		f32(back[2, 0]), f32(back[2, 1]), f32(back[2, 2]), f32(move.z),
+		0, 0, 0, 1,
+	}
+	k.view_proj = k.view_proj * m
+	k.eye.xyz = {f32(step.x), f32(step.y), f32(step.z)}
+	return true
+}
+
 @(private = "file")
 ask :: proc(t: ^Textures, cache, page, mip: int) -> bool {
 	c := &t.caches[cache]
 	owner := t.owners[cache][c.owner[page]]
 	p := t.pictures[owner]
 	if p.next != nil do return true // will be asked for again when the new one is there
-	for &cell in t.cells do if cell.state == .Free {
+	for &cell, i in t.cells do if cell.state == .Free {
+		if b := &t.staging[i / CELLS_TOGETHER]; b.native == nil do b^ = gpu.create_buffer("texture pages on their way", t.cell_bytes * CELLS_TOGETHER, true)
 		s := c.spaces[p.space]
 		last := page == s.first + s.count - 1
 		cell = {state = .Asked, picture = owner, file = p.file, page = page, local = page - s.first, mip = last ? max(int) : mip, wanted = t.frame, asked = time.tick_now()}
@@ -707,14 +894,18 @@ settle_bias :: proc(t: ^Textures) {
 	b := &t.numbers.bias
 	if t.frozen || !t.heard do return
 	full: f32
-	for &c in t.caches {
+	grows := false
+	for &c, k in t.caches {
+		if len(c.slots) == 0 do continue
 		used := 0
 		for s in c.slots do if s.page != texture.NO_PAGE && (s.pinned || c.frame - s.used < 2 * WISH_EVERY) do used += 1
-		full = max(full, f32(used) / f32(len(c.slots)))
+		t.filled[k] = f32(used) / f32(len(c.slots))
+		full = max(full, t.filled[k])
+		grows |= t.filled[k] > 0.55 && can_grow(t, k)
 	}
 	t.numbers.full = full
 	// Some places are always empty, so that pages can come.
-	t.crowded = full > 0.7 ? t.crowded + 1 : 0
+	t.crowded = full > 0.7 && !grows ? t.crowded + 1 : 0
 	t.roomy = full < 0.45 ? t.roomy + 1 : 0
 	if t.crowded >= 8 {
 		b^ = min(b^ + 0.25, 4)

@@ -7,6 +7,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:log"
 import "core:math"
+import "core:math/linalg"
 import "core:os"
 import "core:testing"
 import "core:time"
@@ -277,4 +278,78 @@ ground_in_pages_looks_like_whole_pictures :: proc(t: ^testing.T) {
 	mean, share := apart(taken[0], taken[1], 24)
 	log.infof("ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
 	testing.expectf(t, mean < 2.5 && share < 0.01, "ground: %.3f of 255 apart, %.3f %% by more than 24", mean, share * 100)
+}
+
+// The pools follow a limit for all memory: they shrink when it does, the picture stays whole, and they grow again.
+@(test)
+pictures_give_way_when_memory_is_short :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	folder := fmt.tprintf("build/test_memory_%d", os.get_pid())
+	defer os.remove_all(folder)
+	make_pictures(t, folder)
+	b: Pages_Bench
+	if !pages_start(t, &b, folder) do return
+	defer pages_end(&b)
+	p, r := b.materials.pages, b.stage.r
+	AWAY :: 1.6
+	truth: [len(SIZES)][]byte
+	defer for x in truth do delete(x)
+	for ball in 0 ..< len(SIZES) {
+		show_ball(&b, ball, AWAY)
+		pages_settle(t, &b)
+		truth[ball] = colors_of(&b)
+	}
+	render.grow_pools(p, {3, 2})
+	stage_draw(&b.stage, 30, 0)
+	look :: proc(t: ^testing.T, b: ^Pages_Bench, truth: [][]byte, what: string) {
+		for ball in 0 ..< len(SIZES) {
+			show_ball(b, ball, AWAY)
+			pages_settle(t, b)
+			now := colors_of(b)
+			defer delete(now)
+			_, share := apart(now, truth[ball], 24)
+			testing.expectf(t, share < 0.002, "%s, picture %d: %.2f %% of the pixels are wrong", what, ball, share * 100)
+		}
+	}
+	testing.expect_value(t, p.layers, [2]int{3, 2})
+	look(t, &b, truth[:], "after growing")
+	r.settings.memory_budget = r.memory.total - 30_000_000
+	stage_draw(&b.stage, 60, 0)
+	testing.expectf(t, p.layers[0] + p.layers[1] < 5 && r.memory.over == 0 && r.memory.total <= r.memory.limit, "%v layers, %d of %d bytes", p.layers, r.memory.total, r.memory.limit)
+	look(t, &b, truth[:], "with less memory")
+	r.settings.memory_budget = 1_000_000 // cannot be
+	stage_draw(&b.stage, 60, 0)
+	testing.expect(t, p.layers == {1, 1} && r.memory.over > 0)
+	look(t, &b, truth[:], "with none")
+}
+
+// Pages are asked for from where the camera will be: a point must land where it does for a camera that has gone on.
+@(test)
+looking_ahead_is_where_the_camera_goes :: proc(t: ^testing.T) {
+	seen_by :: proc(c: render.Camera) -> matrix[4, 4]f32 {
+		x, y, f := c.right, c.up, c.forward
+		return {f32(x.x), f32(x.y), f32(x.z), 0, f32(y.x), f32(y.y), f32(y.z), 0, 0, 0, 0, 0.1, f32(f.x), f32(f.y), f32(f.z), 0}
+	}
+	at :: proc(i: int) -> (c: render.Camera) {
+		turn := linalg.quaternion_angle_axis_f64(f64(i) * 0.004, linalg.normalize([3]f64{0.3, 1, 0.2}))
+		c.right, c.up, c.forward = linalg.mul(turn, [3]f64{1, 0, 0}), linalg.mul(turn, [3]f64{0, 1, 0}), linalg.mul(turn, [3]f64{0, 0, 1})
+		c.position, c.fov_y = {6.4e6 + f64(i) * 0.3, 1000, f64(i) * 0.2}, 1
+		return
+	}
+	r := new(render.Renderer, context.temp_allocator)
+	r.camera, r.step = at(0), 1.0 / 60
+	now, later := at(1), at(16)
+	k := render.Frame_Constants{view_proj = seen_by(now)}
+	testing.expect(t, render.look_ahead(r, &k, now, 0.25))
+	for p in ([][3]f64{{5, 2, 30}, {-20, 1, 12}, {3, -8, 80}}) {
+		world := now.position + p
+		a := now.position - world
+		q := world - later.position
+		guess := k.view_proj * [4]f32{f32(-a.x), f32(-a.y), f32(-a.z), 1}
+		truth := seen_by(later) * [4]f32{f32(q.x), f32(q.y), f32(q.z), 1}
+		testing.expectf(t, linalg.length(guess - truth) < 0.01, "%v instead of %v", guess, truth)
+	}
+	still := render.Frame_Constants{}
+	r.camera = now
+	testing.expect(t, !render.look_ahead(r, &still, now, 0.25))
 }
