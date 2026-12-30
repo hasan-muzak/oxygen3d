@@ -109,7 +109,7 @@ Rain :: struct {
 // Single drops run downhill, take earth where they are fast and leave it where they slow down. Makes gullies and the
 // flat fans below them. Nothing is lost: what a drop still carries at its end stays there.
 rain :: proc(height: []f32, wide, tall: int, spacing: f64, r: Rain) {
-	KEEP, HOLD, TAKE, LEAVE, DRY :: f32(0.35), f32(3), f32(0.3), f32(0.3), f32(0.03)
+	KEEP, HOLD, TAKE, LEAVE, DRY :: f32(0.2), f32(4), f32(0.12), f32(0.08), f32(0.05)
 	unit := f32(1 / spacing) // heights in samples, so slopes are what they look like
 	if wide < 4 || tall < 4 do return
 	for n in 0 ..< r.drops {
@@ -117,7 +117,8 @@ rain :: proc(height: []f32, wide, tall: int, spacing: f64, r: Rain) {
 		p := [2]f32{f32(a) / 4294967296 * f32(wide - 3) + 1, f32(b) / 4294967296 * f32(tall - 3) + 1}
 		dir: [2]f32
 		speed, water, load: f32 = 1, 1, 0
-		for _ in 0 ..< 48 {
+		steep: f32 = -1 // of the last steps together: following every bump, drops would build ripples
+		for _ in 0 ..< 96 { // by then it is dry, and has left its earth on the way and not in a heap
 			i, j := int(p.x), int(p.y)
 			if i < 1 || j < 1 || i >= wide - 2 || j >= tall - 2 do break
 			u, v := p.x - f32(i), p.y - f32(j)
@@ -136,11 +137,12 @@ rain :: proc(height: []f32, wide, tall: int, spacing: f64, r: Rain) {
 			here := math.lerp(math.lerp(h00, h10, u), math.lerp(h01, h11, u), v)
 			there := math.lerp(math.lerp(height[m], height[m + 1], s), math.lerp(height[m + wide], height[m + wide + 1], s), t)
 			fall := (here - there) * unit
-			room := max(fall, 0.01) * speed * water * HOLD
+			steep = steep < 0 ? max(fall, 0) : math.lerp(steep, max(fall, 0), f32(0.15))
+			room := max(steep, 0.01) * speed * water * HOLD
 			change: f32 // in samples, what the ground gains
 			if fall < 0 do change = min(-fall, load) // fills the hole behind it
 			else if load > room do change = (load - room) * LEAVE
-			else do change = -min((room - load) * TAKE, fall)
+			else do change = -min((room - load) * TAKE, fall * 0.5)
 			load -= change
 			spread(height, wide, tall, p, change * f32(spacing))
 			speed = math.sqrt(max(speed * speed + fall * 4, 0))

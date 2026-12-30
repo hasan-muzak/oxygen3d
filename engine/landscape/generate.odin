@@ -111,7 +111,12 @@ erode :: proc(height: []f32, size: int, spacing: f64, r: Recipe) {
 		carve_mountains(height, size, spacing, r)
 	}
 	if r.slides > 0 do slide(height, size, size, spacing, math.tan(f32(math.to_radians(42.0))), r.slides)
-	if r.drops > 0 do rain(height, size, size, spacing, {drops = int(r.drops * f32(len(height))), seed = r.seed + 99})
+	// Between showers the soil creeps, which takes away the small heaps and leaves the gullies.
+	SHOWERS :: 5
+	if r.drops > 0 do for i in 0 ..< SHOWERS {
+		rain(height, size, size, spacing, {drops = int(r.drops * f32(len(height))) / SHOWERS, seed = r.seed + 99 + u32(i)})
+		creep(height, size, size, 0.35)
+	}
 	if r.slides > 0 do slide(height, size, size, spacing, math.tan(f32(math.to_radians(44.0))), r.slides / 4)
 }
 
@@ -147,8 +152,9 @@ carve_mountains :: proc(height: []f32, size: int, spacing: f64, r: Recipe) {
 		}
 		delete(shape)
 		shape, have = now, n
-		if step > 1 do carve(shape, n, n, wide * spacing, step == 8 ? r.valleys : step == 4 ? r.valleys / 3 : r.valleys / 10, r.depth, up)
-		for _ in 0 ..< 2 do creep(shape, n, n, 0.7) // streams one sample wide would look like a comb
+		if step >= 4 do carve(shape, n, n, wide * spacing, step == 8 ? r.valleys : r.valleys / 3, r.depth, up)
+		// Streams one sample wide would look like a comb once they are drawn finer. The smallest gullies are left to the rain.
+		for _ in 0 ..< (step >= 4 ? 3 : 2) do creep(shape, n, n, 0.7)
 	}
 	if shape == nil do return
 	defer delete(shape)

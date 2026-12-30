@@ -227,11 +227,13 @@ plan_models :: proc(name: string, set: Model_Set, rules: []Model_Rule) -> (p: Mo
 		s.chance = {rule.share, f32(grid), scale[0], scale[1]}
 		s.levels = {first_bucket[at], i32(len(model.levels)), rule.clump, 0}
 		for level, k in model.levels do s.steps[k] = level.height
+		// Plants know these only; the others belong to the ground.
 		inputs := #partial [Input]Maybe([2]f32) {
 			.Slope = rule.slope, .Height = rule.height,
 			.Forest = rule.forest, .Moisture = rule.moisture, .Cold = rule.cold, .Sand = rule.sand,
 		}
 		for input, k in inputs {
+			if k > .Sand do break
 			s.ramps[k] = {-1e9, 1}
 			if r, limited := input.?; limited {
 				if r[0] == r[1] do return {}, fmt.tprintf("%s: the two ends of %v for \"%s\" are the same", name, k, rule.model)

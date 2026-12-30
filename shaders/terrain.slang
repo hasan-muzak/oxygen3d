@@ -54,6 +54,34 @@ struct Detail {
     float  roughness, occlusion;
 };
 
+// The ground is divided into triangles, and every corner has a place and a turn of its own in the texture, so nothing repeats
+// (Heitz and Neyret, 2018; Mikkelsen, 2022). Instead of three samples, one corner is picked by chance, the nearer the more often.
+struct Turned {
+    float2 uv, along;  // along: cosine and sine of the turn
+};
+
+Turned pick_corner(float2 uv, float pick, uint seed) {
+    float2 skew = float2(uv.x - uv.y * 0.57735027, uv.y * 1.15470054) * 1.7;
+    float2 base = floor(skew), f = skew - base;
+    float3 w = f.x + f.y < 1 ? float3(1 - f.x - f.y, f.x, f.y) : float3(f.x + f.y - 1, 1 - f.y, 1 - f.x);
+    int2   a = int2(base);
+    int2   c0 = f.x + f.y < 1 ? a : a + 1, c1 = a + int2(1, 0), c2 = a + int2(0, 1);
+    w = w * w * w;
+    w = w * w; // narrow borders, or two pictures would lie over each other everywhere
+    w /= w.x + w.y + w.z;
+    int2  c = pick < w.x ? c0 : pick < w.x + w.y ? c1 : c2;
+    // Places in the texture come back after 256 tiles, and so must this.
+    int2  whole = int2(c.x & 0xffff, c.y & 0xffff);
+    uint  h = hash3(int3(whole, int(seed)), 211u);
+    float turn = float(h & 1023u) * (2 * PI / 1024);
+    Turned t;
+    t.along = float2(cos(turn), sin(turn));
+    t.uv = float2(uv.x * t.along.x - uv.y * t.along.y, uv.x * t.along.y + uv.y * t.along.x) + float2((h >> 10) & 1023u, (h >> 20) & 1023u) / 1024.0;
+    return t;
+}
+
+float2 turned(float2 v, float2 along) { return float2(v.x * along.x - v.y * along.y, v.x * along.y + v.y * along.x); }
+
 // Textures of the strongest layers. One side of the ground and one size of the
 // texture are picked by chance for every pixel; the temporal filter mixes them.
 Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, float noise) {
@@ -94,9 +122,13 @@ Detail ground_detail(Weights w, float3 world, float3 n, float3 dx, float3 dy, fl
         float2 uv = float2(l.offset[axes.x], l.offset[axes.y]) * shrink + float2(p[axes.x], p[axes.y]) * scale;
         float2 gx = float2(px[axes.x], px[axes.y]) * scale, gy = float2(py[axes.x], py[axes.y]) * scale;
         uv.y = -uv.y; gx.y = -gx.y; gy.y = -gy.y; // pictures start at the top
-        colors[k] = layer_colors.SampleGrad(tiling, float3(uv, best[k]), gx, gy);
-        details[k] = layer_details.SampleGrad(tiling, float3(uv, best[k]), gx, gy);
-        details[k].xy = (details[k].xy * 2 - 1) * l.offset.w;
+        Turned t = pick_corner(uv, frac(noise * 3.7 + 0.37), uint(best[k]));
+        gx = turned(gx, t.along);
+        gy = turned(gy, t.along);
+        colors[k] = layer_colors.SampleGrad(tiling, float3(t.uv, best[k]), gx, gy);
+        details[k] = layer_details.SampleGrad(tiling, float3(t.uv, best[k]), gx, gy);
+        // Normals count upwards, pictures downwards: the way back is the same turn there.
+        details[k].xy = turned((details[k].xy * 2 - 1) * l.offset.w, t.along);
         high[k] = share[k] * 1.5 + colors[k].a;
     }
     // Stones stick out of the grass instead of fading into it.

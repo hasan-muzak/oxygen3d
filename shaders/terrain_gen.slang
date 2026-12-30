@@ -123,6 +123,8 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
     float3 local = (here - up * h) + q.snap.xyz;
     float variation = octave(q.origin.xyz, local, min(q.origin.w, 12), 71u)
                     + 0.5 * octave(q.origin.xyz, local, min(q.origin.w + 1, 17), 73u);
+    // Edges between layers are frayed down to a metre or two.
+    float fray = variation + 0.5 * octave(q.origin.xyz, local, min(q.origin.w + 2, 19), 79u) + 0.35 * octave(q.origin.xyz, local, min(q.origin.w + 3, 21), 87u);
     float slope = 1 - dot(n, up) * dot(n, up), forest = 0;
 #ifdef LAYERS
     float4 cover = natural_cover(q, local, h);
@@ -139,7 +141,7 @@ void gen_surface(uint3 id : SV_DispatchThreadID) {
     Weights painted;
     signs.xy = marks_at(q.origin.xyz, local, q.origin.w + 2, painted.low, painted.high);
 #endif
-    Weights w = ground_weights(ground_rules[0], float2(degrees, h), cover, signs, variation);
+    Weights w = ground_weights(ground_rules[0], float2(degrees, h), cover, signs, fray);
 #ifdef MAPS
     w = paint_over(w, painted);
 #endif

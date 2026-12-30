@@ -19,7 +19,7 @@ struct Spread {
     float4 chance;   // x: share of the places, y: grid, zw: scale from and to
     float4 steps;    // height on the screen down to which each level of detail is used
     int4   levels;   // x: first bucket, y: number of levels, z: how much it grows in clumps, in percent
-    float4 ramps[4]; // as in material.slang
+    float4 ramps[4]; // the first six inputs of material.slang
 };
 
 struct Grid_Set {
