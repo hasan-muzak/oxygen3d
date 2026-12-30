@@ -281,7 +281,7 @@ textures_panel :: proc(ui: ^mu.Context, r: ^render.Renderer) {
 		defer mu.pop_id(ui)
 		n := &t.numbers
 		say(ui, "pictures in pages", fmt.tprintf("%d; %d pages on their way", len(t.pictures), render.textures_pending(t)))
-		say(ui, "room for pages", fmt.tprintf("%d + %d of at most %d + %d layers", t.layers[0], t.layers[1], t.settings.folder_layers, t.settings.single_layers))
+		say(ui, "room for pages", fmt.tprintf("%d + %d + %d of at most %d + %d + %d layers", t.layers[0], t.layers[1], t.layers[2], t.settings.folder_layers, t.settings.single_layers, t.settings.light_layers))
 		say(ui, "seen just now", fmt.tprintf("%d pages, %d missing; %.0f %% of the room", n.seen, n.missing, n.full * 100))
 		say(ui, "coarser than asked", fmt.tprintf("%.2f mips, and all by %.2f to fit", n.coarser, n.bias))
 		say(ui, "copied", fmt.tprintf("%d now, %d since the start, %s", n.copied, n.copied_all, bytes_text(f64(n.bytes_all))))

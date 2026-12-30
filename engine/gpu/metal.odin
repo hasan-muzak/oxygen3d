@@ -144,6 +144,7 @@ native_format :: proc(f: Format) -> MTL.PixelFormat {
 	case .BC4:     return .BC4_RUnorm
 	case .BC5:     return .BC5_RGUnorm
 	case .BC7:     return .BC7_RGBAUnorm
+	case .BC6H:    return .BC6H_RGBUfloat
 	}
 	return .Invalid
 }

@@ -93,6 +93,17 @@ is told by a hash of the files and of the settings. Without the sources, the coo
 
 A folder of 1024 x 1024 takes 6 MB on disk. The four of the Gallery take about a second to cook.
 
+## Pictures of light
+
+A `Picture` node whose file ends in `.hdr` reads light instead of colours, up to 65504 times as bright as white, for things
+that glow or for skies on a screen. The file must be a Radiance one with rgbe pixels, rows from top to bottom. It is kept as
+BC6H, 16 bytes for 4 x 4 pixels, written in the four modes with one line through the colours. The GPU reads 786,432 values
+out of random blocks exactly as the program does. A smooth picture came back 0.12 of 255 off; rgbe itself rounds by more.
+
+They lie in a pool of their own of up to 4 layers (6.9 MB each), which only exists when there is such a picture. The table
+has room for three of 8192 x 8192. Scenes without them got no slower (gallery 13.40 and 13.41 ms, ground 10.31 and 10.30 ms,
+medians of four runs before and after). Folders of materials take no `.hdr`, and with `whole` pictures light is cut off at 1.
+
 ## In a frame
 
 1. Take over pictures that a thread has opened. The last page of each is fetched first and stays for good.
@@ -167,7 +178,7 @@ Measured on an M4, `--view ground`, 200 frames each, one run, medians:
 It is off by default, for two reasons. It takes about 106 to 118 MB more. And the picture is not quite the same: 2.7 of 255
 apart in the test, 3.8 in the view of the ground before the pool got its present size; ground that is far away and seen at a
 flat angle is softer, which shows on dark rock between snow. In a fast flight some pages come late and are coarse at first.
-Decals and roads are not drawn into the pages, and the views of the pages of pictures switch back to the usual way.
+Decals are not drawn into the pages, and the views of the pages of pictures switch back to the usual way.
 
 ## Trees and stones
 
@@ -196,5 +207,5 @@ For the ground they have a shader of their own: even unused, they cost 0.17 ms t
 
 ## Limits today
 
-- The table has room for 262,144 pages: 35 folders and 11 single pictures of 8192 x 8192.
-- No HDR (BC6H), and no picture that does not repeat.
+- The table has room for 262,144 pages: 35 folders, 8 single pictures and 3 pictures of light of 8192 x 8192.
+- No picture that does not repeat, and light only from `.hdr`, not from `.exr`.

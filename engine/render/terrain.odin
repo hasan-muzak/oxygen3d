@@ -235,7 +235,7 @@ terrain_draw_patches :: proc(r: ^Renderer, pipeline: gpu.Render_Pipeline, frame:
 		append(&textures, t.weights[0], t.weights[1])
 		if m.pages != nil {
 			bind_pages(m.pages, &buffers)
-			append(&textures, ..m.pages.pools[:])
+			append(&textures, ..m.pages.pools[:3]) // no layer holds light
 			samplers[1] = m.pages.sampler
 			g := &t.pages
 			switch way {

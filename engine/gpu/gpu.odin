@@ -25,6 +25,7 @@ Format :: enum {
 	BC4, // one channel, 8 bytes
 	BC5, // two channels, 16 bytes
 	BC7, // four channels, 16 bytes
+	BC6H, // light without alpha, 16 bytes
 }
 
 Usage :: enum {

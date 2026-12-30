@@ -401,7 +401,7 @@ pictures_give_way_when_memory_is_short :: proc(t: ^testing.T) {
 		pages_settle(t, &b)
 		truth[ball] = colors_of(&b)
 	}
-	render.grow_pools(p, {3, 2})
+	render.grow_pools(p, {3, 2, 0})
 	stage_draw(&b.stage, 30, 0)
 	look :: proc(t: ^testing.T, b: ^Pages_Bench, truth: [][]byte, what: string) {
 		for ball in 0 ..< len(SIZES) {
@@ -413,7 +413,7 @@ pictures_give_way_when_memory_is_short :: proc(t: ^testing.T) {
 			testing.expectf(t, share < 0.002, "%s, picture %d: %.2f %% of the pixels are wrong", what, ball, share * 100)
 		}
 	}
-	testing.expect_value(t, p.layers, [2]int{3, 2})
+	testing.expect_value(t, p.layers, [3]int{3, 2, 0})
 	look(t, &b, truth[:], "after growing")
 	r.settings.memory_budget = r.memory.total - 30_000_000
 	stage_draw(&b.stage, 60, 0)
@@ -421,7 +421,7 @@ pictures_give_way_when_memory_is_short :: proc(t: ^testing.T) {
 	look(t, &b, truth[:], "with less memory")
 	r.settings.memory_budget = 1_000_000 // cannot be
 	stage_draw(&b.stage, 60, 0)
-	testing.expect(t, p.layers == {1, 1} && r.memory.over > 0)
+	testing.expect(t, p.layers == {1, 1, 0} && r.memory.over > 0)
 	look(t, &b, truth[:], "with none")
 }
 
@@ -454,4 +454,50 @@ looking_ahead_is_where_the_camera_goes :: proc(t: ^testing.T) {
 	still := render.Frame_Constants{}
 	r.camera = now
 	testing.expect(t, !render.look_ahead(r, &still, now, 0.25))
+}
+
+// A picture of light, sixteen times as bright as another and shown at a sixteenth, looks like that other one.
+@(test)
+light_looks_like_other_pictures :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator()
+	folder := fmt.tprintf("build/test_light_%d", os.get_pid())
+	defer os.remove_all(folder)
+	make_pictures(t, folder)
+	N :: 1024
+	w, h, n: i32
+	raw := stbi.load(fmt.ctprintf("%s/0.png", folder), &w, &h, &n, 3)
+	if !testing.expect(t, raw != nil && w == N && h == N) do return
+	defer stbi.image_free(raw)
+	light := make([]f32, N * N * 3)
+	defer delete(light)
+	for &v, i in light {
+		s := f32(raw[i]) / 255
+		v = 16 * (s <= 0.04045 ? s / 12.92 : math.pow((s + 0.055) / 1.055, 2.4))
+	}
+	testing.expect(t, stbi.write_hdr(fmt.ctprintf("%s/1.hdr", folder), N, N, 3, raw_data(light)) != 0)
+	text := fmt.tprintf(`{{version: 1, nodes: [
+		{{name: "picture", kind: "Picture", at: [0, 0], set: {{File: "%s/1.hdr"}}}},
+		{{name: "less", kind: "Multiply", at: [0, 0], in: {{A: "picture.RGB", B: [0.0625, 0.0625, 0.0625]}}}},
+		{{name: "out", kind: "Output", at: [0, 0], in: {{Base_Color: "less.Out", Roughness: 0.5}}}},
+	]}}`, folder)
+	testing.expect(t, os.write_entire_file(fmt.tprintf("%s/m1.json", folder), text) == nil)
+	b: Pages_Bench
+	if !pages_start(t, &b, folder) do return
+	defer pages_end(&b)
+	for away in VIEWS {
+		taken: [2][]byte
+		defer for p in taken do delete(p)
+		for ball in 0 ..< 2 {
+			show_ball(&b, ball, away)
+			pages_settle(t, &b)
+			taken[ball] = colors_of(&b)
+		}
+		mean, share := difference(taken[0], taken[1], 6)
+		log.infof("%.2f away: %.3f of 255 apart, %.4f %% by more than 6", away, mean, share * 100)
+		// 0.5 of it is the file, whose writer rounds everything down.
+		testing.expectf(t, mean < 1.8 && share < 0.001, "%.2f away: %.3f of 255 apart, %.3f %% by more than 6", away, mean, share * 100)
+	}
+	for problem in render.picture_problems(&b.materials) do testing.expectf(t, false, "%s", problem)
+	p := b.materials.pages
+	testing.expect(t, p.layers[2] == 1 && len(p.caches[2].spaces) == 1, "light has no pool of its own")
 }

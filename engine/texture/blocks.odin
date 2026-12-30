@@ -11,6 +11,7 @@ Block_Format :: enum u32 {
 	BC4 = 1, // 8 bytes: r
 	BC5,     // 16 bytes: r and g
 	BC7,     // 16 bytes: rgba
+	BC6H,    // 16 bytes: rgb as light, see light.odin
 }
 
 block_bytes :: proc(f: Block_Format) -> int { return f == .BC4 ? 8 : 16 }
@@ -28,6 +29,7 @@ compress :: proc(f: Block_Format, pixels: [][4]u8, width, height: int, out: []by
 			write_line(out[at:], &b, 0)
 			write_line(out[at + 8:], &b, 1)
 		case .BC7: write_mode_6(out[at:], &b)
+		case .BC6H: panic("light is compressed by compress_light")
 		}
 		at += block_bytes(f)
 	}
@@ -44,6 +46,7 @@ decompress :: proc(f: Block_Format, data: []byte, width, height: int, out: [][4]
 			read_line(data[at:], &b, 0)
 			read_line(data[at + 8:], &b, 1)
 		case .BC7: read_mode_6(data[at:], &b)
+		case .BC6H: panic("light is read by decompress_light")
 		}
 		for y in 0 ..< 4 do for x in 0 ..< 4 do out[(by + y) * width + bx + x] = b[y * 4 + x]
 		at += block_bytes(f)

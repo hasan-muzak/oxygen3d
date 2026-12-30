@@ -1,10 +1,14 @@
 // Reads pictures that lie in memory in pages; see engine/render/textures.odin and docs/textures.md. What it
 // binds follows whatever was declared before it was included; see bind_pages.
 
+#ifndef PAGE_LIGHT
+#define PAGE_LIGHT 1  // pictures may hold light (.hdr), in a pool of their own
+#endif
+
 // Must match Sheet in engine/render/textures.odin.
 struct Sheet {
-    uint shape;      // binary logarithms of width and height, 5 bits each, then the number of grids; highest bit: is there
-    uint mean[3];
+    uint shape;      // binary logarithms of width and height, 5 bits each, then the number of grids; highest bit: is there; the one below: holds light
+    uint mean[3];     // 4 bytes for each plane, or the three floats of light
     uint first[12];  // page of each grid, then the one with the small mips. In the first sheet: frame, mips to be off by
 };
 StructuredBuffer<Sheet>          sheets;
@@ -13,6 +17,9 @@ RWStructuredBuffer<Atomic<uint>> page_wishes;
 Texture2DArray<float4>           page_colors;
 Texture2DArray<float2>           page_slopes;
 Texture2DArray<float2>           page_rest;
+#if PAGE_LIGHT
+Texture2DArray<float4>           page_light;
+#endif
 SamplerState                     page_sampler;
 
 static const uint PAGE = 128;           // pixels, without the border. PAGE in textures.odin
@@ -135,9 +142,18 @@ Page_Spot find_page(uint sheet, float2 uv, float2 gx, float2 gy, bool ask) {
 }
 
 // `plane` 0: colour (square root) with height, 1: slope, 2: roughness and occlusion.
-float4 page_mean(uint sheet, uint plane) { return unpackUnorm4x8ToFloat(sheets[sheet].mean[plane]); }
+float4 page_mean(uint sheet, uint plane) {
+#if PAGE_LIGHT
+    if ((sheets[sheet].shape >> 30 & 1) != 0) return float4(sqrt(float3(asfloat(sheets[sheet].mean[0]), asfloat(sheets[sheet].mean[1]), asfloat(sheets[sheet].mean[2]))), 1);
+#endif
+    return unpackUnorm4x8ToFloat(sheets[sheet].mean[plane]);
+}
 
+// Light comes as its square root too, so nobody else has to know the difference.
 float4 read_color_page(Page_Spot s) {
+#if PAGE_LIGHT
+    [branch] if (s.there && (sheets[s.sheet].shape >> 30 & 1) != 0) return float4(sqrt(page_light.SampleGrad(page_sampler, s.place, s.gx, s.gy).rgb), 1);
+#endif
     return s.there ? page_colors.SampleGrad(page_sampler, s.place, s.gx, s.gy) : page_mean(s.sheet, 0);
 }
 

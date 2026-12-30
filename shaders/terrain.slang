@@ -32,6 +32,7 @@ ConstantBuffer<Ground_Layers> ground;
 Texture2DArray<float4>    weights_low;
 Texture2DArray<float4>    weights_high;
 #if PAGES
+#define PAGE_LIGHT 0  // no layer of the ground does
 #include "pages.slang"
 #if GROUND
 #include "ground_pages.slang"
