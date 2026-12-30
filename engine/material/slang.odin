@@ -19,6 +19,7 @@ Pass :: enum u8 {
 	Shadow,
 	Glass,   // over the finished light; only for the model of that name
 	Preview, // lit in one go, for the editor
+	Decal,   // over what is in the G-buffer already; only for the model of that name
 	// The same for the members of a crowd, whose places are on the GPU. Those that fade change from one level of detail
 	// to another.
 	Crowd_Solid,
@@ -128,11 +129,11 @@ compile_graph :: proc(g: ^Graph, shared: []Parameter = nil, switches: map[string
 		s := &seen[level]
 		still := all_are(b, moved[level][.World_Offset], 0)
 		solid := false
-		if k, ok := is_constant(b, s[.Opacity]); ok do solid = k.x >= c.cutoff
+		if k, ok := is_constant(b, s[.Opacity]); ok do solid = k.x >= (c.model == .Decal ? 1 : c.cutoff)
 		c.moves ||= !still
 		c.masked ||= !solid
 		usual, fixed := is_constant(b, s[.Specular])
-		c.special ||= c.model != .Glass && (c.model not_in bit_set[Model]{.Standard, .Leaf} || !fixed || usual.x != 0.5 || !all_are(b, s[.Emissive], 0))
+		c.special ||= c.model != .Glass && c.model != .Decal && (c.model not_in bit_set[Model]{.Standard, .Leaf} || !fixed || usual.x != 0.5 || !all_are(b, s[.Emissive], 0))
 	}
 	for level in Level do c.code[level] = generate(builders[level], c.model, moved[level][.World_Offset], seen[level])
 	return
@@ -342,7 +343,7 @@ expression :: proc(b: ^Builder, w: ^Writer, v: Value) -> string {
 			// While points are moved there are no neighbours to compare with.
 			t := TYPE_NAMES[b.values[v.args[0]].type]
 			if w.stage == .Vertex do append(&parts, fmt.tprintf("%s(0)", t), fmt.tprintf("%s(0)", t))
-			else do append(&parts, fmt.tprintf("ddx(%s)", a[0]), fmt.tprintf("ddy(%s)", a[0]))
+			else do append(&parts, fmt.tprintf("STEP_X(%s)", a[0]), fmt.tprintf("STEP_Y(%s)", a[0]))
 		}
 		append(&parts, ..a[1:v.count])
 		return fmt.tprintf("%s(%s)", c.name, strings.join(parts[:], ", ", context.temp_allocator))
@@ -385,7 +386,8 @@ expression :: proc(b: ^Builder, w: ^Writer, v: Value) -> string {
 needs_shader :: proc(c: ^Compiled, for_pass: Pass) -> bool {
 	pass, _, _ := plain_pass(for_pass)
 	if c.model == .Glass do return pass == .Glass || pass == .Preview
-	if pass == .Glass do return false
+	if c.model == .Decal do return pass == .Decal || pass == .Preview
+	if pass == .Glass || pass == .Decal do return false
 	return pass != .Shadow || c.masked || c.moves
 }
 
@@ -399,8 +401,8 @@ shader_text :: proc(c: ^Compiled, level: Level, for_pass: Pass) -> (text: string
 	special := c.special && (pass == .Solid || pass == .Moving)
 	fmt.sbprintf(&b, "// Made by engine/material; do not edit.\n#define MATERIAL 1\n#define MASKED %d\n#define BENDS %d\n#define MODEL %d\n#define THIN %d\n#define SPECIAL %d\n",
 		int(c.masked), int(c.moves), int(c.model), int(c.thin), int(special))
-	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n#define GLASS %d\n",
-		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview), int(pass == .Glass))
+	fmt.sbprintf(&b, "#define SHADOW %d\n#define MOVING %d\n#define SIDE %d\n#define PREVIEW %d\n#define GLASS %d\n#define DECAL %d\n",
+		int(pass == .Shadow), int(pass == .Moving), int(pass == .Side), int(pass == .Preview), int(pass == .Glass), int(pass == .Decal))
 	fmt.sbprintf(&b, "#define CROWD %d\n#define FADE %d\n", int(crowd), int(fading))
 	fmt.sbprintf(&b, "static const float CUTOFF = %s;\n", number_text(c.cutoff))
 	// First the one that declares what is bound, since the order of that counts.

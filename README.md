@@ -82,7 +82,7 @@ works, what it costs and what is missing.
 
 Things and crowds can wear materials made of nodes, which become shaders while the program runs. F8 opens the editor.
 
-    ./build/oxygen --scene=Gallery             # one ball of each; also Cliff, Vegetation, Wet, Stress
+    ./build/oxygen --scene=Gallery             # one ball of each; also Cliff, Vegetation, Wet, Decals, Stress
     ./build/oxygen --cook-materials            # make all shaders beforehand
 
 [docs/materials.md](docs/materials.md) explains them, [MATERIAL_SYSTEM_STATUS.md](MATERIAL_SYSTEM_STATUS.md) says what is done.

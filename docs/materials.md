@@ -5,7 +5,7 @@ it. Everything here lives in `engine/material` (which knows nothing about the GP
 `engine/overlay/materials.odin` (the editor) and `shaders/material_*.slang`. What is done, tested and measured is in
 [MATERIAL_SYSTEM_STATUS.md](../MATERIAL_SYSTEM_STATUS.md).
 
-    ./build/oxygen --scene=Gallery          # a ball of every material; also Cliff, Vegetation, Wet and Stress
+    ./build/oxygen --scene=Gallery          # a ball of every material; also Cliff, Vegetation, Wet, Decals and Stress
     ./build/oxygen --scene=Gallery --only=marble,leather
     ./build/oxygen --scene=Gallery --show-materials     # with the editor, F8
 
@@ -23,6 +23,7 @@ about it. What does not fit goes a way of its own:
 | Colour, metal, roughness, normal, occlusion, leaves, holes, bending | the G-buffer that was there |
 | Varnish, brushed metal, cloth, skin and wax, light of its own, other specular | drawn last, with two more targets that exist only while such a thing is seen; a second version of the lighting reads them |
 | Glass | after the light, far to near, over a copy of the picture |
+| Decals | boxes drawn over the finished G-buffer, before the light |
 
 Terrain and plants keep their own shaders. They do not use graphs yet.
 
@@ -92,6 +93,18 @@ Metal is one bit in the G-buffer. Values between take one or the other by chance
 Limits of glass: it sees the picture without other glass, only what is inside the picture (beyond its edge, the sky), it throws no
 shadow, and is missing in mirrors and in crowds.
 
+## Decals
+
+A material with the model *Decal* has no surface of its own. `Things.decals` holds boxes that wear it, and whatever lies in one gets its
+colour, roughness, normal, occlusion and metal, as far as its opacity says: ground, plants, things and crowds. Wet, snow, shadows and every
+model of light then work on the result.
+
+    append(&things.decals, render.make_decal(place, render.decal_turn(normal, up), {2, 1, 0.5}, number))
+
+The pass reads the G-buffer at its own pixel while it writes it, so decals lie over each other in their `order`. Metal does this with the
+memory of its tiles, Vulkan would with input attachments; DX12 has no such thing and would need a copy. Not there: light of their own,
+decals in mirrors and on glass, and decals that leave out some things or follow a moving one by themselves (move them along).
+
 ## Files
 
 `assets/materials/<name>.json` is a master or an instance, `functions/<name>.json` a graph to use inside others, `shared.json` numbers for all.
@@ -111,7 +124,7 @@ In code:
 For a crowd, set `Member_Desc.material`. The first member with a material decides the shader of its shape; others may have any
 instance of the same graph with the same switches.
 
-## The 25 materials
+## The 25 materials, and two for decals
 
 They are made for tests and as a start, from noise and patterns. None is a scan of the real thing. Nine of them (dry soil, wet mud, grass,
 sandy beach, wet sand, rocky cliff, mossy rock, weathered stone, snowy rock) also use the CC0 pictures that `assets/ground/fetch.py` fetches; without those they are grey.

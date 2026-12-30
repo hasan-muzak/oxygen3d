@@ -21,6 +21,7 @@ breaks. **Seen**: pictures of it were looked at. **Measured**: timed on the GPU.
 | Standard, metal, leaves, varnish, brushed, cloth, skin, unlit | Tested, seen | Light given back in even light: 0.83 to 1.02 of what came |
 | Glass, clear and frosted | Tested, seen | Limits in docs/materials.md |
 | Hexagons, boxes, scattered cells, parallax, detail bumps, height blending | Compiled, seen in some materials | No test compares their pictures |
+| Decals | Tested, seen | On a wall, a rock and the ground; Shader Validation clean. Limits in docs/materials.md |
 | Weather in graphs, wet and snow over all materials | Seen | In heavy rain; no test of materials through a day |
 | Bending in the wind | Seen, motion tested | A wave made by a material is written down to 0.01 pixel; plants in wind were only looked at |
 | Near and far level | Tested | Ten materials where the shader changes: colours differ by under 0.5 % on average |
@@ -28,6 +29,7 @@ breaks. **Seen**: pictures of it were looked at. **Measured**: timed on the GPU.
 | Cooking (`--cook-materials`) | Run by hand | 333 shaders, 12.8 MB, 16 s from nothing, 0.2 s when all are there |
 | 25 materials | Tested, seen | Made from patterns; nine use CC0 pictures |
 | Scenes: Gallery, Cliff, Vegetation, Wet | Seen | |
+| Scene: Decals | Seen | |
 | Scene: Stress | Seen | 6000 single bodies |
 | Editor (F8): graph, wires, undo, search, previews, parameters, shaders, memory, Slang | Tested, seen | By simulated clicks; typing in the real window was not tried |
 | Debug views of metal, model, special, own light, wrong numbers | Compiled | |
@@ -40,7 +42,6 @@ breaks. **Seen**: pictures of it were looked at. **Measured**: timed on the GPU.
 
 | Part | Why |
 |---|---|
-| Decals | Not started |
 | Skin blurred across the surface | Not started; light only reaches around the edge of the shadow |
 | Functions opened in the editor | Only through their files |
 | Graphs for terrain and plants | They keep their own shaders |

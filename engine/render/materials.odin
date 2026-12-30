@@ -227,6 +227,10 @@ pass_desc :: proc(c: ^material.Compiled, pass: material.Pass) -> (d: gpu.Render_
 		d.color, d.depth_clamp = .None, true
 		if !c.masked do d.fragment = ""
 	case .Glass:   d.color, d.depth_write = .RGBA16F, false
+	case .Decal:
+		// From behind, so that it is there as well while the camera is in the box.
+		append(&formats, GBUFFER_NORMALS)
+		d.depth, d.depth_write, d.cull = .None, false, .Front
 	case .Preview: d.color = .BGRA8
 	}
 	return
@@ -246,6 +250,7 @@ finish_pipe :: proc(data: rawptr, job: ^material.Job) -> (result: rawptr, proble
 	if has(job, "#define SHADOW 1\n") do pass = .Shadow
 	if has(job, "#define PREVIEW 1\n") do pass = .Preview
 	if has(job, "#define GLASS 1\n") do pass = .Glass
+	if has(job, "#define DECAL 1\n") do pass = .Decal
 	desc, formats := pass_desc(&c, pass)
 	desc.more_colors = formats[:]
 	p, wrong := gpu.create_render_pipeline_from(job.path, desc)

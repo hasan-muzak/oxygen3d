@@ -5,6 +5,15 @@
 #include "material_noise.slang"
 
 // What is known about a point of a body. Directions are in the world, places in metres.
+// How something changes to the next pixels. Next to an edge under a decal that says nothing, and counts as nothing.
+#if DECAL
+#define STEP_X(v) (m.steady.x * ddx(v))
+#define STEP_Y(v) (m.steady.y * ddy(v))
+#else
+#define STEP_X(v) ddx(v)
+#define STEP_Y(v) ddy(v)
+#endif
+
 struct Material_In {
     float3 place;        // in the world, starting again every 512 m
     float3 rest;         // in the body, before anything bends it, in metres of the world
@@ -21,6 +30,7 @@ struct Material_In {
     float  noise;        // another for each pixel and frame
     float  sharper;      // pictures are read finer by this factor
     uint   first;        // register of the material
+    float2 steady;       // 0 for a decal where the next pixel belongs to something else, or 1
 };
 
 struct Material_Out {
@@ -387,7 +397,7 @@ float height_share(float share, float a, float b, float contrast) {
 }
 
 float curvature(Material_In m, float strength) {
-    float3 nx = ddx(m.normal), ny = ddy(m.normal);
+    float3 nx = STEP_X(m.normal), ny = STEP_Y(m.normal);
     return clamp((safe_div(dot(nx, m.dx), dot(m.dx, m.dx)) + safe_div(dot(ny, m.dy), dot(m.dy, m.dy))) * 0.5 * strength, -1, 1);
 }
 

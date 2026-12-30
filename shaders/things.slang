@@ -6,6 +6,7 @@
 //   MODEL    see material_models.slang                  THIN     without thickness
 //   SPECIAL  writes two more targets
 //   PREVIEW  lit in one go, for the editor              GLASS    over the finished light
+//   DECAL    a box that changes what is in the G-buffer inside it
 #ifndef MATERIAL
 #define MATERIAL 0
 #define MODEL 0
@@ -15,6 +16,7 @@
 #define SPECIAL 0
 #define PREVIEW 0
 #define GLASS 0
+#define DECAL 0
 #endif
 #if PREVIEW || SPECIAL || GLASS
 #define MODELS 1
@@ -33,7 +35,9 @@ ConstantBuffer<Frame>          frame;
 #if SHADOW
 ConstantBuffer<Shadow_View>    view;
 #endif
+#if !DECAL
 StructuredBuffer<Thing_Vertex> vertices;
+#endif
 #if CROWD
 // Places that stay on the GPU; see crowd_common.slang. They are stiff.
 ConstantBuffer<Crowd_Eye>      eye;
@@ -47,7 +51,9 @@ StructuredBuffer<uint2>        list;
 #if MOVING
 StructuredBuffer<Thing_Vertex> vertices_before;
 #endif
+#if !DECAL
 StructuredBuffer<Bone>         bones;
+#endif
 StructuredBuffer<Body>         bodies;
 #endif
 #if MATERIAL
@@ -69,6 +75,12 @@ Texture2D<float4>              behind;    // the lit picture without glass, with
 Texture2DArray<float4>         sky;       // see sky_in_mirror
 SamplerState                   linear_clamp;
 StructuredBuffer<Exposure>     exposure;
+#endif
+#if DECAL
+Texture2D<float>               depth;
+// What was drawn so far at this pixel, one decal after the other. Last, since they take numbers of textures.
+[[vk::input_attachment_index(0)]] SubpassInput<float4> color_there;
+[[vk::input_attachment_index(1)]] SubpassInput<float4> normal_there;
 #endif
 #include "material_library.slang"
 #endif
@@ -99,7 +111,11 @@ Body body_of(uint place) {
 float3 body_stretch(Body b) { return b.wave.xyz; }
 #else
 Body   body_of(uint place) { return bodies[place]; }
+#if DECAL
+float3 body_stretch(Body b) { return b.wave.xyz; }  // the size of the box
+#else
 float3 body_stretch(Body b) { return float3(body_size(b)); }
+#endif
 #endif
 
 struct Varyings {
@@ -149,6 +165,7 @@ Material_In material_point(Body b, float3 at, float3 normal, float3 rest, float3
     m.time = now ? world.time.x : world.time.y;
     m.noise = 0;
     m.sharper = 1;
+    m.steady = 1;
     m.first = b.info.w >> 16;
     return m;
 }
@@ -204,6 +221,28 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 #endif
     return o;
 }
+#elif DECAL
+
+struct Box_Corner {
+    float4 position : SV_Position;
+    nointerpolation uint body : TEXCOORD0;
+};
+
+// The six sides of the box, two triangles each.
+[shader("vertex")]
+Box_Corner vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
+    static const uint2 CORNERS[6] = {uint2(0, 0), uint2(1, 0), uint2(1, 1), uint2(0, 0), uint2(1, 1), uint2(0, 1)};
+    uint   side = vertex / 6, corner = vertex % 6;
+    float2 q = float2(CORNERS[corner]) - 0.5;
+    float  out_ = side < 3 ? 0.5 : -0.5;
+    if (side >= 3) q.x = -q.x;  // so that all of them turn the same way
+    float3 p = side % 3 == 0 ? float3(out_, q) : side % 3 == 1 ? float3(q.y, out_, q.x) : float3(q, out_);
+    Body   b = bodies[instance];
+    Box_Corner o;
+    o.position = mul(frame.view_proj, float4(body_now(b, p * b.wave.xyz), 1));
+    o.body = instance;
+    return o;
+}
 #else
 
 [shader("vertex")]
@@ -250,7 +289,7 @@ Varyings vertex_main(uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
 }
 #endif
 
-#if MATERIAL && (!SHADOW || MASKED)
+#if MATERIAL && !DECAL && (!SHADOW || MASKED)
 Material_In material_pixel(Varyings i, Body b, float3 n) {
     Material_In m = material_point(b, i.world, n, i.rest, safe_normalize(i.rest_normal), i.uv, true);
     m.dx = ddx(i.world); m.dy = ddy(i.world);
@@ -281,7 +320,7 @@ Surface material_result(Material_In m, Material_Out o, Body b) {
     s.albedo = saturate(o.base_color);
     s.normal = bumped_normal(m, o.normal);
     // Bumps smaller than a pixel are roughness, or they would sparkle (Tokuyoshi and Kaplanyan 2019).
-    float3 nx = ddx(s.normal), ny = ddy(s.normal);
+    float3 nx = STEP_X(s.normal), ny = STEP_Y(s.normal);
     float  rough = saturate(o.roughness), a2 = rough * rough;
     a2 = sqrt(saturate(a2 * a2 + min(0.32 * (dot(nx, nx) + dot(ny, ny)), 0.18)));
     s.roughness = sqrt(a2);
@@ -428,6 +467,51 @@ float4 fragment_main(Varyings i) : SV_Target0 {
     c = through * (1 - fresnel(reflectance(s), saturate(dot(s.normal, m.view)))) + reflect_light(s, m.view, frame.sun.xyz, 0.02) * frame.sun_color.rgb + reflect_sky(s, m.view, 0, 0, preview_sky(r, s.roughness)) + s.glow;
 #endif
     return float4(preview_shown(c), 1);
+}
+#elif DECAL
+
+// Finds the point that the picture shows here, in the box, and mixes what the graph says into what is there.
+[shader("fragment")]
+GBuffer fragment_main(Box_Corner i) {
+    Body    b = bodies[i.body];
+    float   z = depth.Load(int3(int2(i.position.xy), 0)), away = frame.view.y / max(z, 1e-9);
+    Surface s = unpack_surface(color_there.SubpassLoad(), normal_there.SubpassLoad());
+    float2  size = float2(frame.size.xy);
+    float3  ray = view_ray(frame, i.position.xy / size), at = ray * away, n = s.normal;
+    float3  from = at - float3(b.now[0].w, b.now[1].w, b.now[2].w), stretch = b.wave.xyz;
+    float3  x = float3(b.now[0].x, b.now[1].x, b.now[2].x), y = float3(b.now[0].y, b.now[1].y, b.now[2].y), axis = float3(b.now[0].z, b.now[1].z, b.now[2].z);
+    float3  q = float3(dot(from, x), dot(from, y), dot(from, axis)) / stretch;
+    // Where the rays of the next pixels meet the plane of this one.
+    float3  right = frame.ray_x.xyz * 2 / size.x, down = frame.ray_y.xyz * -2 / size.y;
+    float   facing = min(dot(n, ray), -0.05 * length(ray));
+    float2  deeper = -away * float2(dot(n, right), dot(n, down)) / facing;
+    float2  wide = away * float2(length(right), length(down));
+    float2  steady = float2(select(abs(float2(ddx(away), ddy(away)) - deeper) < 4 * wide + 2 * abs(deeper), float2(1), float2(0)));
+    if (z <= 0 || any(abs(q) > 0.5)) discard;
+
+    Material_In m = material_point(b, at, n, q, float3(dot(n, x), dot(n, y), dot(n, axis)) * stretch, float2(q.x + 0.5, 0.5 - q.y), true);
+    m.dx = away * right + ray * deeper.x;
+    m.dy = away * down + ray * deeper.y;
+    m.steady = steady;
+    m.tangent = safe_normalize(x - n * dot(x, n));
+    m.screen = i.position.xy / size;
+    m.noise = pixel_noise(i.position.xy, frame.size.z);
+    m.sharper = frame.jitter.w;
+
+    // Less on what turns away from it, and towards both ends of the box.
+    float share = b.push.x * saturate((dot(n, axis) - b.push.y) / max(b.push.z - b.push.y, 1e-3)) * saturate((0.5 - abs(q.z)) * 10);
+#if MASKED
+    share *= saturate(material_opacity(m));
+#endif
+    Surface d = material_result(m, material_surface(m), b);
+    if (share < 1.0 / 512) discard;
+    s.albedo = lerp(s.albedo, d.albedo, share);
+    s.roughness = lerp(s.roughness, d.roughness, share);
+    s.occlusion *= lerp(1, d.occlusion, share);
+    s.normal = safe_normalize(lerp(n, d.normal, share));
+    // Metal is one bit, so a share of the pixels gets it.
+    if (share > (frame.size.z == 0 ? 0.5 : clamp(m.noise, 0.01, 0.99))) s.kind = d.kind;
+    return pack_surface(s);
 }
 #else
 

@@ -1,0 +1,19 @@
+{
+	"version": 1,
+	"nodes": [
+		{"name": "uv", "kind": "UV", "at": [0, 0]},
+		{"name": "split", "kind": "Split", "at": [230, 0], "in": {"A": "uv.Out"}},
+		{"name": "x", "kind": "Subtract", "at": [460, 0], "in": {"A": "split.X", "B": 0.5}},
+		{"name": "side", "kind": "Absolute", "at": [690, 0], "in": {"A": "x.Out"}},
+		{"name": "narrow", "kind": "Smoothstep", "at": [920, 0], "in": {"From": 0.12, "To": 0.48, "A": "side.Out"}},
+		{"name": "middle", "kind": "One_Minus", "at": [1150, 0], "in": {"A": "narrow.Out"}},
+		{"name": "down", "kind": "Smoothstep", "at": [460, 160], "in": {"From": 0.35, "To": 1, "A": "split.Y"}},
+		{"name": "up", "kind": "One_Minus", "at": [690, 160], "in": {"A": "down.Out"}},
+		{"name": "noise", "kind": "Noise", "at": [230, 320], "set": {"Octaves": "5"}, "in": {"Scale": 5}},
+		{"name": "patchy", "kind": "Smoothstep", "at": [460, 320], "in": {"From": 0.3, "To": 0.6, "A": "noise.Out"}},
+		{"name": "a", "kind": "Multiply", "at": [1380, 0], "in": {"A": "middle.Out", "B": "up.Out"}},
+		{"name": "b", "kind": "Multiply", "at": [1610, 0], "in": {"A": "a.Out", "B": "patchy.Out"}},
+		{"name": "Color", "kind": "Color_Parameter", "at": [1380, 200], "in": {"Value": [0.22, 0.075, 0.02]}},
+		{"name": "out", "kind": "Output", "at": [1840, 0], "set": {"Model": "Decal"}, "in": {"Base_Color": "Color.Out", "Roughness": 0.85, "Opacity": "b.Out"}}
+	]
+}

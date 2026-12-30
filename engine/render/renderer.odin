@@ -485,6 +485,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		}
 		gpu.end_render()
 	}
+	if with_things(r.settings) do decals_draw(r, view.planes, frame, camera.position)
 	// After the special surfaces, which read what was chosen of the crowd as well.
 	if with_crowd(r.settings) do gpu.mark_drawn()
 	if r.settings.weather do clouds_draw(&r.clouds, r, frame, air)

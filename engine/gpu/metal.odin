@@ -920,7 +920,7 @@ bind_render :: proc(p: Render_Pipeline, b: Bindings) {
 	e := ctx.render
 	e->setRenderPipelineState((^MTL.RenderPipelineState)(p.native))
 	if p.depth_state != nil do e->setDepthStencilState((^MTL.DepthStencilState)(p.depth_state))
-	e->setCullMode(p.cull == .Back ? .Back : .None)
+	e->setCullMode(p.cull == .Back ? .Back : p.cull == .Front ? .Front : .None)
 	e->setDepthClipMode(p.depth_clamp ? .Clamp : .Clip)
 	for s, i in b.buffers {
 		e->setVertexBuffer((^MTL.Buffer)(s.buffer.native), NS.UInteger(s.offset), NS.UInteger(i))

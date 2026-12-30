@@ -18,6 +18,7 @@ Material_Scene :: enum {
 	Cliff,      // large rocks that fill the picture
 	Vegetation, // bushes of leaves with holes, that bend in the wind
 	Wet,        // what water changes, in the rain
+	Decals,     // paint and stains on a wall, a rock and the ground
 	Stress,     // very many bodies, every one with numbers of its own
 }
 
@@ -31,11 +32,17 @@ scenes_end :: proc(s: ^Scenes) {
 	render.close_materials(&s.materials)
 }
 
-// Names of all materials in a folder.
-all_materials :: proc(folder: string) -> []string {
+// Names of all materials in a folder, or only of those that can cover a body.
+all_materials :: proc(folder: string, decals := true) -> []string {
 	files, err := os.read_all_directory_by_path(folder, context.temp_allocator)
 	out := make([dynamic]string, context.temp_allocator)
-	if err == nil do for f in files do if strings.has_suffix(f.name, ".json") && f.name != "shared.json" do append(&out, strings.clone(f.name[:len(f.name) - 5], context.temp_allocator))
+	if err == nil do for f in files do if strings.has_suffix(f.name, ".json") && f.name != "shared.json" {
+		if !decals {
+			text, _ := os.read_entire_file(fmt.tprintf("%s/%s", folder, f.name), context.temp_allocator)
+			if strings.contains(string(text), `"Model": "Decal"`) do continue
+		}
+		append(&out, strings.clone(f.name[:len(f.name) - 5], context.temp_allocator))
+	}
 	slice.sort(out[:])
 	return out[:]
 }
@@ -64,7 +71,7 @@ scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^F
 		if wrong != "" do problem^ = wrong
 		return n
 	}
-	names := only != "" ? strings.split(only, ",", context.temp_allocator) : all_materials("assets/materials")
+	names := only != "" ? strings.split(only, ",", context.temp_allocator) : all_materials("assets/materials", false)
 	switch scene {
 	case .None:
 	case .Gallery, .Wet: // hang in the air, so that the ground hides nothing
@@ -97,6 +104,20 @@ scenes_start :: proc(s: ^Scenes, scene: Material_Scene, only: string, camera: ^F
 			put(s, camera, ground, terrain, view, level, bushes[i % 3], leaves, ahead, right, 0, 0.8 + a * 0.7, a * 6)
 			if i % 2 == 0 do put(s, camera, ground, terrain, view, level, trunk, bark, ahead, right, 0, 0.8 + a * 0.7)
 		}
+	case .Decals:
+		concrete, rock := use(s, "rough_concrete", &problem), use(s, "rocky_cliff", &problem)
+		paint, stain := use(s, "worn_paint", &problem), use(s, "rust_stain", &problem)
+		wall := put(s, camera, ground, terrain, view, level, render.add_box(t, {7, 4, 0.4}), concrete, 9, -2, 2.2, 1, 0.3, even = true)^
+		stone := put(s, camera, ground, terrain, view, level, ball, rock, 8, 4, 2, 1.5, even = true)^
+		up := linalg.normalize(camera.position)
+		out := linalg.quaternion_mul_vector3(wall.turn, [3]f64{0, 0, 1})
+		if linalg.dot(out, level) > 0 do out = -out
+		along := linalg.cross(up, out)
+		append(&t.decals, render.make_decal(wall.place + out * 0.2 + along * 1.6 - up * 0.3, render.decal_turn(out, up), {2.4, 0.7, 0.5}, paint))
+		for i in 0 ..< 4 do append(&t.decals, render.make_decal(wall.place + out * 0.2 - along * (0.4 + 0.8 * f64(i)) + up * 0.6, render.decal_turn(out, up), {0.7, 1.6 + 0.4 * f64(i % 2), 0.5}, stain))
+		append(&t.decals, render.make_decal(stone.place, render.decal_turn(-level, up), {1.6, 0.8, 4}, paint))
+		on_ground := linalg.normalize(camera.position + level * 26 + view.right * 6)
+		append(&t.decals, render.make_decal(on_ground * ground_radius(ground, on_ground, terrain), render.decal_turn(on_ground, level), {12, 5, 4}, paint))
 	case .Stress:
 		// Instances of their own, so that thousands of numbers and all shaders are in use at once.
 		numbers := make([dynamic]int, context.temp_allocator)

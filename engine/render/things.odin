@@ -84,6 +84,7 @@ Past_Body :: struct {
 Things :: struct {
 	meshes: [dynamic]Mesh,
 	bodies: [dynamic]Body, // add, change and remove at will between frames; removing goes through remove_body
+	decals: [dynamic]Decal, // the same; they own nothing, so they can just be removed
 }
 
 // Must match Body in shaders/things_common.slang.
@@ -202,6 +203,7 @@ destroy_things :: proc(t: ^Things) {
 	for &b in t.bodies do delete(b.past.pose)
 	delete(t.meshes)
 	delete(t.bodies)
+	delete(t.decals)
 	t^ = {}
 }
 

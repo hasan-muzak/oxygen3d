@@ -99,6 +99,7 @@ Model :: enum u8 {
 	Subsurface,
 	Unlit,
 	Glass, // drawn after everything else is lit, over what is behind it
+	Decal, // no surface of its own: changes those that lie in a box. Opacity is how much
 }
 
 // The two versions of a shader: `Far` leaves out what cannot be seen from there.
