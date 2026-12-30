@@ -9,6 +9,7 @@ Only files with the given endings are written, such as fbx tga png mat; all of
 them without. OUT_FOLDER/ids.json maps every id to its file, because materials
 and prefabs name their textures and models by id.
 """
+import gzip
 import json
 import os
 import shutil
@@ -29,7 +30,8 @@ def unpack(package, folder, endings=()):
     waiting = os.path.join(folder, ".unpacking")
     os.makedirs(waiting, exist_ok=True)
     ids = {}
-    with tarfile.open(package, "r|gz") as archive:
+    # tarfile alone stumbles over the notes that the store writes into the head of its packages.
+    with gzip.open(package) as plain, tarfile.open(fileobj=plain, mode="r|") as archive:
         # The name may come after the file, so files wait under their id.
         for member in archive:
             parts = member.name.lstrip("./").split("/")
