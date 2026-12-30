@@ -462,7 +462,7 @@ render :: proc(r: ^Renderer, camera: Camera, output: gpu.Texture, dt := 1.0 / 60
 		if t.moving do append(&inputs, t.moved)
 		append(&inputs, t.motion, t.doubt)
 		gpu.begin_compute("motion")
-		gpu.dispatch(t.build_motion, {buffers[:], inputs[:], {}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
+		gpu.dispatch(t.build_motion, {buffers[:], inputs[:], {r.sampler}}, {groups(r.scene.desc.width), groups(r.scene.desc.height), 1})
 		gpu.end_compute()
 	}
 	lighting_draw(r, frame, air, shadows, camera.position)

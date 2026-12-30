@@ -446,6 +446,8 @@ run_headless :: proc(r: ^render.Renderer, o: Options, movers: ^Movers) -> bool {
 
 	ok := true
 	if o.bench > 0 {
+		cost := gpu.compile_cost()
+		fmt.printfln("%d pipelines: %.2f s to read the shaders, %.2f s to finish them for this GPU", cost.pipelines, cost.reading, cost.finishing)
 		report := profile.make_report()
 		profile.print_report(report)
 		total := 0

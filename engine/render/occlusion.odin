@@ -80,7 +80,7 @@ occlusion_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	gpu.begin_compute("depth pyramid")
 	below := r.depth
 	for level in o.levels[:o.count] {
-		gpu.dispatch(o.shrink, {{frame, constants(r, {below.desc.width, below.desc.height})}, {below, none, none, none, level, none}, {}}, {groups(level.desc.width), groups(level.desc.height), 1})
+		gpu.dispatch(o.shrink, {{frame, constants(r, {below.desc.width, below.desc.height})}, {below, none, none, none, level, none}, {r.sampler}}, {groups(level.desc.width), groups(level.desc.height), 1})
 		below = level
 	}
 	gpu.end_compute()
@@ -88,7 +88,7 @@ occlusion_draw :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) {
 	b, n := constants(r, size), r.lighting.normals
 	count := [3]int{groups(o.out.desc.width), groups(o.out.desc.height), 1}
 	gpu.begin_compute("occlusion")
-	gpu.dispatch(o.find, {{frame, b}, {r.depth, o.pyramid, n, none, none, o.raw}, {}}, count)
-	gpu.dispatch(o.smooth, {{frame, b}, {none, o.pyramid, none, o.raw, none, o.out}, {}}, count)
+	gpu.dispatch(o.find, {{frame, b}, {r.depth, o.pyramid, n, none, none, o.raw}, {r.sampler}}, count)
+	gpu.dispatch(o.smooth, {{frame, b}, {none, o.pyramid, none, o.raw, none, o.out}, {r.sampler}}, count)
 	gpu.end_compute()
 }

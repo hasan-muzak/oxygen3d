@@ -9,6 +9,7 @@ import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
+import "core:time"
 
 @(private)
 UPLOAD_SIZE :: 16 * mem.Megabyte
@@ -43,6 +44,9 @@ ctx: struct {
 	memory:     [dynamic]Memory,
 	gpu_ms:     f64,
 	gpu_end:    f64, // when the last finished frame ended, seconds
+	compiling:  Compile_Cost,
+	library:    ^MTL.Library, // of the shader that was loaded last
+	library_name: string,
 	compute:    ^MTL.ComputeCommandEncoder,
 	render:     ^MTL.RenderCommandEncoder,
 }
@@ -379,31 +383,80 @@ fetch :: proc(size: int, record: proc(e: ^MTL.BlitCommandEncoder, to: ^MTL.Buffe
 
 // ---------------------------------------------------------------- pipelines
 
+// What making pipelines has cost since the start. The system keeps compiled shaders between runs, so only the first run
+// after a change shows the full price.
+Compile_Cost :: struct {
+	reading:   f64, // seconds from source text to functions
+	finishing: f64, // seconds from functions to code for this GPU
+	pipelines: int,
+}
+
+compile_cost :: proc() -> Compile_Cost {
+	return ctx.compiling
+}
+
 @(private)
 load_function :: proc(shader, entry: string) -> ^MTL.Function {
-	path := fmt.tprintf("%s/%s.metal", ctx.shader_dir, shader)
-	source, read_err := os.read_entire_file(path, context.temp_allocator)
-	if read_err != nil {
-		fmt.eprintfln("gpu: cannot read shader %s (%v)", path, read_err)
-		return nil
-	}
-	text := ns_string(string(source))
-	defer text->release()
-	options := MTL.CompileOptions.alloc()->init()
-	defer options->release()
-	// For shaders that draw the same things twice and compare depths; see build_shaders.sh.
-	options->setPreserveInvariance(strings.contains(string(source), "[[position, invariant]]"))
-	library, err := ctx.device->newLibraryWithSource(text, options)
-	if library == nil {
-		fmt.eprintfln("gpu: %s: %s", path, err->localizedDescription()->odinString())
-		return nil
-	}
-	defer library->release()
+	began := time.tick_now()
+	defer ctx.compiling.reading += time.duration_seconds(time.tick_since(began))
+	library := shader_library(shader)
+	if library == nil do return nil
 	name := ns_string(entry)
 	defer name->release()
 	fn := library->newFunctionWithName(name)
-	if fn == nil do fmt.eprintfln("gpu: %s has no entry point '%s'", path, entry)
+	if fn == nil do fmt.eprintfln("gpu: the shader %s has no entry point '%s'", shader, entry)
 	return fn
+}
+
+// What build_shaders.sh compiled, or else the source, which takes the system about a tenth of a second for each file. The last one is
+// kept, as the two halves of a render pipeline come from the same file.
+@(private)
+shader_library :: proc(shader: string) -> ^MTL.Library {
+	if ctx.library != nil && ctx.library_name == shader do return ctx.library
+	path := fmt.tprintf("%s/%s.metal", ctx.shader_dir, shader)
+	library: ^MTL.Library
+	compiled := fmt.tprintf("%s/%s.metallib", ctx.shader_dir, shader)
+	if made, made_err := os.last_write_time_by_name(compiled); made_err == nil {
+		written, written_err := os.last_write_time_by_name(path)
+		if written_err != nil || time.diff(written, made) >= 0 {
+			name := ns_string(compiled)
+			defer name->release()
+			err: ^NS.Error
+			url := NS.URL.alloc()->initFileURLWithPath(name)
+			defer url->release()
+			library, err = ctx.device->newLibraryWithURL(url)
+			if library == nil do fmt.eprintfln("gpu: %s: %s; taking the source instead", compiled, err->localizedDescription()->odinString())
+		}
+	}
+	if library == nil {
+		source, read_err := os.read_entire_file(path, context.temp_allocator)
+		if read_err != nil {
+			fmt.eprintfln("gpu: cannot read shader %s (%v)", path, read_err)
+			return nil
+		}
+		text := ns_string(string(source))
+		defer text->release()
+		options := MTL.CompileOptions.alloc()->init()
+		defer options->release()
+		// For shaders that draw the same things twice and compare depths; see build_shaders.sh.
+		options->setPreserveInvariance(strings.contains(string(source), "[[position, invariant]]"))
+		err: ^NS.Error
+		library, err = ctx.device->newLibraryWithSource(text, options)
+		if library == nil {
+			fmt.eprintfln("gpu: %s: %s", path, err->localizedDescription()->odinString())
+			return nil
+		}
+	}
+	if ctx.library != nil do ctx.library->release()
+	delete(ctx.library_name)
+	ctx.library, ctx.library_name = library, strings.clone(shader)
+	return library
+}
+
+@(private)
+count_pipeline :: proc(began: time.Tick) {
+	ctx.compiling.finishing += time.duration_seconds(time.tick_since(began))
+	ctx.compiling.pipelines += 1
 }
 
 create_compute_pipeline :: proc(shader, entry: string, group: [3]int) -> (p: Compute_Pipeline, ok: bool) {
@@ -411,7 +464,9 @@ create_compute_pipeline :: proc(shader, entry: string, group: [3]int) -> (p: Com
 	fn := load_function(shader, entry)
 	if fn == nil do return
 	defer fn->release()
+	began := time.tick_now()
 	state, err := ctx.device->newComputePipelineStateWithFunction(fn)
+	count_pipeline(began)
 	if state == nil {
 		fmt.eprintfln("gpu: %s/%s: %s", shader, entry, err->localizedDescription()->odinString())
 		return
@@ -462,7 +517,9 @@ create_render_pipeline :: proc(desc: Render_Pipeline_Desc) -> (p: Render_Pipelin
 		if i >= len(desc.more_colors) - desc.untouched do c->setWriteMask({})
 	}
 	d->setDepthAttachmentPixelFormat(native_format(desc.depth))
+	began := time.tick_now()
 	state, err := ctx.device->newRenderPipelineStateWithDescriptor(d)
+	count_pipeline(began)
 	if state == nil {
 		fmt.eprintfln("gpu: %s: %s", desc.shader, err->localizedDescription()->odinString())
 		return

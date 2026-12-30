@@ -18,6 +18,7 @@ Texture2D<float>      depth;     // full size, or the level below
 Texture2D<float>      pyramid;   // nearest depth, from half size
 Texture2D<float4>     normals;
 Texture2D<float4>     raw;
+SamplerState          linear_clamp;
 RWTexture2D<float>    level;
 RWTexture2D<float4>   output;    // xy: bent normal on an octahedron, z: share that is open
 
@@ -30,6 +31,11 @@ void shrink(uint3 id : SV_DispatchThreadID) {
     if (id.x >= w || id.y >= h) return;
     int2  size = int2(k.b.xy), p = int2(id.xy) * 2;
     int2  n = 2 + int2((size.x & 1) == 1 && id.x == w - 1 ? 1 : 0, (size.y & 1) == 1 && id.y == h - 1 ? 1 : 0);
+    if (n.x + n.y == 4) {
+        float4 four = depth.Gather(linear_clamp, (float2(p) + 1) / float2(size));
+        level[id.xy] = max(max(four.x, four.y), max(four.z, four.w));
+        return;
+    }
     float z = 0;
     for (int y = 0; y < n.y; y++) for (int x = 0; x < n.x; x++) z = max(z, depth.Load(int3(min(p + int2(x, y), size - 1), 0)));
     level[id.xy] = z;

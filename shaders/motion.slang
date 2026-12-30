@@ -20,6 +20,7 @@ Texture2D<float2>     places;
 #if MOVING
 Texture2D<float4>     moved;  // of the thing itself. xy: before minus now, z: how far away it was, or 0, w: 1 if it was not there
 #endif
+SamplerState          linear_clamp;
 RWTexture2D<float2>   motion;  // previous minus current position, in screen widths and heights
 RWTexture2D<float>    doubt;   // 0 where the last frame showed the same thing, HIDDEN where something stood in front of it, 1 where it says nothing
 
@@ -31,10 +32,11 @@ float same_thing(float2 uv, float distance, float slack) {
     if (any(uv < 0) || any(uv > 1)) return 0;
     uint w, h;
     depth_before.GetDimensions(w, h);
-    int2 at = int2(floor(uv * float2(w, h) - 0.5));
-    for (int i = 0; i < 16; i++) {
-        float z = depth_before.Load(int3(clamp(at + int2(i & 3, i >> 2) - 1, 0, int2(w, h) - 1), 0));
-        if (distance < 0 ? z == 0 : z > 0 && abs(frame.view.y / z - distance) < distance * slack) return 1;
+    float2 size = float2(w, h), at = floor(uv * size - 0.5);
+    // Four at a time, asked for at the corner they share.
+    for (int i = 0; i < 4; i++) {
+        float4 z = depth_before.Gather(linear_clamp, (at + float2(i & 1, i >> 1) * 2) / size);
+        if (distance < 0 ? any(z == 0) : any(and(z > 0, abs(frame.view.y / max(z, 1e-30) - distance) < distance * slack))) return 1;
     }
     return 0;
 }

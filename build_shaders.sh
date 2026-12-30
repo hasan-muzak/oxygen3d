@@ -2,7 +2,9 @@
 # Compiles every entry-point shader in shaders/ to Metal source in build/shaders/.
 set -eu
 cd "$(dirname "$0")"
-mkdir -p build/shaders
+mkdir -p build/shaders build/shaders_before
+# What comes out the same as before keeps its time, so it is not compiled again below.
+find build/shaders -name "*.metal" -exec mv {} build/shaders_before/ \;
 pids=""
 # compile <source> <output> [defines]
 compile() {
@@ -111,3 +113,20 @@ for out in terrain_side terrain_layers_side things_side scatter_side scatter_hol
 	grep -q "clip_distance" "build/shaders/$out.tmp"
 	mv "build/shaders/$out.tmp" "build/shaders/$out.metal"
 done
+for f in build/shaders/*.metal; do
+	was="build/shaders_before/${f##*/}"
+	if [ -f "$was" ] && cmp -s "$was" "$f"; then mv "$was" "$f"; fi
+done
+rm -rf build/shaders_before
+# Compiled ahead, the program starts seconds sooner the first time. Without Xcode's Metal compiler it reads the source instead.
+for lib in build/shaders/*.metallib; do
+	if [ -f "$lib" ] && [ ! -f "${lib%lib}" ]; then rm "$lib"; fi
+done
+if xcrun -f metal >/dev/null 2>&1; then
+	for f in build/shaders/*.metal; do
+		if [ ! "${f}lib" -nt "$f" ]; then echo "$f"; fi
+	done | xargs -P "$(sysctl -n hw.ncpu)" -I {} sh -c '
+		exact=""; if grep -q "position, invariant" "$1"; then exact="-fpreserve-invariance"; fi
+		# shellcheck disable=SC2086
+		xcrun metal -w $exact -o "$1lib" "$1" || { rm -f "$1lib"; exit 1; }' _ {}
+fi
