@@ -18,6 +18,7 @@ What needs eyes or a moving camera is left. Start with `./build/oxygen --forest=
 | *Reflections*: *Add here*, *Show probes* | A ball stands where the camera was; its picture comes within a second |
 | F5, *Show*: every debug view, then None | Each shows something; the picture comes back without trails |
 | F5, *Quality*: Low to Cinematic | A short halt, then the picture; no errors in the terminal |
+| *Size, saving and measuring*: 4K, then *Save PNG* | The same picture, a little sharper; a file of 3840x2160 in `captures/` |
 | *Save*, change something, *Load* | The saved look is back |
 | Close the window and start again without `--fresh` | Everything as it was left |
 | Esc twice | Panels close; the program stays |

@@ -23,7 +23,8 @@ RWStructuredBuffer<uint>         chosen;     // chunks to look into
 RWStructuredBuffer<uint2>        found;      // place, then lot and fade
 RWStructuredBuffer<uint2>        list;       // the same sorted by lot: place and fade
 RWStructuredBuffer<uint>         arguments;  // five per lot
-RWStructuredBuffer<uint>         seen;       // two words of bits for each chunk
+StructuredBuffer<uint>           seen;       // two words of bits for each chunk, from some frames ago
+RWStructuredBuffer<uint>         seen_now;   // the same for this frame
 #if LATE
 ConstantBuffer<Frame>            frame;
 Texture2D<float>                 farthest;   // depth, see farthest.slang
@@ -90,8 +91,8 @@ void look_at_chunks(uint3 id : SV_DispatchThreadID) {
 #if LATE
     bool behind = !gone && hidden(middle, c.radius);
     if (gone || behind) {
-        seen[id.x * 2] = 0;
-        seen[id.x * 2 + 1] = 0;
+        seen_now[id.x * 2] = 0;
+        seen_now[id.x * 2 + 1] = 0;
         state[behind ? HIDDEN : OUTSIDE].add(c.used);
         return;
     }
@@ -184,8 +185,8 @@ void look_at_places(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
         n = own_hidden.load(); if (n > 0) state[HIDDEN].add(n);
         n = own_small.load(); if (n > 0) state[SMALL].add(n);
 #if LATE
-        seen[chunk * 2] = own_seen[0].load();
-        seen[chunk * 2 + 1] = own_seen[1].load();
+        seen_now[chunk * 2] = own_seen[0].load();
+        seen_now[chunk * 2 + 1] = own_seen[1].load();
 #endif
     }
     GroupMemoryBarrierWithGroupSync();
@@ -200,16 +201,16 @@ void look_at_places(uint3 group : SV_GroupID, uint index : SV_GroupIndex) {
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void arrange() {
-    uint sum = 0;
-    for (uint b = 0; b < MAX_LOTS; b++) {
-        state[OFFSETS + b].store(sum);
-        sum += state[COUNTS + b].load();
+    uint sum = 0, count = lots[0].more >> 8;  // only those that shapes use, or this would be most of the work
+    for (uint b = 0; b < count; b++) {
+        uint lot = lots[b].lot;
+        state[OFFSETS + lot].store(sum);
+        sum += state[COUNTS + lot].load();
     }
     state[SORT_GROUPS].store((sum + 63) / 64);
     state[SORT_GROUPS + 1].store(1);
     state[SORT_GROUPS + 2].store(1);
     state[SEEN_CHUNKS].store(state[CHUNK_GROUPS].load());
-    uint count = lots[0].unused;
     for (uint i = 0; i < count; i++) {
         Lot l = lots[i];
         arguments[i * 5] = l.index_count;

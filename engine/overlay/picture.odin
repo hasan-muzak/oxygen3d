@@ -121,6 +121,7 @@ picture_panel :: proc(o: ^Overlay, p: ^Picture_Panel, r: ^render.Renderer) {
 	if section(o, "Resolution and edges", true, "resolve", "upscale", "fxaa", "smaa edges", "smaa weights", "smaa mix", "show") do sharpness_panel(ui, p, r)
 	if section(o, "Size, saving and measuring", false, "preview") do size_panel(ui, p, r)
 	if r.settings.outdoors && section(o, "Reflections", false, "mirror", "mirror light", "probe", "probe light", "probe blur") do reflections_panel(ui, p, r)
+	if r.settings.crowd != nil && section(o, "GPU-driven rendering", false, "crowd update", "crowd look", "crowd in the sun", "crowd in mirrors", "farthest depth", "crowd look again", "scene again") do crowd_panel(ui, r)
 	if section(o, "Grading and film", true, "color table", "post") {
 		choose_one(ui, "Tone", &now.tone)
 		if now.tone == .Filmic {
@@ -228,6 +229,32 @@ size_panel :: proc(ui: ^mu.Context, p: ^Picture_Panel, r: ^render.Renderer) {
 	mu.layout_row(ui, {-1})
 	mu.label(ui, fmt.tprintf("inside %d x %d; the GPU holds %.1f of at most %.1f GB", r.scene.desc.width, r.scene.desc.height, f64(gpu.allocated()) / 1e9, f64(render.memory_limit()) / 1e9))
 	if p.told != "" do mu.text(ui, p.told)
+}
+
+// What the GPU, or the CPU, leaves out of a crowd.
+@(private)
+crowd_panel :: proc(ui: ^mu.Context, r: ^render.Renderer) {
+	k, n, c := &r.crowd_look, r.crowd.numbers, r.settings.crowd
+	choose_one(ui, "Chosen by the", &k.way)
+	slide(ui, "Error that may show", &k.error, 0.1, 16, "pixels", .Powers)
+	slide(ui, "Smallest thing", &k.smallest, 0, 8, "pixels")
+	slide(ui, "Coarser in shadows", &k.shadow_error, 1, 16, "times", .Powers)
+	slide(ui, "Coarser in mirrors", &k.side_error, 1, 16, "times", .Powers)
+	mu.layout_row(ui, {-1})
+	mu.checkbox(ui, "Leave out what is hidden", &k.occlusion)
+	mu.checkbox(ui, "Hold what is seen, to look at it from elsewhere", &k.frozen)
+	for show in ([3]struct { label: string, view: render.Debug_View }{{"Show levels of detail", .Crowd_Levels}, {"Show chunks", .Crowd_Chunks}, {"Show the farthest depth", .Farthest_Depth}}) {
+		on := r.debug == show.view
+		if .CHANGE in mu.checkbox(ui, show.label, &on) do r.debug = on ? show.view : .None
+	}
+	mu.label(ui, fmt.tprintf("%d in %d chunks, %d shapes; %d sent in this frame, %d wait", c.count, len(c.chunks), len(c.shapes), c.sent, len(c.changed)))
+	if k.way == .CPU {
+		mu.label(ui, "the CPU tells no numbers")
+		return
+	}
+	mu.label(ui, fmt.tprintf("drawn %d, %d of them in the second step", n.drawn, n.late))
+	mu.label(ui, fmt.tprintf("left out: %d beside the picture, %d hidden, %d too small", n.outside, n.hidden, n.small))
+	mu.label(ui, fmt.tprintf("%d chunks looked into; room for %d%s", n.chunks, r.crowd.room, n.lost > 0 ? fmt.tprintf(", %d lost", n.lost) : ""))
 }
 
 // Mirrors come from the world; probes can be placed here.

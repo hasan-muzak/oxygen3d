@@ -57,7 +57,7 @@ struct Crowd_Eye {
 };
 
 struct Lot {
-    uint lot, first_index, index_count, unused;
+    uint lot, first_index, index_count, more;  // more: level of detail, and in the first one also 256 times the number of lots
 };
 
 // Where the parts of the state begin.

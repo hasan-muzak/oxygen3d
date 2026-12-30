@@ -41,6 +41,9 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 	// These are in lighting.slang again.
 	Reflection_Source, // of what shines: red a mirror, green the picture, blue a probe, yellow the maps of the ground, dark the sky
 	Reflection_Probes, // their volumes, and a ball at each; `debug_layer` says how rough
+	Crowd_Levels,  // of detail of a crowd, from red for the finest over green to violet; dark where two change over
+	Crowd_Chunks,  // what the GPU looks at together
+	Farthest_Depth, // what a crowd is hidden by; `debug_layer` says which level. See inspect.slang
 	Metal,         // white for metals, grey for what lets light through
 	Shading_Model, // a colour for each; dark for the plain one
 	Special,       // what the model gets beyond colour, normal and roughness
@@ -50,7 +53,7 @@ Debug_View :: enum u32 { // the order matches shaders/lighting.slang
 
 // These are shown as they are, without exposure and tone mapping.
 @(private)
-RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source, .Metal, .Shading_Model, .Special, .Wrong_Numbers}
+RAW_VIEWS :: bit_set[Debug_View]{.Transmittance, .Shadow_Map, .Exposure, .Albedo, .Normals, .Roughness, .Occlusion, .Sun_Visible, .Weather_Map, .Clouds, .Motion, .Trust, .Near_Occlusion, .Bent_Normals, .Depth_Pyramid, .Focus, .Reflection_Source, .Crowd_Levels, .Crowd_Chunks, .Farthest_Depth, .Metal, .Shading_Model, .Special, .Wrong_Numbers}
 
 @(private)
 Lighting :: struct {

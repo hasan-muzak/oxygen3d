@@ -332,6 +332,7 @@ inspect :: proc(r: ^Renderer, frame: gpu.Buffer_Slice) -> (picture: gpu.Texture,
 	case .Near_Occlusion: source, other, k.x = r.occlusion.out, r.occlusion.raw, 2
 	case .Bent_Normals:   source, k.x = r.occlusion.out, 3
 	case .Depth_Pyramid:  source, k.x = r.occlusion.pyramid, 4
+	case .Farthest_Depth: source, k.x, k.y = r.crowd.farthest, 4, u32(clamp(r.debug_layer, 0, max(r.crowd.level_count - 1, 0)))
 	case .Focus:          source, k.x = r.develop.halves[0], 5
 	case: return
 	}

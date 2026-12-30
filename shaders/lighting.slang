@@ -405,7 +405,8 @@ Lit light_surface(Surface s, float3 world, float distance, float visible, float2
 static const uint SHOW_SUN = 1, SHOW_SKY = 2, SHOW_TRANSMITTANCE = 3, SHOW_AIR = 7, SHOW_CASCADES = 8, SHOW_MAP = 9,
                   SHOW_EXPOSURE = 10, SHOW_TABLES = 11, SHOW_ALBEDO = 12, SHOW_NORMAL = 13, SHOW_ROUGHNESS = 14, SHOW_OCCLUSION = 15, SHOW_VISIBLE = 16, SHOW_BOUNCED = 17,
                   SHOW_WEATHER = 18, SHOW_CLOUDS = 19, SHOW_FOG = 20, SHOW_PROBES = 21, SHOW_RELIEF = 22, SHOW_SOURCES = 29, SHOW_LOCAL = 30,
-                  SHOW_METAL = 31, SHOW_MODEL = 32, SHOW_EXTRA = 33, SHOW_GLOW = 34, SHOW_WRONG = 35;
+                  SHOW_LEVELS = 31, SHOW_CHUNKS = 32,  // the things have that colour already, see things.slang
+                  SHOW_METAL = 34, SHOW_MODEL = 35, SHOW_EXTRA = 36, SHOW_GLOW = 37, SHOW_WRONG = 38;
 
 // Black, blue, green, yellow, red, white.
 float3 heat(float x) {
@@ -486,6 +487,8 @@ float3 debug_color(uint2 id, float3 usual, Surface s, Lit lit, float3 world, flo
         }
         return usual * 0.1;
     }
+    case SHOW_LEVELS:
+    case SHOW_CHUNKS:
     case SHOW_ALBEDO:    return solid ? s.albedo : float3(0);
     case SHOW_NORMAL:    return solid ? s.normal * 0.5 + 0.5 : float3(0);
     case SHOW_ROUGHNESS: return solid ? float3(s.roughness) : float3(0);

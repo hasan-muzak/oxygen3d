@@ -24,6 +24,7 @@ SAMPLES :: 4
 @(private)
 Frame :: struct {
 	cmd:        ^MTL.CommandBuffer,
+	early:      ^MTL.CommandBuffer, // while begin_early is open
 	upload:     Buffer,
 	used:       int,
 	counters:   ^MTL.CounterSampleBuffer,
@@ -38,6 +39,9 @@ Frame :: struct {
 ctx: struct {
 	device:     ^MTL.Device,
 	queue:      ^MTL.CommandQueue,
+	early_queue: ^MTL.CommandQueue, // made when first needed
+	early_done: ^MTL.Event,
+	early_count: u64,
 	layer:      ^CA.MetalLayer,
 	drawable:   ^CA.MetalDrawable,
 	shader_dir: string,
@@ -618,6 +622,26 @@ begin_frame :: proc() {
 	f.cmd->retain()
 }
 
+// Compute passes until `end_early` run beside the frames that the GPU is still busy with, instead of after all their compute passes.
+// What this frame records after `end_early` waits for them. **Nothing watches what the two share**: they may only read what no frame in
+// flight writes, and only write what none of them uses, so keep FRAMES_IN_FLIGHT sets of it.
+begin_early :: proc() {
+	if ctx.early_queue == nil {
+		ctx.early_queue = ctx.device->newCommandQueue()
+		ctx.early_done = ctx.device->newEvent()
+	}
+	frame().early = ctx.early_queue->commandBuffer()
+}
+
+end_early :: proc() {
+	f := frame()
+	ctx.early_count += 1
+	f.early->encodeSignalEvent(ctx.early_done, ctx.early_count)
+	f.early->commit()
+	f.early = nil
+	f.cmd->encodeWaitForEvent(ctx.early_done, ctx.early_count)
+}
+
 // Returns false when no drawable is available, for example a hidden window.
 acquire_surface :: proc() -> (t: Texture, ok: bool) {
 	if ctx.layer == nil do return
@@ -784,7 +808,8 @@ begin_compute :: proc(name: string) {
 		a->setStartOfEncoderSampleIndex(NS.UInteger(i * SAMPLES))
 		a->setEndOfEncoderSampleIndex(NS.UInteger(i * SAMPLES + 1))
 	}
-	ctx.compute = frame().cmd->computeCommandEncoderWithDescriptor(d)
+	cmd := frame().early != nil ? frame().early : frame().cmd
+	ctx.compute = cmd->computeCommandEncoderWithDescriptor(d)
 }
 
 dispatch :: proc(p: Compute_Pipeline, b: Bindings, groups: [3]int) {
